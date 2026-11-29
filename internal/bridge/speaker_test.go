@@ -9,8 +9,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"quasarbridge/internal/llm"
-	"quasarbridge/internal/speaker"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/speaker"
 )
 
 const (
