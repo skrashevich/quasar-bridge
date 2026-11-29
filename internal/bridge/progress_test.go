@@ -16,6 +16,7 @@ import (
 	common "github.com/skrashevich/quasar-go-genproto/proto/alice/megamind/protos/common"
 	request "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_request"
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
+	exception "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/event_exception"
 	stream "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/stream_control"
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_speak"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
@@ -408,6 +409,92 @@ func TestProgressSynthesisFailureRevokesOnLiveSession(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestDeferredTTSEventException(t *testing.T) {
+	for _, stage := range []string{"progress", "final"} {
+		t.Run(stage, func(t *testing.T) {
+			const requestID = "voice-request"
+			const failure = "synthesis failed"
+			n, r, up, down := newCloudGateSession(t, "llm")
+			n.ProgressAfter = time.Millisecond
+			close(r.decision)
+			if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput(requestID, "question")); err != nil {
+				t.Fatal(err)
+			}
+			requestCtx := nextCloudGate(t, r.executing)
+			initial := wire.Decode(nextCloudGate(t, down), wire.ServerToClient).Server.GetEvent()
+			if !initial.GetAliceResponse().GetVoiceResponse().GetShouldListen() {
+				t.Fatal("initial response did not schedule listening")
+			}
+			nextTTS := func() string {
+				for {
+					ev := wire.Decode(nextCloudGate(t, up), wire.ClientToServer).Client.GetEvent()
+					if ev.GetTtsGenerate() != nil {
+						return ev.GetHeader().GetMessageId()
+					}
+				}
+			}
+			errorFrame := func(ttsID string) []byte {
+				return aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{
+					Header: &header.TEventHeader{MessageId: newID(), RefMessageId: ttsID},
+					Event: &server.TServerMessage_TEvent_EventException{EventException: &exception.TEventException{
+						Error: &exception.TEventException_TError{ErrorMessage: failure},
+					}},
+				}}})
+			}
+			ttsID := nextTTS()
+			if stage == "final" {
+				progressID := ttsID
+				feedSpeech(t, n, progressID, 72, false)
+				sendCloudGate(t, n, errorFrame(progressID))
+				if err := requestCtx.Err(); err != nil {
+					t.Fatalf("completed progress synthesis canceled the request: %v", err)
+				}
+				close(r.answer)
+				ttsID = nextTTS()
+				for {
+					ev := wire.Decode(nextCloudGate(t, down), wire.ServerToClient).Server.GetEvent()
+					if ev.GetEventException() != nil {
+						t.Fatal("error from the completed progress synthesis reached the speaker")
+					}
+					if ev.GetDeferredAliceResponse().GetIsLast() {
+						break
+					}
+				}
+				sendCloudGate(t, n, errorFrame(progressID))
+				if err := requestCtx.Err(); err != nil {
+					t.Fatalf("stale progress error canceled final synthesis: %v", err)
+				}
+			}
+			sendCloudGate(t, n, errorFrame(ttsID))
+			var revocations int
+			for {
+				ev := wire.Decode(nextCloudGate(t, down), wire.ServerToClient).Server.GetEvent()
+				for _, d := range ev.GetPush().GetDirectives() {
+					if d.GetDirectiveType() == endpoint.TCapability_InvalidateAutoListenDirectiveType {
+						if ev.GetHeader().GetRefMessageId() != requestID {
+							t.Fatal("revocation was not correlated with the speaker input")
+						}
+						revocations++
+					}
+				}
+				if received := ev.GetEventException(); received != nil {
+					if received.GetError().GetErrorMessage() != failure || ev.GetHeader().GetRefMessageId() != requestID {
+						t.Fatal("synthesis error was altered or lost its speaker input reference")
+					}
+					break
+				}
+			}
+			if revocations != 1 || !errors.Is(requestCtx.Err(), context.Canceled) {
+				t.Fatalf("at synthesis error: got %d revocations and request error %v, want 1 revocation and cancellation", revocations, requestCtx.Err())
+			}
+			const lateStreamID = 88
+			sendCloudGate(t, n, errorFrame(ttsID), cloudGateSpeak(ttsID, lateStreamID),
+				append(binary.BigEndian.AppendUint32(nil, lateStreamID), speechFixture(lateStreamID)...), cloudGateClose(ttsID, lateStreamID))
+			assertCloudGateQuiet(t, down)
+		})
 	}
 }
 

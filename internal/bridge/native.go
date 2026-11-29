@@ -502,8 +502,25 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if isTTS {
 		if p.canceled {
+			if e.GetTtsSpeak() != nil {
+				n.blocked[uint32(e.GetHeader().GetStreamId())] = p
+			}
 			n.mu.Unlock()
 			return nil
+		}
+		if e.GetEventException() != nil {
+			h := e.GetHeader()
+			ref := h.GetSubRequestRef()
+			current := p.ttsID == h.GetRefMessageId() || p.ttsID == ref.GetMessageId() || p.ttsID == ref.GetRequestId()
+			// The progress synthesis can already be finished while its ID is still current.
+			if !current || (p.ttsID == p.progressTTS && p.audioWaiting) {
+				n.mu.Unlock()
+				return nil
+			}
+			p.canceled = true
+			p.cancel()
+			n.abortListenLocked(p)
+			n.takeCloudLocked(p, true)
 		}
 		e.Header.RefMessageId = p.id
 		if ref := e.Header.SubRequestRef; ref != nil {
