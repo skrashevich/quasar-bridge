@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_speak"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
+	endpoint "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -298,6 +300,113 @@ closed:
 		f := <-down
 		if f.Server.GetEvent().GetDeferredAliceResponse().GetIsLast() {
 			t.Fatal("canceled request produced a final answer")
+		}
+	}
+}
+
+func TestSpokenLocalRoutesScheduleFollowup(t *testing.T) {
+	for _, route := range []string{"home", "command"} {
+		t.Run(route, func(t *testing.T) {
+			n, r, _, down := newCloudGateSession(t, route)
+			n.ProgressAfter = time.Millisecond
+			close(r.decision)
+			if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput("local", "question")); err != nil {
+				t.Fatal(err)
+			}
+			ev := wire.Decode(nextCloudGate(t, down), wire.ServerToClient).Server.GetEvent()
+			if !ev.GetAliceResponse().GetVoiceResponse().GetShouldListen() {
+				t.Fatalf("%s speech did not schedule follow-up", route)
+			}
+		})
+	}
+}
+
+// A cancel after IsLast (but before the audio ends) must still reach the
+// speaker. A deferred text part after IsLast would be too late.
+func TestAbortDeferredFollowup(t *testing.T) {
+	for _, stage := range []string{"waiting", "synthesizing", "delivered", "superseded", "disabled"} {
+		t.Run(stage, func(t *testing.T) {
+			n, r, up, down := newCloudGateSession(t, "llm")
+			n.ShouldListen = stage != "disabled"
+			n.ProgressAfter = time.Millisecond
+			close(r.decision)
+			if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput("first", "question")); err != nil {
+				t.Fatal(err)
+			}
+			nextTTS := func() string {
+				for {
+					ev := wire.Decode(nextCloudGate(t, up), wire.ClientToServer).Client.GetEvent()
+					if ev.GetTtsGenerate() != nil {
+						return ev.GetHeader().GetMessageId()
+					}
+				}
+			}
+			first := nextTTS()
+			if stage == "delivered" || stage == "synthesizing" {
+				feedSpeech(t, n, first, 72, false)
+				close(r.answer)
+				final := nextTTS()
+				if stage == "delivered" {
+					feedSpeech(t, n, final, 88, false)
+				}
+			}
+			if stage == "superseded" {
+				nextCloudGate(t, r.deciding)
+				nextCloudGate(t, r.executing)
+				if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput("second", "new question")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateCancel("first")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var revoked int
+			for len(down) > 0 {
+				ev := wire.Decode(<-down, wire.ServerToClient).Server.GetEvent()
+				for _, d := range ev.GetPush().GetDirectives() {
+					if d.GetDirectiveType() == endpoint.TCapability_InvalidateAutoListenDirectiveType {
+						if ev.GetHeader().GetRefMessageId() != "first" {
+							t.Fatal("unscoped abort directive")
+						}
+						revoked++
+					}
+				}
+			}
+			want := 0
+			if stage == "waiting" || stage == "synthesizing" {
+				want = 1
+			}
+			if revoked != want {
+				t.Fatalf("%s: %d revocations, want %d", stage, revoked, want)
+			}
+		})
+	}
+}
+
+func TestProgressSynthesisFailureRevokesOnLiveSession(t *testing.T) {
+	n, r, _, down := newCloudGateSession(t, "home")
+	n.ProgressAfter = time.Millisecond
+	up := n.up
+	n.up = func(ctx context.Context, k websocket.MessageType, data []byte) error {
+		if wire.Decode(data, wire.ClientToServer).Kind() == "TtsGenerate" {
+			return errors.New("synthesis unavailable")
+		}
+		return up(ctx, k, data)
+	}
+	close(r.decision)
+	if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput("aborted", "question")); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		ev := wire.Decode(nextCloudGate(t, down), wire.ServerToClient).Server.GetEvent()
+		if ev.GetPush() != nil {
+			ds := ev.GetPush().GetDirectives()
+			if ev.GetHeader().GetRefMessageId() != "aborted" || len(ds) != 1 || ds[0].GetDirectiveType() != endpoint.TCapability_InvalidateAutoListenDirectiveType {
+				t.Fatal("wrong cleanup after synthesis failure")
+			}
+			break
 		}
 	}
 }

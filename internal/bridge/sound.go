@@ -65,6 +65,9 @@ func (n *Native) takeSound(p *nativeRequest) []*directives.TDirective {
 func (n *Native) hasSilentPlayback(p *nativeRequest) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	return p.silentPlaybackLocked()
+}
+func (p *nativeRequest) silentPlaybackLocked() bool {
 	return p.soundDirective != nil && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
 }
 

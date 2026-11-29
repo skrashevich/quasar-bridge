@@ -173,7 +173,7 @@ func TestAirPlayStartDeferredResponseKeepsSpeechWithoutListening(t *testing.T) {
 			}
 			initial := airPlayListeningResponse(t, down)
 			scheduled := initial.GetVoiceResponse().GetShouldListen()
-			if !initial.GetResponse().GetIsStreaming() || (mode == "native" && scheduled) || (mode == "tool_starts_after_placeholder" && !scheduled) {
+			if !initial.GetResponse().GetIsStreaming() || ((mode == "native" || mode == "tool_starts_after_placeholder") && !scheduled) {
 				t.Fatalf("unexpected initial AirPlay response: scheduled=%v", scheduled)
 			}
 			for {
