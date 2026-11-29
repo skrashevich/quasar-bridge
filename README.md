@@ -390,6 +390,8 @@ sh /data/opt/quasar-bridge/app/uninstall.sh
   сборка из исходников, все настройки и диагностика.
 - [Пример настроек](config.example.json) и
   [пример с дополнительными MCP-серверами](config.mcp.example.json).
+- [HTTP-прокси для LLM](docs/llm-proxy.md): отдельный Transport и явный список
+  адресатов, без изменения соединений Яндекса и умного дома.
 - [Как устроен проект](docs/design.md) и [результаты проверок](docs/validation.md).
 - [E2E-проверки в КУЯСЭ](scripts/kuyase/README.md) охватывают голосовые сценарии и веб-панель
   в Chromium. На pull request проверяются пять профилей колонок с пакетами ARM64 и ARMv7.
