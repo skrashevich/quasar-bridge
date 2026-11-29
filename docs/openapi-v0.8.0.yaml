@@ -1,13 +1,14 @@
-# Контракт ветки cdx/yandex-text-query; см. info.description и x-source-commit.
+# Базовый контракт и последующие дополнения; см. info.description и x-source-commit.
 openapi: 3.1.0
 info:
   title: Quasar Bridge — внешние HTTP API и веб-панель
   version: 0.8.0-prerelease
   description: |-
-    Контракт реализации ветки cdx/yandex-text-query (commit 935421954765cd61c29710ee16358362db9896b5).
-    Основан на предрелизе v0.8.0 и дополнен текстовыми ответами Алисы и диалогами в API.
+    Базовый контракт ветки cdx/yandex-text-query (commit 935421954765cd61c29710ee16358362db9896b5).
+    Операция загрузки голосового ввода добавлена в commit 8466a6e423993c2bb9f44ec66c78d7fb5b73fce3.
 
-    Основной набор — 9 JSON-операций /diagnostics/api/*, а также /diagnostics/logs и /diagnostics/download.
+    /diagnostics/api/* включает JSON-операции и загрузку Ogg Opus. Журнал доступен через
+    /diagnostics/logs и /diagnostics/download.
     Для полного описания HTTP-поверхности добавлены HTML/JS/CSS, перенаправления панели и маршруты
     основного listener: /healthz, /music-stream/{stream_id}, /uni.ws (только handshake).
     На отдельном HTTP-порту панели (по умолчанию 2704) доступны только /diagnostics* и GET /.
@@ -20,11 +21,13 @@ info:
     Проверки /diagnostics*: Host — числовой IP или localhost; при выключенном сетевом доступе и peer,
     и Host должны быть loopback. Origin, если указан, должен в точности совпадать со scheme://Host
     текущего запроса; Sec-Fetch-Site: cross-site запрещён. CORS preflight не реализован.
+    Для /diagnostics/api/voice-input peer и Host всегда должны быть loopback.
     X-Forwarded-* не участвуют в проверке; произвольные DNS-имена Host не принимаются.
     Успешно прошедшие guard ответы имеют Cache-Control: no-store, X-Content-Type-Options: nosniff
     и ограничительный Content-Security-Policy. Ошибки guard и ServeMux — text/plain, ошибки API — JSON.
 
-    Все POST принимают application/json с параметрами, тело до 256 КиБ; неизвестные JSON-поля запрещены.
+    JSON-запросы POST принимают application/json с параметрами и тело до 256 КиБ.
+    Неизвестные JSON-поля запрещены. Для голосового ввода действует отдельный контракт audio/ogg.
     Схемы required описывают корректный клиентский запрос; Go-декодер отдельно не проверяет наличие
     каждого поля: отсутствующие строки становятся пустыми и отклоняются последующей валидацией.
     GET-маршруты ServeMux также принимают HEAD; кроме потока, HEAD отдельно не перечислены.
@@ -70,6 +73,8 @@ tags:
   description: JSON API веб-панели.
 - name: Diagnostics
   description: Операционный журнал и выгрузка.
+- name: Voice Input
+  description: Приём готовой реплики для штатного голосового запроса колонки.
 - name: UI
   description: Статические файлы и перенаправления панели.
 - name: Bridge
@@ -401,6 +406,96 @@ paths:
                   text: А завтра?
                   dialog_id: 9e069ed0-af1a-40cd-b072-420e3db3cd15
       x-max-request-body-bytes: 262144
+  /diagnostics/api/voice-input:
+    post:
+      tags:
+      - Voice Input
+      operationId: uploadVoiceInput
+      summary: Передать готовую реплику в штатный VoiceInput колонки
+      description: >-
+        Доступно через loopback в режиме hybrid. Bridge вызывает START_REQUEST(VOICE_INPUT)
+        через локальный aliced и подставляет запись в совпавший голосовой поток. После
+        распознавания действуют обычная маршрутизация и настроенный контекст диалога колонки.
+        На передачу клипа в штатный поток отводится до 8 секунд после чтения тела.
+      x-source-commit: 8466a6e423993c2bb9f44ec66c78d7fb5b73fce3
+      x-source-files:
+      - cmd/quasar-bridge/voice_ogg.go
+      - internal/bridge/voice_ogg.go
+      - internal/speaker/voice_input.go
+      requestBody:
+        required: true
+        description: >-
+          Тело содержит байты готового моно Ogg Opus. Максимум 196608 байт и 30 секунд аудио.
+          На чтение тела отводится до 10 секунд. Допустим заголовок Content-Type
+          со значением audio/ogg или audio/ogg; codecs=opus.
+        content:
+          audio/ogg:
+            schema:
+              type: string
+              format: binary
+      x-max-request-body-bytes: 196608
+      responses:
+        '202':
+          description: >-
+            Клип передан в совпавший VoiceInput. Распознавание, маршрутизация и озвучивание
+            продолжаются асинхронно.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - event_source_id
+                properties:
+                  event_source_id:
+                    type: string
+                    format: uuid
+                    description: Метка источника, по которой Bridge сопоставил клип с VoiceInput.
+              example:
+                event_source_id: '123e4567-e89b-42d3-a456-426614174000'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: Предыдущий клип ждёт своего VoiceInput.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: Тело запроса превышает 192 КиБ.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '415':
+          description: Требуется Content-Type audio/ogg с аудио Opus.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          description: Bridge не смог запустить штатный VoiceInput через aliced.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Для загрузки голосового ввода требуется режим hybrid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: Срок ожидания передачи клипа в штатный голосовой поток истёк.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /diagnostics/api/history:
     get:
       tags:

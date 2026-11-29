@@ -34,6 +34,36 @@ when available; otherwise an equivalent control with a new Yandex GUID.
 ServerRequestReady follows Continue on the actual text test, so it cannot be
 used as the pre-routing readiness prerequisite.
 
+## Uploading captured speech
+
+The local voice input API lets a process on the speaker submit a recorded
+utterance through Yandex ASR and continue the speaker's active dialogue. One
+use case is software barge-in. When someone says «а завтра?» over TTS, the
+beginning of the question may already have passed by the time the speaker
+opens its next microphone stream. A companion process can keep that beginning
+in a rolling buffer, stop playback, then encode the buffered beginning and the
+rest of the question in one Ogg Opus clip. The companion process owns capture,
+voice activity detection and playback interruption.
+
+The companion sends the finished clip to `POST /diagnostics/api/voice-input`.
+Bridge calls local `aliced` to start a native `VoiceInput` with a fresh
+`EventSource.Id`. It matches the ID on the speaker's WebSocket, forwards the
+clip on that request's audio stream and suppresses the microphone frames for
+that stream. Yandex ASR returns the text to the regular router. If the route is
+`llm` and dialogue context is enabled, the model receives the active LLM
+history for that speaker. The reply goes through the normal speaker response
+path, including TTS for a spoken answer.
+
+HTTP `202` confirms that the audio was forwarded to the native stream. The
+transcript, routing decision and playback result appear later as part of the
+regular request lifecycle.
+
+See the [OpenAPI contract](openapi-v0.8.0.yaml) for accepted audio and HTTP
+responses and the [README example](../README.md#загрузка-аудио-для-голосового-запроса)
+for a local request.
+
+## Protocol and routing notes
+
 Investigation correction: an initial 2-byte AA marker interpretation was wrong.
 AAPI is 4 bytes. PI happened to parse as an unknown protobuf varint, so reads
 appeared valid while mutations moved those bytes and broke the protocol.
