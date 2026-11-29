@@ -390,6 +390,8 @@ sh /data/opt/quasar-bridge/app/uninstall.sh
   сборка из исходников, все настройки и диагностика.
 - [Пример настроек](config.example.json) и
   [пример с дополнительными MCP-серверами](config.mcp.example.json).
+- [Оригинальные слова штатного ASR для LLM](docs/asr-words.md): опциональный
+  выбор Words вместо Normalized, без изменения маршрутизации.
 - [Как устроен проект](docs/design.md) и [результаты проверок](docs/validation.md).
 - [E2E-проверки в КУЯСЭ](scripts/kuyase/README.md) охватывают голосовые сценарии и веб-панель
   в Chromium. На pull request проверяются пять профилей колонок с пакетами ARM64 и ARMv7.

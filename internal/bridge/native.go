@@ -67,6 +67,7 @@ type nativeRequest struct {
 	id                              string
 	request                         *request.TAliceRequestProto
 	text                            string
+	words                           string
 	route                           string
 	ctx                             context.Context
 	cancel                          context.CancelFunc
@@ -106,6 +107,7 @@ type Native struct {
 	wg               sync.WaitGroup
 	OnRoute          func(id, route string)
 	GateText         bool
+	LLMUseASRWords   bool // Select existing ASR words for LLM input, after routing.
 	ShouldListen     bool
 	DecisionDelay    time.Duration
 	ProgressAfter    time.Duration
@@ -510,7 +512,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			}
 			p.ttsID = newID()
 			n.tts[p.ttsID] = p
-			query := p.text
+			query := n.llmQuestion(p)
 			n.mu.Unlock()
 			n.wg.Go(func() {
 				result, err := resolver.Fallback(p.ctx, query)
@@ -552,13 +554,14 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 		}
 		if asr.GetEndOfUtt() && len(asr.GetRecognition()) > 0 {
 			r := asr.GetRecognition()[0]
+			var words []string
+			for _, w := range r.GetWords() {
+				words = append(words, w.GetValue())
+			}
+			p.words = strings.Join(words, " ")
 			p.text = r.GetNormalized()
 			if p.text == "" {
-				var words []string
-				for _, w := range r.GetWords() {
-					words = append(words, w.GetValue())
-				}
-				p.text = strings.Join(words, " ")
+				p.text = p.words
 			}
 		}
 		emptyFinal = !p.started && asr.GetEndOfUtt() && asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK && strings.TrimSpace(p.text) == ""
@@ -588,6 +591,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 	p.audioInput = nil
 	p.audioInputDone = true
 	text := p.text
+	llmText := n.llmQuestion(p)
 	n.mu.Unlock()
 	n.wg.Go(func() {
 		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
@@ -616,6 +620,9 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
+				if decision.Route == "llm" {
+					text = llmText
+				}
 				n.mu.Lock()
 				p.listenOnStreamStart = decision.Source == "dialogue_retry"
 				n.mu.Unlock()
