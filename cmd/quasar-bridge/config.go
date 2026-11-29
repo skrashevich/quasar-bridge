@@ -56,6 +56,7 @@ type config struct {
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
 	SpeakerContext     speaker.Config       `json:"speaker_context"`
 	HomeWarmArea       string               `json:"home_warm_area"`
+	HomeDirectCommands bool                 `json:"home_direct_commands,omitempty"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
 	Routing            bridge.RoutingConfig `json:"routing"`
 }
