@@ -111,6 +111,8 @@ type Native struct {
 	DecisionDelay    time.Duration
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
+	VoiceOGG         *VoiceOGGQueue // Optional uploads for explicitly tagged VoiceInput requests.
+	replacedVoice    map[uint32]string
 
 	// SpeakerContext records MatchedUser classifications for the LLM prompt.
 	SpeakerContext bool
@@ -158,10 +160,13 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	if err := n.ctx.Err(); err != nil {
 		return err
 	}
+	f := wire.Decode(data, wire.ClientToServer)
 	if k == websocket.MessageBinary {
+		if n.VoiceOGG != nil && n.suppressReplacedVoice(f) {
+			return nil
+		}
 		n.collectWhisperAudio(data)
 	}
-	f := wire.Decode(data, wire.ClientToServer)
 	if f.Client == nil || f.Client.GetEvent() == nil {
 		return n.up(ctx, k, data)
 	}
@@ -262,6 +267,10 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			delete(n.requests, p.id)
 			delete(n.tts, p.ttsID)
 			delete(n.tts, p.progressTTS)
+			streamID := p.header.GetStreamId()
+			if streamID > 0 && streamID <= 1<<32-1 && n.replacedVoice[uint32(streamID)] == p.id {
+				delete(n.replacedVoice, uint32(streamID))
+			}
 			for stream, q := range n.blocked {
 				if q == p {
 					delete(n.blocked, stream)
@@ -282,6 +291,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			}
 			if err := n.up(ctx, k, gated); err != nil {
 				return err
+			}
+			if n.VoiceOGG != nil && k == websocket.MessageBinary {
+				if err := n.replaceVoiceOGG(p.ctx, f); err != nil {
+					return err
+				}
 			}
 		}
 		// The original input stays local until routing has selected exactly one executor.

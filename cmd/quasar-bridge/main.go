@@ -28,6 +28,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/home"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/speaker"
 	"github.com/skrashevich/quasar-bridge/internal/update"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
 	"github.com/skrashevich/quasar-bridge/internal/yandex"
@@ -351,7 +352,9 @@ func main() {
 	}
 	defer logs.Close()
 	proxy.Journal = logs
+	var voiceOGG *bridge.VoiceOGGQueue
 	if cfg.Mode == "hybrid" {
+		voiceOGG = new(bridge.VoiceOGGQueue)
 		if hc != nil && cfg.HomeWarmArea != "" {
 			warmCtx, warmCancel := context.WithCancel(context.Background())
 			defer warmCancel()
@@ -372,6 +375,7 @@ func main() {
 
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
+			n.VoiceOGG = voiceOGG
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
 			n.SpeakerContext = cfg.SpeakerContext.Enabled
@@ -419,6 +423,9 @@ func main() {
 	registerPanel := func(m *http.ServeMux) {
 		registerDiagnostics(m, diagnosticLogs, func() map[string]any { return airPlayHealth(airPlay) }, configuration.diagnosticsNetworkAccess)
 		registerDiagnosticsAPI(m, panelControl)
+		registerVoiceOGG(m, voiceOGG, func(ctx context.Context, source string, forwarded <-chan struct{}) error {
+			return speaker.StartVoiceInput(ctx, *speakerConfig, source, forwarded)
+		})
 	}
 	registerPanel(mux)
 	panelMux := http.NewServeMux()
