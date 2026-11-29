@@ -12,8 +12,8 @@ import (
 // guesses masked characters, selects another hypothesis, or changes routing text.
 // Callers read request state while holding n.mu.
 func (n *Native) llmQuestion(p *nativeRequest) string {
-	if n.LLMUseASRWords && !p.isText {
-		if p.words != "" {
+	if n.LLMUseASRWords {
+		if !p.isText && p.words != "" {
 			return p.words
 		}
 		if p.started {

@@ -624,7 +624,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		n.mu.Unlock()
 		return
 	}
-	if n.LLMUseASRWords && !p.isText {
+	if n.LLMUseASRWords {
 		p.routingText = p.text
 	}
 	p.started = true

@@ -76,6 +76,48 @@ func TestASRWordsAndMatchedUserStayBoundToRequest(t *testing.T) {
 	}
 }
 
+func TestASRWordsTextInputLateASRPreservesSpeakerContext(t *testing.T) {
+	type call struct{ question, system string }
+	called := make(chan call, 1)
+	e := &Engine{SpeakerContext: speakerConfig(true), LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
+		called <- call{m[len(m)-1].Content, m[0].Content}
+		return "ответ", nil
+	})}
+	asrWordsPolicy(t, e, "yandex")
+	forwarded := make(chan struct{}, 1)
+	n := NewNative(t.Context(), func(_ context.Context, _ websocket.MessageType, b []byte) error {
+		if wire.Decode(b, wire.ClientToServer).Kind() == "TextInput" {
+			forwarded <- struct{}{}
+		}
+		return nil
+	}, func(context.Context, websocket.MessageType, []byte) error { return nil }, e)
+	n.LLMUseASRWords, n.SpeakerContext = true, true
+	defer n.Close()
+	matched := wire.Decode(speakerFrame(t), wire.ClientToServer).Client
+	request := matched.GetEvent().GetMatchedUser()
+	request.Header.RequestId = new("application-text")
+	request.GetRequest().GetEvent().BiometryClassification = &common.TBiometryClassification{Scores: []*common.TBiometryClassification_TClassificationResult{{ClassName: new("adult"), Tag: new("children"), Confidence: new(0.99)}, {ClassName: new("male"), Tag: new("gender"), Confidence: new(0.99)}}}
+	asrWordsSend(t, n, true, aa(matched))
+	input := wire.Decode(asrWordsInput("TextInput", "wire-text", "введённый текст"), wire.ClientToServer).Client
+	input.GetEvent().GetTextInput().Header.RequestId = new("application-text")
+	asrWordsSend(t, n, true, aa(input))
+	asrWordsReceive(t, forwarded)
+	asrWordsSend(t, n, false, asrWordsResult("wire-text", "поздний нормализованный текст", true, "поздние", "слова"))
+	asrWordsSend(t, n, false, asrWordsCloudAnswer("wire-text", "Я не могу ответить на этот вопрос."))
+	got := asrWordsReceive(t, called)
+	if got.question != "введённый текст" {
+		t.Errorf("late ASR replaced TextInput: %q", got.question)
+	}
+	if !strings.Contains(got.system, "взрослый, мужчина") {
+		t.Error("TextInput fallback lost speaker context")
+	}
+	for _, id := range []string{"application-text", "wire-text", fixtureRequestID} {
+		if strings.Contains(got.system, id) {
+			t.Error("request/profile identifier entered prompt")
+		}
+	}
+}
+
 func TestASRWordsCanceledAndReconnectedRequestsStayIsolated(t *testing.T) {
 	called := make(chan string, 4)
 	canceled := make(chan struct{}, 1)

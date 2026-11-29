@@ -46,7 +46,7 @@ func TestASRWordsFreezeCloudQuestion(t *testing.T) {
 					asrWordsReceive(t, continued)
 					normalized := "нормализованный текст"
 					if kind == "TextInput" {
-						normalized = inputText
+						normalized = "другой поздний нормализованный текст"
 					}
 					var words []string
 					if late == "different" {
@@ -67,6 +67,23 @@ func TestASRWordsFreezeCloudQuestion(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestASRWordsTextInputQuestionUsesFrozenTextOnlyWhenEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		n := &Native{LLMUseASRWords: enabled}
+		p := &nativeRequest{ctx: t.Context(), text: "поздний текст", routingText: "введённый текст", words: "слова ASR", isText: true, started: true}
+		want := p.text
+		if enabled {
+			want = p.routingText
+		}
+		if got := n.llmQuestion(p); got != want {
+			t.Errorf("enabled=%v: question=%q, want %q", enabled, got, want)
+		}
+		if n.llmContext(p) != p.ctx {
+			t.Errorf("enabled=%v: TextInput context changed", enabled)
 		}
 	}
 }
