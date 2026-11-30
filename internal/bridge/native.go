@@ -49,6 +49,10 @@ type FallbackResolver interface {
 	Fallback(context.Context, string) (Resolution, error)
 }
 
+type llmInterruptionKey struct{}
+
+const nativeInterruptionWindow = 5 * time.Second
+
 type nativeRequest struct {
 	audioInput                      []byte
 	audioInputDone                  bool
@@ -63,6 +67,8 @@ type nativeRequest struct {
 	header                          *header.TEventHeader
 	isText                          bool
 	ttsStarted                      bool
+	localTTSStarted                 bool
+	llmCanceledAt                   time.Time
 	gated                           bool
 	input                           []byte
 	id                              string
@@ -99,6 +105,7 @@ type Native struct {
 	mu               sync.Mutex
 	serverMu         sync.Mutex // Orders inbound output and pending response replay.
 	requests         map[string]*nativeRequest
+	lastRequest      *nativeRequest
 	tts              map[string]*nativeRequest
 	streams          map[uint32]*nativeRequest
 	blocked          map[uint32]*nativeRequest
@@ -241,6 +248,15 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			cancel()
 			return errors.New("too many pending native requests")
 		}
+		// Some stations also tag post-reply listening with this source name.
+		// Pair it with cancellation of the preceding spoken LLM turn.
+		if previous := n.lastRequest; previous != nil &&
+			e.GetVoiceInput() != nil && req.GetEventSource().GetSourceName() == "intonation-interruption" &&
+			time.Since(previous.llmCanceledAt) < nativeInterruptionWindow &&
+			dialogue.SpeakerKey(previous.ctx) == dialogue.SpeakerKey(p.ctx) {
+			p.ctx = context.WithValue(p.ctx, llmInterruptionKey{}, true)
+		}
+		n.lastRequest = p
 		if preparer, ok := n.resolver.(interface {
 			Prepare(context.Context) context.Context
 		}); ok {
@@ -253,6 +269,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			defer n.mu.Unlock()
 			p.canceled = true
 			p.cancel()
+			if n.lastRequest == p {
+				n.lastRequest = nil
+			}
 			if len(p.cloudFrames) > 0 || n.hasCloudStreamLocked(p) {
 				// Expiry cannot release an orphaned TTS stream to the speaker.
 				// Fail this connection closed instead of keeping unbounded tombstones.
@@ -312,6 +331,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		p := n.requests[c.GetRequestMessageId()]
 		ttsID := ""
 		if p != nil {
+			if !p.canceled && p.local && p.route == "llm" && p.localTTSStarted {
+				p.llmCanceledAt = time.Now()
+			}
 			p.canceled = true
 			p.cancel()
 			n.takeCloudLocked(p, true)
@@ -477,6 +499,10 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if isTTS {
 		if p.canceled {
+			if e.GetTtsSpeak() != nil {
+				// Drop audio that follows a late announcement for canceled synthesis.
+				n.blocked[uint32(e.GetHeader().GetStreamId())] = p
+			}
 			n.mu.Unlock()
 			return nil
 		}
@@ -504,6 +530,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				p.audioStream = uint32(e.Header.GetStreamId())
 				p.audioStarted = true
 			}
+			p.localTTSStarted = true
 			slog.Info("native_tts_ready", "request", requestTag(p.id), "format", e.GetTtsSpeak().GetFormat(), "stream", e.Header.GetStreamId())
 		}
 		n.mu.Unlock()
@@ -539,6 +566,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 
 		if resolver, ok := n.resolver.(FallbackResolver); ok && n.isRefusal(text) {
 			p.local = true
+			p.route = "llm"
 			if n.OnRoute != nil {
 				n.OnRoute(p.id, "llm")
 			}
