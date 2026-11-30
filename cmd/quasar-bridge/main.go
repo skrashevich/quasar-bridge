@@ -119,10 +119,18 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	lc, err := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
+	if err != nil {
+		slog.Error("LLM HTTP client configuration rejected", "error", err)
+		os.Exit(1)
+	}
+	if lc.HTTP != nil {
+		defer lc.HTTP.CloseIdleConnections()
+	}
 	if *probeCompat {
 		ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 		defer cancel()
-		parameters, err := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY")).ProbeCompatibility(ctx, func(err error) {
+		parameters, err := lc.ProbeCompatibility(ctx, func(err error) {
 			writeLLMProviderError(os.Stderr, err)
 		})
 		if err != nil {
@@ -141,7 +149,7 @@ func main() {
 		return
 	}
 	if *listModels {
-		if err := writeLLMModels(ctx, newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY")), os.Stdout); err != nil {
+		if err := writeLLMModels(ctx, lc, os.Stdout); err != nil {
 			slog.Error("LLM model discovery failed", "error", err)
 			writeLLMProviderError(os.Stderr, err)
 			os.Exit(1)
@@ -206,7 +214,6 @@ func main() {
 		}
 	}}
 	logs := new(journal.Writer)
-	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
 	engine := &bridge.Engine{LLM: lc, SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	// Recovery is a direct command path, independent of assistant tool settings
 	// and of the availability of either the classifier or the dialogue model.

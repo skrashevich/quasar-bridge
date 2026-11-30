@@ -43,6 +43,8 @@ type config struct {
 	AllowedIPs         []string             `json:"allowed_ips"`
 	Mode               string               `json:"mode"`
 	LLMBaseURL         string               `json:"llm_base_url"`
+	LLMProxy           string               `json:"llm_proxy,omitempty"`
+	LLMProxyHosts      []string             `json:"llm_proxy_hosts,omitempty"`
 	LLMSystemPrompt    string               `json:"llm_system_prompt,omitempty"`
 	LLMModel           string               `json:"llm_model"`
 	LLMAPI             string               `json:"llm_api"`
@@ -81,6 +83,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		"QUASAR_LISTEN": &cfg.Listen, "QUASAR_UPSTREAM": &cfg.Upstream,
 		"QUASAR_TLS_CERT": &cfg.TLSCert, "QUASAR_TLS_KEY": &cfg.TLSKey,
 		"QUASAR_MODE": &cfg.Mode, "QUASAR_LLM_BASE_URL": &cfg.LLMBaseURL,
+		"QUASAR_LLM_PROXY":         &cfg.LLMProxy,
 		"QUASAR_LLM_SYSTEM_PROMPT": &cfg.LLMSystemPrompt,
 		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea,
 		"QUASAR_LLM_API": &cfg.LLMAPI, "QUASAR_LLM_REASONING_EFFORT": &cfg.LLMReasoningEffort,
@@ -89,6 +92,15 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		if value, ok := os.LookupEnv(name); ok {
 			*target = value
 		}
+	}
+	if value, ok := os.LookupEnv("QUASAR_LLM_PROXY_HOSTS"); ok {
+		cfg.LLMProxyHosts = nil
+		if json.Unmarshal([]byte(value), &cfg.LLMProxyHosts) != nil {
+			return cfg, errors.New("QUASAR_LLM_PROXY_HOSTS must be a JSON array of hostnames")
+		}
+	}
+	if err := llm.ValidateProxy(cfg.LLMProxy, cfg.LLMProxyHosts); err != nil {
+		return cfg, err
 	}
 	if value, ok := os.LookupEnv("QUASAR_LLM_CHAT_PARAMETERS"); ok {
 		// Replace the complete map: {} also clears parameters from config.json.

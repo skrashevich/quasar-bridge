@@ -72,9 +72,12 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("LLM model catalog: %w", ctx.Err())
 		}
-		return nil, errors.New("LLM model catalog transport failed")
+		return nil, c.transportError(req, "LLM model catalog")
 	}
 	defer resp.Body.Close()
+	if err := c.proxyResponseError(req, resp); err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		if c.API == "chatgpt" {
 			err := chatGPTHTTPError(resp)

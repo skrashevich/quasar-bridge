@@ -255,9 +255,12 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("LLM transport: %w", ctx.Err())
 		}
-		return nil, errors.New("LLM transport failed")
+		return nil, c.transportError(req, "LLM")
 	}
 	defer resp.Body.Close()
+	if err := c.proxyResponseError(req, resp); err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		if c.API == "chatgpt" {
 			return nil, chatGPTHTTPError(resp)
