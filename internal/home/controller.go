@@ -464,21 +464,17 @@ func (c *Controller) exposed(ctx context.Context, id string, cached bool) (bool,
 	if err != nil {
 		return false, err
 	}
-	var exposure struct {
-		ExposedTo struct {
-			Conversation bool `json:"conversation"`
-		} `json:"exposed_to"`
-	}
-	if json.Unmarshal(raw, &exposure) != nil {
-		return false, errors.New("invalid home exposure")
+	exposed, err := conversationExposure(raw, id)
+	if err != nil {
+		return false, err
 	}
 	c.exposureMu.Lock()
 	if c.exposures == nil {
 		c.exposures = map[string]exposureEntry{}
 	}
-	c.exposures[id] = exposureEntry{value: exposure.ExposedTo.Conversation, expires: time.Now().Add(2 * time.Minute)}
+	c.exposures[id] = exposureEntry{value: exposed, expires: time.Now().Add(2 * time.Minute)}
 	c.exposureMu.Unlock()
-	return exposure.ExposedTo.Conversation, nil
+	return exposed, nil
 }
 
 func (c *Controller) guides(ctx context.Context) error {
