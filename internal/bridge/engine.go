@@ -325,6 +325,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if dialogue.IsReset(text) {
 		return RouteDecision{Route: "llm", Source: "dialogue_reset"}
 	}
+	if interrupted, _ := ctx.Value(llmInterruptionKey{}).(bool); interrupted {
+		return RouteDecision{Route: "llm", Source: "dialogue_interruption"}
+	}
 	if controller, ok := e.AirPlay.(AirPlayMediaController); ok && airPlayMediaCommand(text) != "" && controller.Active(ctx) {
 		return RouteDecision{Route: "airplay", Source: "airplay_media"}
 	}
