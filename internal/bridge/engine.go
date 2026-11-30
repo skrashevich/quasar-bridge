@@ -203,9 +203,10 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 	}
 }
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
-	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {
-		text = webaddress.Normalize(text)
+	if routing := dialogue.RoutingText(ctx, text); routing != text {
+		ctx = dialogue.WithRoutingText(ctx, normalizeLLMQuestion(routing))
 	}
+	text = normalizeLLMQuestion(text)
 	r := Resolution{Route: "llm"}
 	if e.LLM == nil && e.Assistant == nil {
 		return r, errors.New("LLM is not configured")
@@ -223,7 +224,7 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 		system = defaultSystemPrompt
 	}
 	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
-	messages = append(messages, snapshot.Messages...)
+	messages = append(messages, snapshot.ModelMessages()...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
 	private := snapshot.PrivateHistory
@@ -249,6 +250,14 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	}
 	return r, nil
 }
+
+func normalizeLLMQuestion(text string) string {
+	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {
+		return webaddress.Normalize(text)
+	}
+	return text
+}
+
 func containsOne(text string, needles []string) bool {
 	for _, s := range needles {
 		if strings.Contains(text, s) {

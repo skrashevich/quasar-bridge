@@ -6,6 +6,7 @@
   },
   "upstream": "wss://uniproxy.alice.yandex.net/uni.ws",
   "mode": "hybrid",
+  "asr_llm_use_words": false,
   "tls_cert": "certs/server.pem",
   "tls_key": "certs/server.key",
   "allowed_ips": [],

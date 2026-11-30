@@ -22,7 +22,7 @@ func (n *Native) captureDelivered(p *nativeRequest, text string, final, action, 
 		n.mu.Unlock()
 		return
 	}
-	question, ctx := p.text, p.ctx
+	question, ctx := n.llmQuestion(p), n.llmContext(p)
 	action = action || (p.route != "" && p.route != "llm" && p.route != "yandex")
 	n.mu.Unlock()
 	recorder.RecordDelivered(ctx, question, text, final, action)

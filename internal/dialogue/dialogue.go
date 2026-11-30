@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
@@ -45,6 +44,7 @@ func SpeakerKey(ctx context.Context) string { return key(ctx) }
 
 type turn struct {
 	user, answer      string
+	llmUser           string
 	route             string
 	private           bool
 	homeQuestionUntil time.Time
@@ -64,6 +64,7 @@ type Snapshot struct {
 	Messages       []llm.Message
 	PrivateHistory bool
 	Route          string
+	modelMessages  []llm.Message
 }
 type Ticket struct {
 	key        string
@@ -94,6 +95,14 @@ func snapshot(e *entry) Snapshot {
 			v.Messages = append(v.Messages, llm.Message{Role: "user", Content: t.user}, llm.Message{Role: "assistant", Content: t.answer})
 			v.PrivateHistory = v.PrivateHistory || t.private
 			v.Route = t.route
+		}
+		for i, t := range e.turns {
+			if t.llmUser != "" {
+				if v.modelMessages == nil {
+					v.modelMessages = slices.Clone(v.Messages)
+				}
+				v.modelMessages[i*2].Content = t.llmUser
+			}
 		}
 	}
 	if len(v.Messages) > 0 && v.Route == "" {
@@ -193,11 +202,14 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 	if strings.TrimSpace(answer) == "" {
 		return true
 	}
-	if utf8.RuneCountInString(user)+utf8.RuneCountInString(answer) > s.cfg.MaxChars {
+	completed := turn{user: user, answer: answer, route: route, private: private}
+	if route == "llm" {
+		completed.keepRoutingText(ctx)
+	}
+	if completed.chars() > s.cfg.MaxChars {
 		e.turns = nil
 		return true
 	}
-	completed := turn{user: user, answer: answer, route: route, private: private}
 	if route == "home" {
 		reply := strings.TrimSpace(answer)
 		if strings.HasSuffix(reply, "?") || strings.HasPrefix(strings.ToLower(reply), "уточните") {
@@ -207,11 +219,11 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 	e.turns = append(e.turns, completed)
 	chars := 0
 	for _, t := range e.turns {
-		chars += utf8.RuneCountInString(t.user) + utf8.RuneCountInString(t.answer)
+		chars += t.chars()
 	}
 	first := 0
 	for len(e.turns)-first > s.cfg.MaxTurns || chars > s.cfg.MaxChars {
-		chars -= utf8.RuneCountInString(e.turns[first].user) + utf8.RuneCountInString(e.turns[first].answer)
+		chars -= e.turns[first].chars()
 		first++
 	}
 	if first > 0 {

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/skrashevich/quasar-bridge/internal/assistant"
@@ -55,6 +56,7 @@ type config struct {
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
 	HomeWarmArea       string               `json:"home_warm_area"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
+	ASRLLMUseWords     bool                 `json:"asr_llm_use_words"`
 	Routing            bridge.RoutingConfig `json:"routing"`
 }
 
@@ -89,6 +91,13 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		if value, ok := os.LookupEnv(name); ok {
 			*target = value
 		}
+	}
+	if value, ok := os.LookupEnv("QUASAR_ASR_LLM_USE_WORDS"); ok {
+		useWords, err := strconv.ParseBool(value)
+		if err != nil {
+			return cfg, errors.New("QUASAR_ASR_LLM_USE_WORDS must be a boolean")
+		}
+		cfg.ASRLLMUseWords = useWords
 	}
 	if value, ok := os.LookupEnv("QUASAR_LLM_CHAT_PARAMETERS"); ok {
 		// Replace the complete map: {} also clears parameters from config.json.

@@ -68,6 +68,8 @@ type nativeRequest struct {
 	id                              string
 	request                         *request.TAliceRequestProto
 	text                            string
+	words                           string
+	routingText                     string // Frozen when resolution starts; late ASR cannot change LLM history.
 	route                           string
 	ctx                             context.Context
 	cancel                          context.CancelFunc
@@ -109,6 +111,7 @@ type Native struct {
 	wg               sync.WaitGroup
 	OnRoute          func(id, route string)
 	GateText         bool
+	LLMUseASRWords   bool // Select existing ASR words for LLM input, after routing.
 	ShouldListen     bool
 	DecisionDelay    time.Duration
 	ProgressAfter    time.Duration
@@ -553,10 +556,11 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			}
 			p.ttsID = newID()
 			n.tts[p.ttsID] = p
-			query := p.text
+			query := n.llmQuestion(p)
+			queryContext := n.llmContext(p)
 			n.mu.Unlock()
 			n.wg.Go(func() {
-				result, err := resolver.Fallback(p.ctx, query)
+				result, err := resolver.Fallback(queryContext, query)
 				if p.ctx.Err() != nil {
 					return
 				}
@@ -603,6 +607,9 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				}
 				p.text = strings.Join(words, " ")
 			}
+			if n.LLMUseASRWords && !p.isText && !p.started && asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK {
+				p.words = originalASRWords(r)
+			}
 		}
 		emptyFinal = !p.started && asr.GetEndOfUtt() && asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK && strings.TrimSpace(p.text) == ""
 
@@ -626,11 +633,16 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		n.mu.Unlock()
 		return
 	}
+	if n.LLMUseASRWords {
+		p.routingText = p.text
+	}
 	p.started = true
 	audioInput := p.audioInput
 	p.audioInput = nil
 	p.audioInputDone = true
 	text := p.text
+	llmText := n.llmQuestion(p)
+	llmContext := n.llmContext(p)
 	n.mu.Unlock()
 	n.wg.Go(func() {
 		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
@@ -659,13 +671,20 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
+				if decision.Route == "llm" {
+					text = llmText
+				}
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true
 					stop = n.progress(p)
 				}
-				result, err = routed.ResolveDecision(p.ctx, text, decision)
+				ctx := p.ctx
+				if decision.Route == "llm" {
+					ctx = llmContext
+				}
+				result, err = routed.ResolveDecision(ctx, text, decision)
 				stop()
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)
