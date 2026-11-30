@@ -14,7 +14,6 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/playback"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
-	"github.com/skrashevich/quasar-bridge/internal/speaker"
 	"github.com/skrashevich/quasar-bridge/internal/webaddress"
 )
 
@@ -47,9 +46,6 @@ type Engine struct {
 	Music         MusicStarter
 	Dialogue      *dialogue.Store
 	TTSMarkup     bool
-	// SpeakerContext adds one sentence about the current speaker to the
-	// system prompt of LLM answers. The zero value leaves the prompt unchanged.
-	SpeakerContext speaker.Config
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
@@ -227,7 +223,7 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	}
-	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions() + e.speakerInstructions(ctx)}}
+	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
 	messages = append(messages, snapshot.ModelMessages()...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
@@ -262,22 +258,6 @@ func normalizeLLMQuestion(text string) string {
 	return text
 }
 
-// speakerInstructions is empty unless speaker_context is enabled and the
-// station reported a sufficiently confident classification for this request.
-func (e *Engine) speakerInstructions(ctx context.Context) string {
-	if !e.SpeakerContext.Enabled {
-		return ""
-	}
-	s, ok := speaker.FromContext(ctx)
-	if !ok {
-		return ""
-	}
-	sentence := e.SpeakerContext.Sentence(s)
-	if sentence == "" {
-		return ""
-	}
-	return "\n" + sentence
-}
 func containsOne(text string, needles []string) bool {
 	for _, s := range needles {
 		if strings.Contains(text, s) {

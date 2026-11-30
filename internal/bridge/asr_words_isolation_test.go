@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -10,94 +9,73 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
-	common "github.com/skrashevich/quasar-go-genproto/proto/alice/megamind/protos/common"
 	cancellation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/cancel_request"
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 )
 
-func TestASRWordsAndMatchedUserStayBoundToRequest(t *testing.T) {
-	type call struct{ question, system string }
-	called := make(chan call, 2)
+func TestASRWordsStayBoundToRequest(t *testing.T) {
+	called := make(chan string, 2)
 	cfg := dialogue.DefaultConfig()
 	cfg.Enabled = false
-	e := &Engine{Dialogue: dialogue.New(cfg), SpeakerContext: speakerConfig(true), LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
-		called <- call{m[len(m)-1].Content, m[0].Content}
+	e := &Engine{Dialogue: dialogue.New(cfg), LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
+		called <- m[len(m)-1].Content
 		return "ответ", nil
 	})}
 	asrWordsPolicy(t, e, "llm")
-	forwarded := make(chan []byte, 2)
-	n := NewNative(t.Context(), func(_ context.Context, _ websocket.MessageType, b []byte) error {
-		if wire.Decode(b, wire.ClientToServer).Kind() == "MatchedUser" {
-			forwarded <- b
-		}
-		return nil
-	}, func(context.Context, websocket.MessageType, []byte) error { return nil }, e)
-	n.LLMUseASRWords, n.SpeakerContext = true, true
+	send := func(context.Context, websocket.MessageType, []byte) error { return nil }
+	n := NewNative(t.Context(), send, send, e)
+	n.LLMUseASRWords = true
 	defer n.Close()
-	for _, tc := range []struct{ id, age, gender string }{{"a", "adult", "male"}, {"b", "child", "female"}} {
-		matched := wire.Decode(speakerFrame(t), wire.ClientToServer).Client
-		request := matched.GetEvent().GetMatchedUser()
-		request.Header.RequestId = new("application-" + tc.id)
-		request.GetRequest().GetEvent().BiometryClassification = &common.TBiometryClassification{Scores: []*common.TBiometryClassification_TClassificationResult{{ClassName: new(tc.age), Tag: new("children"), Confidence: new(0.99)}, {ClassName: new(tc.gender), Tag: new("gender"), Confidence: new(0.99)}}}
-		frame := aa(matched)
-		asrWordsSend(t, n, true, frame)
-		if !bytes.Equal(asrWordsReceive(t, forwarded), frame) {
-			t.Fatal("MatchedUser frame changed")
+	for _, tc := range []struct{ kind, id string }{{"VoiceInput", "a"}, {"SpeechInput", "b"}} {
+		input := wire.Decode(asrWordsInput(tc.kind, "wire-"+tc.id, ""), wire.ClientToServer).Client
+		req := input.GetEvent().GetVoiceInput()
+		if tc.kind == "SpeechInput" {
+			req = input.GetEvent().GetSpeechInput()
 		}
-		input := wire.Decode(asrWordsInput("VoiceInput", "wire-"+tc.id, ""), wire.ClientToServer).Client
-		input.GetEvent().GetVoiceInput().Header.RequestId = new("application-" + tc.id)
+		req.Header.RequestId = new("application-" + tc.id)
 		asrWordsSend(t, n, true, aa(input))
 	}
-	// Both classifications are present before either question resolves. Request A
-	// must not inherit B just because B was recorded most recently.
-	asrWordsSend(t, n, false, asrWordsResult("wire-a", "нормализованный a", true, "оригинал", "a"))
-	result := wire.Decode(asrWordsResult("wire-b", "нормализованный b", true, "оригинал", "b"), wire.ServerToClient).Server
+	// Reverse ASR delivery order and use both application and wire references.
+	result := wire.Decode(asrWordsResult("unused", "нормализованный b", true, "оригинал", "b"), wire.ServerToClient).Server
 	result.GetEvent().Header = &header.TEventHeader{SubRequestRef: &header.TEventHeader_TSubRequestRef{RequestId: "application-b"}}
 	asrWordsSend(t, n, false, aa(result))
+	asrWordsSend(t, n, false, asrWordsResult("wire-a", "нормализованный a", true, "оригинал", "a"))
+	seen := map[string]int{}
 	for range 2 {
-		got := asrWordsReceive(t, called)
-		if got.question == "оригинал a" {
-			if !strings.Contains(got.system, "взрослый, мужчина") || strings.Contains(got.system, "ребёнок") {
-				t.Error("A inherited another speaker")
-			}
-		} else if got.question == "оригинал b" {
-			if !strings.Contains(got.system, "ребёнок, женщина") || strings.Contains(got.system, "взрослый") {
-				t.Error("B inherited another speaker")
-			}
-		} else {
-			t.Errorf("wrong Words: %q", got.question)
-		}
-		for _, id := range []string{"application-a", "application-b", fixtureRequestID} {
-			if strings.Contains(got.system, id) {
-				t.Error("request/profile identifier entered prompt")
-			}
-		}
+		seen[asrWordsReceive(t, called)]++
+	}
+	if seen["оригинал a"] != 1 || seen["оригинал b"] != 1 {
+		t.Fatalf("Words crossed request boundaries: %v", seen)
+	}
+	n.Close()
+	if len(called) != 0 {
+		t.Fatal("duplicate completion")
 	}
 }
 
-func TestASRWordsTextInputLateASRPreservesSpeakerContext(t *testing.T) {
-	type call struct{ question, system string }
+func TestASRWordsTextInputLateASRPreservesRequestContext(t *testing.T) {
+	type contextKey struct{}
+	type call struct {
+		question, system string
+		marker           any
+	}
 	called := make(chan call, 1)
-	e := &Engine{SpeakerContext: speakerConfig(true), LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
-		called <- call{m[len(m)-1].Content, m[0].Content}
+	e := &Engine{LLM: completionFunc(func(ctx context.Context, m []llm.Message, _ bool) (string, error) {
+		called <- call{m[len(m)-1].Content, m[0].Content, ctx.Value(contextKey{})}
 		return "ответ", nil
 	})}
 	asrWordsPolicy(t, e, "yandex")
 	forwarded := make(chan struct{}, 1)
-	n := NewNative(t.Context(), func(_ context.Context, _ websocket.MessageType, b []byte) error {
+	ctx := context.WithValue(t.Context(), contextKey{}, "request-marker")
+	n := NewNative(ctx, func(_ context.Context, _ websocket.MessageType, b []byte) error {
 		if wire.Decode(b, wire.ClientToServer).Kind() == "TextInput" {
 			forwarded <- struct{}{}
 		}
 		return nil
 	}, func(context.Context, websocket.MessageType, []byte) error { return nil }, e)
-	n.LLMUseASRWords, n.SpeakerContext = true, true
+	n.LLMUseASRWords = true
 	defer n.Close()
-	matched := wire.Decode(speakerFrame(t), wire.ClientToServer).Client
-	request := matched.GetEvent().GetMatchedUser()
-	request.Header.RequestId = new("application-text")
-	request.GetRequest().GetEvent().BiometryClassification = &common.TBiometryClassification{Scores: []*common.TBiometryClassification_TClassificationResult{{ClassName: new("adult"), Tag: new("children"), Confidence: new(0.99)}, {ClassName: new("male"), Tag: new("gender"), Confidence: new(0.99)}}}
-	asrWordsSend(t, n, true, aa(matched))
 	input := wire.Decode(asrWordsInput("TextInput", "wire-text", "введённый текст"), wire.ClientToServer).Client
 	input.GetEvent().GetTextInput().Header.RequestId = new("application-text")
 	asrWordsSend(t, n, true, aa(input))
@@ -108,12 +86,12 @@ func TestASRWordsTextInputLateASRPreservesSpeakerContext(t *testing.T) {
 	if got.question != "введённый текст" {
 		t.Errorf("late ASR replaced TextInput: %q", got.question)
 	}
-	if !strings.Contains(got.system, "взрослый, мужчина") {
-		t.Error("TextInput fallback lost speaker context")
+	if got.marker != "request-marker" {
+		t.Error("TextInput fallback lost request context")
 	}
-	for _, id := range []string{"application-text", "wire-text", fixtureRequestID} {
+	for _, id := range []string{"application-text", "wire-text"} {
 		if strings.Contains(got.system, id) {
-			t.Error("request/profile identifier entered prompt")
+			t.Error("request identifier entered prompt")
 		}
 	}
 }
