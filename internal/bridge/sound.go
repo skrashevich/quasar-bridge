@@ -13,7 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"quasarbridge/internal/sound"
+	"github.com/skrashevich/quasar-bridge/internal/sound"
 )
 
 type soundDirective = directives.TDirective
@@ -65,6 +65,9 @@ func (n *Native) takeSound(p *nativeRequest) []*directives.TDirective {
 func (n *Native) hasSilentPlayback(p *nativeRequest) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	return p.silentPlaybackLocked()
+}
+func (p *nativeRequest) silentPlaybackLocked() bool {
 	return p.soundDirective != nil && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
 }
 

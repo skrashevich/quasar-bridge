@@ -116,12 +116,25 @@ func TestWaitMusicPlaybackKeepsBufferAndLoops(t *testing.T) {
 }
 
 type waitingRoute struct {
-	delayedRoute
-	route string
+	release <-chan struct{}
+	route   string
 }
 
 func (r waitingRoute) Decide(context.Context, string) RouteDecision {
 	return RouteDecision{Route: r.route}
+}
+
+func (r waitingRoute) Resolve(ctx context.Context, text string) (Resolution, error) {
+	return r.ResolveDecision(ctx, text, r.Decide(ctx, text))
+}
+
+func (r waitingRoute) ResolveDecision(ctx context.Context, _ string, decision RouteDecision) (Resolution, error) {
+	select {
+	case <-ctx.Done():
+		return Resolution{}, ctx.Err()
+	case <-r.release:
+		return Resolution{Route: decision.Route, Answer: "Готовый ответ"}, nil
+	}
 }
 
 func TestWaitMusicPlaysOnlyForLLMAndSharesSpeechStream(t *testing.T) {
@@ -139,7 +152,7 @@ func TestWaitMusicPlaysOnlyForLLMAndSharesSpeechStream(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
-			n, up, down := soundSession(t, waitingRoute{delayedRoute{release}, tc.route})
+			n, up, down := soundSession(t, waitingRoute{release: release, route: tc.route})
 			n.ProgressAfter = time.Millisecond
 			n.ProgressInterval = time.Hour
 			music := []byte{0xf8, 0x12, 0x34, 0x67}
