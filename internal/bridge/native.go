@@ -84,6 +84,8 @@ type nativeRequest struct {
 	audioStarted                    bool
 	audioStream                     uint32
 	audioWaiting                    bool
+	audioWriteDone                  chan struct{}
+	waitMusic                       waitMusicPlayback
 	progressAudioDone               chan struct{}
 	soundRequest                    *sound.Request
 	soundDirective                  *soundDirective
@@ -113,6 +115,7 @@ type Native struct {
 	DecisionDelay    time.Duration
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
+	WaitMusic        *WaitMusic
 }
 
 func NewNative(ctx context.Context, up, down Sender, resolver Resolver) *Native {
@@ -345,13 +348,19 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			if p != nil && (p.streaming || p.markedTTS) && !drop {
 				out, err := p.audio.feed(data[4:])
 				if err == nil && len(out) > 0 {
-					err = n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), out...))
+					if !p.audioIsProgress {
+						p.audioWaiting = false
+					}
+					err = n.writeAudioLocked(ctx, p, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), out...))
+				} else {
+					n.mu.Unlock()
 				}
 				if err != nil {
 					p.cancel()
+					n.mu.Lock()
 					n.abortListenLocked(p)
+					n.mu.Unlock()
 				}
-				n.mu.Unlock()
 				return err
 			}
 			n.mu.Unlock()
@@ -387,6 +396,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				n.abortListenLocked(p)
 				p.cancel()
 			}
+			var audioEnd []byte
 			if (p.streaming || p.markedTTS) && sc.GetClose() != nil {
 				if err := p.audio.endSource(); err != nil {
 					p.cancel()
@@ -395,25 +405,29 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 					return err
 				}
 				if p.audioIsProgress && sc.GetClose().GetReason() == 0 {
-					if tail := p.audio.flushPending(0, 0); len(tail) > 0 {
-						if err := n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), tail...)); err != nil {
-							n.mu.Unlock()
-							return err
-						}
-					}
+					tail := p.audio.flushPending(0, 0)
+					var ready chan struct{}
 					if !p.audioWaiting {
+						if !plainOpusHeader(p.audio.head) {
+							p.waitMusic.track = nil
+						}
 						p.audioWaiting = true
 						n.waitAudio(p)
-						close(p.progressAudioDone)
+						ready = p.progressAudioDone
 					}
-					n.mu.Unlock()
+					if len(tail) == 0 {
+						n.mu.Unlock()
+					} else if err := n.writeAudioLocked(ctx, p, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), tail...)); err != nil {
+						p.cancel()
+						return err
+					}
+					if ready != nil {
+						close(ready)
+					}
 					return nil
 				}
-				end := p.audio.finish()
-				if err := n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), end...)); err != nil {
-					n.mu.Unlock()
-					return err
-				}
+				p.audioWaiting = false
+				audioEnd = append(binary.BigEndian.AppendUint32(nil, p.audioStream), p.audio.finish()...)
 				sc.StreamId = int64(p.audioStream)
 			}
 			sc.MessageId = p.id
@@ -424,7 +438,12 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				n.mu.Unlock()
 				return err
 			}
-			err = n.down(ctx, k, out)
+			if audioEnd != nil {
+				err = n.writeAudioLocked(ctx, p, k, audioEnd, out)
+			} else {
+				err = n.writeAudioLocked(ctx, p, k, out)
+			}
+			n.mu.Lock()
 			if err != nil {
 				n.abortListenLocked(p)
 			} else if finalSpeech && sc.GetClose().GetReason() == stream.TStreamControl_TActionClose_OK {
@@ -506,7 +525,9 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				p.audio.next()
 				p.audio.source.discardAudio = p.audioIsProgress
 				if p.audioStarted {
-					p.audioWaiting = false
+					if p.waitMusic.track == nil {
+						p.audioWaiting = false
+					}
 					n.mu.Unlock()
 					return nil
 				}
@@ -515,12 +536,12 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			}
 			slog.Info("native_tts_ready", "request", requestTag(p.id), "format", e.GetTtsSpeak().GetFormat(), "stream", e.Header.GetStreamId())
 		}
-		n.mu.Unlock()
 		out, err := f.Marshal()
 		if err != nil {
+			n.mu.Unlock()
 			return err
 		}
-		return n.down(ctx, k, out)
+		return n.writeAudioLocked(ctx, p, k, out)
 	}
 
 	if f.Kind() == "TtsSpeak" {
@@ -620,6 +641,28 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 	n.captureCloud(p, e)
 	return nil
 }
+
+// writeAudioLocked reserves the next write for this request, then releases
+// n.mu before waiting or calling downstream. This keeps Ogg pages and control
+// frames in the same order as the state changes that produced them.
+func (n *Native) writeAudioLocked(ctx context.Context, p *nativeRequest, k websocket.MessageType, frames ...[]byte) error {
+	previous := p.audioWriteDone
+	done := make(chan struct{})
+	p.audioWriteDone = done
+	n.mu.Unlock()
+
+	if previous != nil {
+		<-previous
+	}
+	defer close(done)
+	for _, frame := range frames {
+		if err := n.down(ctx, k, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (n *Native) maybeResolve(p *nativeRequest) {
 	n.mu.Lock()
 	if p.started || p.canceled || (strings.TrimSpace(p.text) == "" && !p.final) {
@@ -663,7 +706,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true
-					stop = n.progress(p)
+					stop = n.progress(p, decision.Route == "llm" && decision.Source != "dialogue_reset")
 				}
 				result, err = routed.ResolveDecision(p.ctx, text, decision)
 				stop()
@@ -887,9 +930,27 @@ func (n *Native) isRefusal(text string) bool {
 
 func (n *Native) discardStale(p *nativeRequest) {
 	n.mu.Lock()
+	if p.canceled {
+		n.mu.Unlock()
+		return
+	}
 	p.canceled = true
-	p.cancel()
+	streaming, started := p.streaming, p.audioStarted
 	n.takeCloudLocked(p, true)
 	n.mu.Unlock()
+
+	// Close the waiting player before canceling its context. A superseded turn has no reply.
+	if streaming {
+		n.discardSound(p)
+		reply.SuppressListening(p.ctx)
+		err := n.revokeMediaListen(p)
+		if started {
+			err = errors.Join(err, n.finishSilentAudio(p))
+		}
+		if err = errors.Join(err, n.deferredPart(p, "", "", true)); err != nil {
+			slog.Debug("native_stale_progress_close_failed", "request", requestTag(p.id), "error", err)
+		}
+	}
+	p.cancel()
 	_ = n.sendCancel(n.ctx, p.id)
 }
