@@ -125,14 +125,42 @@ func (r waitingRoute) Decide(context.Context, string) RouteDecision {
 }
 
 func TestWaitMusicPlaysOnlyForLLMAndSharesSpeechStream(t *testing.T) {
-	for _, route := range []string{"llm", "home"} {
-		t.Run(route, func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		route       string
+		musicFile   string
+		unavailable bool
+		wantMusic   bool
+	}{
+		{name: "llm", route: "llm", musicFile: "waiting.opus", wantMusic: true},
+		{name: "home", route: "home", musicFile: "waiting.opus"},
+		{name: "empty music_file", route: "llm"},
+		{name: "unavailable music_file", route: "llm", musicFile: "missing.opus", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
-			n, up, down := soundSession(t, waitingRoute{delayedRoute{release}, route})
+			n, up, down := soundSession(t, waitingRoute{delayedRoute{release}, tc.route})
 			n.ProgressAfter = time.Millisecond
 			n.ProgressInterval = time.Hour
 			music := []byte{0xf8, 0x12, 0x34, 0x67}
-			n.WaitMusic = &WaitMusic{packets: []waitMusicPacket{{music, 960}}}
+			silence := []byte{0xf8, 0xff, 0xfe}
+			if tc.musicFile != "" {
+				path := filepath.Join(t.TempDir(), tc.musicFile)
+				if !tc.unavailable {
+					if err := os.WriteFile(path, waitMusicOgg(1, 0, true, music), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				track, err := LoadWaitMusic(path)
+				if tc.unavailable {
+					if !os.IsNotExist(err) || track != nil {
+						t.Fatalf("missing music: track=%v error=%v", track, err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				n.WaitMusic = track
+			}
 			if err := n.Client(t.Context(), websocket.MessageBinary, soundInput("wait-music")); err != nil {
 				t.Fatal(err)
 			}
@@ -141,8 +169,11 @@ func TestWaitMusicPlaysOnlyForLLMAndSharesSpeechStream(t *testing.T) {
 			for {
 				f := nextSoundFrame(t, down)
 				if f.Kind() == "opaque" && !bytes.Contains(f.Raw, []byte("OpusHead")) {
-					if got := bytes.Contains(f.Raw, music); got != (route == "llm") {
-						t.Fatalf("route %s: waiting music=%v", route, got)
+					if got := bytes.Contains(f.Raw, music); got != tc.wantMusic {
+						t.Fatalf("waiting music=%v, want %v", got, tc.wantMusic)
+					}
+					if !tc.wantMusic && !bytes.Contains(f.Raw, silence) {
+						t.Fatal("missing Opus silence while waiting")
 					}
 					break
 				}
@@ -155,7 +186,7 @@ func TestWaitMusicPlaysOnlyForLLMAndSharesSpeechStream(t *testing.T) {
 			speech := []byte{0xf8, 0x24, 0x91}
 			id := final.GetHeader().GetMessageId()
 			startSpeech(t, n, id, 88)
-			if route == "llm" {
+			if tc.wantMusic {
 				for {
 					f := nextSoundFrame(t, down)
 					if f.Kind() == "opaque" && bytes.Contains(f.Raw, music) {

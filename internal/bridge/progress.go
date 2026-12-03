@@ -178,18 +178,16 @@ func (n *Native) finishSilentAudio(p *nativeRequest) error {
 		end = p.audio.finishSilence()
 	}
 	streamID := p.audioStream
-	n.mu.Unlock()
-	if len(end) > 0 {
-		if err := n.down(p.ctx, websocket.MessageBinary, append(binary.BigEndian.AppendUint32(nil, streamID), end...)); err != nil {
-			return err
-		}
-	}
 	m := &server.TServerMessage{Message: &server.TServerMessage_StreamControl{StreamControl: &stream.TStreamControl{MessageId: p.id, StreamId: int64(streamID), Action: &stream.TStreamControl_Close{Close: &stream.TStreamControl_TActionClose{}}}}}
 	b, err := (wire.Frame{Server: m, Prefix: []byte("AAPI")}).Marshal()
 	if err != nil {
+		n.mu.Unlock()
 		return err
 	}
-	return n.down(p.ctx, websocket.MessageBinary, b)
+	if len(end) > 0 {
+		return n.writeAudioLocked(p.ctx, p, websocket.MessageBinary, append(binary.BigEndian.AppendUint32(nil, streamID), end...), b)
+	}
+	return n.writeAudioLocked(p.ctx, p, websocket.MessageBinary, b)
 }
 
 // Called under n.mu after the first synthesized segment closes. Keep the audio
@@ -209,13 +207,12 @@ func (n *Native) waitAudio(p *nativeRequest) {
 					return
 				}
 				audio := p.waitMusic.chunk(&p.audio, time.Now())
-				var err error
-				if len(audio) > 0 {
-					b := append(binary.BigEndian.AppendUint32(nil, p.audioStream), audio...)
-					err = n.down(p.ctx, websocket.MessageBinary, b)
+				if len(audio) == 0 {
+					n.mu.Unlock()
+					continue
 				}
-				n.mu.Unlock()
-				if err != nil {
+				b := append(binary.BigEndian.AppendUint32(nil, p.audioStream), audio...)
+				if err := n.writeAudioLocked(p.ctx, p, websocket.MessageBinary, b); err != nil {
 					p.cancel()
 					return
 				}

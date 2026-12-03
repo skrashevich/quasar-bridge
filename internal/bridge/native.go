@@ -76,6 +76,7 @@ type nativeRequest struct {
 	audioStarted                    bool
 	audioStream                     uint32
 	audioWaiting                    bool
+	audioWriteDone                  chan struct{}
 	waitMusic                       waitMusicPlayback
 	progressAudioDone               chan struct{}
 	soundRequest                    *sound.Request
@@ -297,12 +298,13 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 					if !p.audioIsProgress {
 						p.audioWaiting = false
 					}
-					err = n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), out...))
+					err = n.writeAudioLocked(ctx, p, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), out...))
+				} else {
+					n.mu.Unlock()
 				}
 				if err != nil {
 					p.cancel()
 				}
-				n.mu.Unlock()
 				return err
 			}
 			n.mu.Unlock()
@@ -334,6 +336,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 				n.mu.Unlock()
 				return nil
 			}
+			var audioEnd []byte
 			if (p.streaming || p.markedTTS) && sc.GetClose() != nil {
 				if err := p.audio.endSource(); err != nil {
 					p.cancel()
@@ -341,39 +344,43 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 					return err
 				}
 				if p.audioIsProgress && sc.GetClose().GetReason() == 0 {
-					if tail := p.audio.flushPending(0, 0); len(tail) > 0 {
-						if err := n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), tail...)); err != nil {
-							n.mu.Unlock()
-							return err
-						}
-					}
+					tail := p.audio.flushPending(0, 0)
+					var ready chan struct{}
 					if !p.audioWaiting {
 						if !plainOpusHeader(p.audio.head) {
 							p.waitMusic.track = nil
 						}
 						p.audioWaiting = true
 						n.waitAudio(p)
-						close(p.progressAudioDone)
+						ready = p.progressAudioDone
 					}
-					n.mu.Unlock()
+					if len(tail) == 0 {
+						n.mu.Unlock()
+					} else if err := n.writeAudioLocked(ctx, p, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), tail...)); err != nil {
+						p.cancel()
+						return err
+					}
+					if ready != nil {
+						close(ready)
+					}
 					return nil
 				}
 				p.audioWaiting = false
-				end := p.audio.finish()
-				if err := n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), end...)); err != nil {
-					n.mu.Unlock()
-					return err
-				}
+				audioEnd = append(binary.BigEndian.AppendUint32(nil, p.audioStream), p.audio.finish()...)
 				sc.StreamId = int64(p.audioStream)
 			}
 			sc.MessageId = p.id
 			finalSpeech := sc.GetClose() != nil && (!p.streaming || !p.audioIsProgress)
-			n.mu.Unlock()
 			out, err := f.Marshal()
 			if err != nil {
+				n.mu.Unlock()
 				return err
 			}
-			err = n.down(ctx, k, out)
+			if audioEnd != nil {
+				err = n.writeAudioLocked(ctx, p, k, audioEnd, out)
+			} else {
+				err = n.writeAudioLocked(ctx, p, k, out)
+			}
 			if err == nil && finalSpeech {
 				reply.Delivered(p.ctx)
 			}
@@ -410,11 +417,11 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 		return n.down(ctx, k, data)
 	}
 	if isTTS {
-		defer n.mu.Unlock()
 		if p.canceled {
 			if e.GetTtsSpeak() != nil {
 				n.blocked[uint32(e.GetHeader().GetStreamId())] = p
 			}
+			n.mu.Unlock()
 			return nil
 		}
 		e.Header.RefMessageId = p.id
@@ -427,6 +434,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 			if p.streaming || p.markedTTS {
 				if e.GetTtsSpeak().GetFormat() != "audio/opus" {
 					p.cancel()
+					n.mu.Unlock()
 					return errors.New("joining speech segments requires Opus")
 				}
 				p.audioIsProgress = p.ttsID == p.progressTTS
@@ -436,6 +444,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 					if p.waitMusic.track == nil {
 						p.audioWaiting = false
 					}
+					n.mu.Unlock()
 					return nil
 				}
 				p.audioStream = uint32(e.Header.GetStreamId())
@@ -445,9 +454,10 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 		}
 		out, err := f.Marshal()
 		if err != nil {
+			n.mu.Unlock()
 			return err
 		}
-		return n.down(ctx, k, out)
+		return n.writeAudioLocked(ctx, p, k, out)
 	}
 
 	if f.Kind() == "TtsSpeak" {
@@ -549,6 +559,28 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 	n.captureCloud(p, e)
 	return nil
 }
+
+// writeAudioLocked reserves the next write for this request, then releases
+// n.mu before waiting or calling downstream. This keeps Ogg pages and control
+// frames in the same order as the state changes that produced them.
+func (n *Native) writeAudioLocked(ctx context.Context, p *nativeRequest, k websocket.MessageType, frames ...[]byte) error {
+	previous := p.audioWriteDone
+	done := make(chan struct{})
+	p.audioWriteDone = done
+	n.mu.Unlock()
+
+	if previous != nil {
+		<-previous
+	}
+	defer close(done)
+	for _, frame := range frames {
+		if err := n.down(ctx, k, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (n *Native) maybeResolve(p *nativeRequest) {
 	n.mu.Lock()
 	if p.started || p.canceled || (strings.TrimSpace(p.text) == "" && !p.final) {

@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 	common "github.com/skrashevich/quasar-go-genproto/proto/alice/megamind/protos/common"
 	request "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_request"
+	cancellation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/cancel_request"
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
 	stream "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/stream_control"
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_speak"
@@ -188,10 +189,14 @@ func speechPacketFixture(serial uint32, packet []byte) []byte {
 }
 func startSpeech(t *testing.T, n *Native, id string, streamID uint32) {
 	t.Helper()
-	speak := &server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{Header: &header.TEventHeader{MessageId: newID(), RefMessageId: id, StreamId: new(int64(streamID))}, Event: &server.TServerMessage_TEvent_TtsSpeak{TtsSpeak: &tts.TTtsSpeak{Format: "audio/opus"}}}}}
-	if err := n.Server(t.Context(), websocket.MessageBinary, aa(speak)); err != nil {
+	if err := n.Server(t.Context(), websocket.MessageBinary, ttsSpeakFrame(id, streamID)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func ttsSpeakFrame(id string, streamID uint32) []byte {
+	speak := &server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{Header: &header.TEventHeader{MessageId: newID(), RefMessageId: id, StreamId: new(int64(streamID))}, Event: &server.TServerMessage_TEvent_TtsSpeak{TtsSpeak: &tts.TTtsSpeak{Format: "audio/opus"}}}}}
+	return aa(speak)
 }
 
 func feedSpeech(t *testing.T, n *Native, id string, streamID uint32, omitID bool, packet ...[]byte) {
@@ -224,6 +229,76 @@ func closeSpeech(t *testing.T, n *Native, id string, streamID uint32) {
 	closeStream := &server.TServerMessage{Message: &server.TServerMessage_StreamControl{StreamControl: &stream.TStreamControl{MessageId: id, StreamId: int64(streamID), Action: &stream.TStreamControl_Close{Close: &stream.TStreamControl_TActionClose{}}}}}
 	if err := n.Server(t.Context(), websocket.MessageBinary, aa(closeStream)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeCancellationDuringDownstreamWrite(t *testing.T) {
+	for _, phase := range []string{"tts speak", "wait audio"} {
+		t.Run(phase, func(t *testing.T) {
+			var resolver Resolver = immediateRoute{"llm"}
+			if phase == "wait audio" {
+				resolver = delayedRoute{}
+			}
+			n, up, _ := soundSession(t, resolver)
+			blocked := make(chan struct{})
+			unblock := make(chan struct{})
+			defer close(unblock)
+
+			down := n.down
+			n.down = func(ctx context.Context, k websocket.MessageType, data []byte) error {
+				frame := wire.Decode(data, wire.ServerToClient)
+				if (phase == "tts speak" && frame.Kind() == "TtsSpeak") ||
+					(phase == "wait audio" && frame.Kind() == "opaque" && bytes.Contains(data, []byte{0xf8, 0xff, 0xfe})) {
+					select {
+					case <-blocked:
+					default:
+						close(blocked)
+						<-unblock
+					}
+				}
+				return down(ctx, k, data)
+			}
+			if phase == "wait audio" {
+				n.ProgressAfter = time.Millisecond
+				n.ProgressInterval = time.Hour
+			}
+			const requestID = "blocked-write"
+			if err := n.Client(t.Context(), websocket.MessageBinary, soundInput(requestID)); err != nil {
+				t.Fatal(err)
+			}
+			ttsID := nextSoundFrame(t, up).Client.GetEvent().GetHeader().GetMessageId()
+			if phase == "wait audio" {
+				feedSpeech(t, n, ttsID, 72, false)
+			} else {
+				speechDone := make(chan error, 1)
+				t.Cleanup(func() {
+					if err := <-speechDone; err != nil {
+						t.Error(err)
+					}
+				})
+				go func() { speechDone <- n.Server(t.Context(), websocket.MessageBinary, ttsSpeakFrame(ttsID, 72)) }()
+			}
+			select {
+			case <-blocked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("downstream write did not start")
+			}
+
+			cancel := aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: "cancel"}, Event: &client.TClientMessage_TEvent_CancelRequest{CancelRequest: &cancellation.TCancelRequest{RequestMessageId: requestID}}}}})
+			cancelDone := make(chan error, 1)
+			go func() { cancelDone <- n.Client(t.Context(), websocket.MessageBinary, cancel) }()
+			select {
+			case err := <-cancelDone:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("downstream write blocked cancellation")
+			}
+			if got := nextSoundFrame(t, up).Client.GetEvent().GetCancelRequest().GetRequestMessageId(); got != ttsID {
+				t.Fatalf("canceled TTS %q, want %q", got, ttsID)
+			}
+		})
 	}
 }
 
