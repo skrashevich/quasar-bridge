@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/skrashevich/quasar-bridge/internal/wire"
 	common "github.com/skrashevich/quasar-go-genproto/proto/alice/megamind/protos/common"
 	directive "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/directives"
 	request "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_request"
@@ -17,13 +18,14 @@ import (
 	recognition "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/asr_result/common"
 	cancellation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/cancel_request"
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
+	continuation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/continue_request"
+	exception "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/event_exception"
 	stream "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/stream_control"
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_speak"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
 	deferred "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/streaming"
 	"google.golang.org/protobuf/encoding/protowire"
-	"github.com/skrashevich/quasar-bridge/internal/wire"
 )
 
 type cloudGateResolver struct {
@@ -239,6 +241,67 @@ func TestCloudGateLocalReplySuppressesHeldAndLateCloudAudio(t *testing.T) {
 	defer n.mu.Unlock()
 	if n.cloudBytes != 0 || len(n.cloudStreams) != 0 {
 		t.Fatal("discarded cloud output retained memory")
+	}
+}
+
+func TestCloudGateHoldsExceptionAfterRecognition(t *testing.T) {
+	for _, route := range []string{"home", "yandex"} {
+		t.Run(route, func(t *testing.T) {
+			n, resolver, up, down := newCloudGateSession(t, route)
+			const id = "voice-message"
+			if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput(id, "turn off the light")); err != nil {
+				t.Fatal(err)
+			}
+			nextCloudGate(t, up)
+			nextCloudGate(t, resolver.deciding)
+			fault := aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{
+				Header: &header.TEventHeader{RefMessageId: "application-" + id},
+				Event:  &server.TServerMessage_TEvent_EventException{EventException: &exception.TEventException{}},
+			}}})
+			sendCloudGate(t, n, fault)
+			if got := nextCloudGate(t, down); !bytes.Equal(got, fault) {
+				t.Fatal("an exception before final ASR must reach the speaker")
+			}
+			final := aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{
+				Header: &header.TEventHeader{RefMessageId: id},
+				Event:  &server.TServerMessage_TEvent_AsrResult{AsrResult: &asr.TAsrResult{EndOfUtt: new(true), ResponseCode: new(recognition.EAsrResponseCode_OK)}},
+			}}})
+			sendCloudGate(t, n, final)
+			if got := nextCloudGate(t, down); !bytes.Equal(got, final) {
+				t.Fatal("ASR must reach the speaker")
+			}
+			cont := aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: &client.TClientMessage_TEvent{
+				Header: &header.TEventHeader{MessageId: "continue"},
+				Event:  &client.TClientMessage_TEvent_ContinueRequest{ContinueRequest: &continuation.TContinueRequest{RequestMessageId: "application-" + id}},
+			}}})
+			if err := n.Client(t.Context(), websocket.MessageBinary, cont); err != nil {
+				t.Fatal(err)
+			}
+			assertCloudGateQuiet(t, up)
+			sendCloudGate(t, n, fault)
+			assertCloudGateQuiet(t, down)
+			close(resolver.decision)
+			nextCloudGate(t, resolver.executing)
+			close(resolver.answer)
+			if route == "home" {
+				if got := wire.Decode(nextCloudGate(t, down), wire.ServerToClient); got.Kind() != "AliceResponse" {
+					t.Fatalf("expected the local answer, got %s", got.Kind())
+				}
+				sendCloudGate(t, n, fault)
+				assertCloudGateQuiet(t, down)
+			} else {
+				if got := nextCloudGate(t, up); !bytes.Equal(got, cont) {
+					t.Fatal("the buffered continuation changed")
+				}
+				if got := nextCloudGate(t, down); !bytes.Equal(got, fault) {
+					t.Fatal("the cloud exception was not replayed")
+				}
+				if err := n.Client(t.Context(), websocket.MessageBinary, cont); err != nil {
+					t.Fatal(err)
+				}
+				assertCloudGateQuiet(t, up)
+			}
+		})
 	}
 }
 
