@@ -14,6 +14,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/playback"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
+	"github.com/skrashevich/quasar-bridge/internal/sound"
 	"github.com/skrashevich/quasar-bridge/internal/webaddress"
 )
 
@@ -34,18 +35,19 @@ type MusicStarter interface {
 	StartMusic(context.Context, string) (string, error)
 }
 type Engine struct {
-	Configuration bool
-	Recovery      func(context.Context, string) (string, error)
-	SystemPrompt  string
-	Diagnostics   func(context.Context, bool) (string, error)
-	AirPlay       AirPlayController
-	LLM           Completer
-	Assistant     Completer
-	Home          HomeHandler
-	Playback      PlaybackController
-	Music         MusicStarter
-	Dialogue      *dialogue.Store
-	TTSMarkup     bool
+	Configuration     bool
+	LocalDialogueStop bool
+	Recovery          func(context.Context, string) (string, error)
+	SystemPrompt      string
+	Diagnostics       func(context.Context, bool) (string, error)
+	AirPlay           AirPlayController
+	LLM               Completer
+	Assistant         Completer
+	Home              HomeHandler
+	Playback          PlaybackController
+	Music             MusicStarter
+	Dialogue          *dialogue.Store
+	TTSMarkup         bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
@@ -107,6 +109,8 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 	}
 	result := Resolution{Route: route}
 	switch route {
+	case "dialogue_stop":
+		return result, nil
 	case "diagnostics":
 		enabled, ok := configvoice.DiagnosticsCommand(text)
 		if !ok || e.Diagnostics == nil {
@@ -331,6 +335,13 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
 		return RouteDecision{Route: "playback", Source: "playback"}
 	}
+	if e.LocalDialogueStop && isDialogueStop(text) {
+		player := sound.CurrentPlayback(ctx)
+		if !player.Present || player.StreamID != "" || !strings.EqualFold(player.PlayerState, "idle") {
+			return RouteDecision{Route: "yandex", Rule: "speaker_playback", Source: "rule"}
+		}
+		return RouteDecision{Route: "dialogue_stop", Source: "dialogue_stop"}
+	}
 	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
 	if d, ok := p.match(text, wakewordTag); ok {
 		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
@@ -364,4 +375,15 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return failed
 	}
 	return RouteDecision{Route: choice.Route, Source: "classifier"}
+}
+
+func isDialogueStop(text string) bool {
+	text = dialogue.Normalize(text)
+	for _, wake := range []string{"алиса", "яндекс"} {
+		if strings.HasPrefix(text, wake+" ") || strings.HasPrefix(text, wake+",") {
+			text = dialogue.Normalize(strings.TrimPrefix(text, wake))
+			break
+		}
+	}
+	return text == "стоп" || text == "хватит"
 }
