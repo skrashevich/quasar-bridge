@@ -58,6 +58,7 @@ type nativeRequest struct {
 	partial                         uint32
 	responseID                      string
 	final                           bool
+	recognized                      bool
 	aggregateSeen                   bool
 	aggregateFinalSeen              bool
 	header                          *header.TEventHeader
@@ -76,6 +77,7 @@ type nativeRequest struct {
 	cloudFrames                     []cloudFrame
 	cloudBytes                      int
 	continuation                    []byte
+	continuationID                  string
 	ttsID                           string
 	progressTTS                     string
 	markedTTS                       bool // <speaker> can produce chained Opus streams.
@@ -267,8 +269,8 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if c := e.GetContinueRequest(); c != nil {
 		n.mu.Lock()
-		p := n.requests[c.GetRequestMessageId()]
-		if p != nil && (p.canceled || p.local) {
+		p := n.requestLocked(c.GetRequestMessageId())
+		if p != nil && (p.canceled || p.local || (p.gated && p.cloud)) {
 			n.mu.Unlock()
 			return nil
 		}
@@ -278,6 +280,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 				return nil
 			}
 			p.continuation = append([]byte{}, data...)
+			p.continuationID = e.GetHeader().GetMessageId()
 			n.mu.Unlock()
 			n.maybeResolve(p)
 			return nil
@@ -286,7 +289,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if c := e.GetCancelRequest(); c != nil {
 		n.mu.Lock()
-		p := n.requests[c.GetRequestMessageId()]
+		p := n.requestLocked(c.GetRequestMessageId())
 		ttsID := ""
 		if p != nil {
 			p.canceled = true
@@ -302,23 +305,39 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	return n.up(ctx, k, data)
 }
+
+func (n *Native) requestLocked(id string) *nativeRequest {
+	if id == "" {
+		return nil
+	}
+	if p := n.requests[id]; p != nil {
+		return p
+	}
+	var match *nativeRequest
+	for _, p := range n.requests {
+		if p.request.GetHeader().GetRequestId() == id {
+			if match != nil {
+				return nil
+			}
+			match = p
+		}
+	}
+	return match
+}
+
 func (n *Native) findLocked(h *header.TEventHeader) (*nativeRequest, bool) {
 	if h == nil {
 		return nil, false
 	}
-	for _, id := range []string{h.GetRefMessageId(), h.GetSubRequestRef().GetMessageId(), h.GetSubRequestRef().GetRequestId()} {
+	ids := []string{h.GetRefMessageId(), h.GetSubRequestRef().GetMessageId(), h.GetSubRequestRef().GetRequestId()}
+	for _, id := range ids {
 		if p := n.tts[id]; p != nil {
 			return p, true
 		}
-		if p := n.requests[id]; p != nil {
+	}
+	for _, id := range ids {
+		if p := n.requestLocked(id); p != nil {
 			return p, false
-		}
-		if id != "" {
-			for _, p := range n.requests {
-				if p.request.GetHeader().GetRequestId() == id {
-					return p, false
-				}
-			}
 		}
 	}
 	return nil, false
@@ -604,7 +623,10 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				p.text = strings.Join(words, " ")
 			}
 		}
-		emptyFinal = !p.started && asr.GetEndOfUtt() && asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK && strings.TrimSpace(p.text) == ""
+		if asr.GetEndOfUtt() {
+			p.recognized = asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK && strings.TrimSpace(p.text) != ""
+		}
+		emptyFinal = !p.started && asr.GetEndOfUtt() && asr.GetResponseCode() == asrcommon.EAsrResponseCode_OK && !p.recognized
 
 	}
 	n.mu.Unlock()
