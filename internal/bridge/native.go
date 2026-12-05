@@ -790,15 +790,19 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 		voice = speechText(voice)
 		speech = speechText(speech)
 	}
+	silentHome := result.Route == "home" && strings.TrimSpace(speech) == ""
+	if silentHome {
+		reply.SuppressListening(p.ctx)
+	}
 	if p.streaming {
-		return n.finishDeferred(p, text, voice, speech)
+		return n.finishDeferred(p, text, voice, speech, silentHome)
 	}
 	requestID := p.request.GetHeader().GetRequestId()
 	if requestID == "" {
 		requestID = p.id
 	}
 	answer := &response.TAliceResponseProto{Header: &response.TAliceResponseProto_THeader{RequestId: new(requestID), ResponseId: new(newID()), DialogId: new(p.request.GetHeader().GetDialogId()), SequenceNumber: new(p.request.GetHeader().GetSequenceNumber())}, VoiceResponse: &response.TAliceResponseProto_TVoiceResponse{OutputSpeech: &response.TAliceResponseProto_TVoiceResponse_TOutputSpeech{Text: new(voice)}, HasVoiceResponse: true}, Response: &response.TAliceResponseProto_TResponse{Cards: []*response.TAliceResponseProto_TResponse_TCard{{Type: "simple_text", Text: new(text), CardId: new(newID())}}}}
-	silentPlayback := n.hasSilentPlayback(p)
+	silentPlayback := n.hasSilentPlayback(p) || silentHome
 	answer.VoiceResponse.ShouldListen = n.ShouldListen && !silentPlayback && reply.ListeningAllowed(p.ctx)
 	if silentPlayback {
 		answer.VoiceResponse.HasVoiceResponse = false
@@ -820,6 +824,9 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	}
 	n.captureDelivered(p, text, true, silentPlayback || len(answer.Response.Directives) > 0, true)
 	if silentPlayback {
+		if silentHome {
+			reply.Delivered(p.ctx)
+		}
 		return nil
 	}
 	return n.synthesize(p, speech)
