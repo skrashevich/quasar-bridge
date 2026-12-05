@@ -24,13 +24,14 @@ type Planner interface {
 	Complete(context.Context, []llm.Message, bool) (string, error)
 }
 type Controller struct {
-	Tools        ToolCaller
-	Planner      Planner
-	Domains      []string
-	exposureMu   sync.Mutex
-	guideMu      sync.Mutex
-	guidesLoaded bool
-	exposures    map[string]exposureEntry
+	Tools               ToolCaller
+	Planner             Planner
+	Domains             []string
+	LocalCommandService string
+	exposureMu          sync.Mutex
+	guideMu             sync.Mutex
+	guidesLoaded        bool
+	exposures           map[string]exposureEntry
 }
 type exposureEntry struct {
 	value   bool
@@ -119,6 +120,12 @@ func (c *Controller) Handle(ctx context.Context, text string) (string, error) {
 
 // HandleDialogue uses prior turns to resolve clarifications, fetching current HA state each time.
 func (c *Controller) HandleDialogue(ctx context.Context, text string, history []llm.Message) (string, error) {
+	if c.LocalCommandService != "" {
+		speech, handled, err := c.tryLocalCommand(ctx, text)
+		if handled || err != nil {
+			return speech, err
+		}
+	}
 	if err := c.guides(ctx); err != nil {
 		return "", err
 	}

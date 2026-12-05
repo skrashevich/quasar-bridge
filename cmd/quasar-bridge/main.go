@@ -264,7 +264,10 @@ func main() {
 	var musicQueue *assistant.MusicQueue
 	var hc *home.Controller
 	if endpoint := os.Getenv("QUASAR_HOME_MCP_URL"); endpoint != "" {
-		hc = &home.Controller{Tools: &home.MCP{URL: endpoint}, Planner: lc}
+		hc = &home.Controller{
+			Tools: &home.MCP{URL: endpoint}, Planner: lc,
+			LocalCommandService: os.Getenv("QUASAR_HOME_COMMAND_SERVICE"),
+		}
 		engine.Home = hc
 	}
 	if cfg.AssistantTools.Enabled {

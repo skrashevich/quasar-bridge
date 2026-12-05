@@ -164,13 +164,13 @@ func (n *Native) writeDeferredPart(p *nativeRequest, base *deferred.TDeferedAlic
 	}
 	return n.down(p.ctx, websocket.MessageBinary, b)
 }
-func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string) error {
+func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string, silentHome bool) error {
 	select {
 	case <-p.ctx.Done():
 		return p.ctx.Err()
 	case <-p.progressAudioDone:
 	}
-	silentPlayback := n.hasSilentPlayback(p)
+	silentPlayback := n.hasSilentPlayback(p) || silentHome
 	if silentPlayback || !reply.ListeningAllowed(p.ctx) {
 		if err := n.revokeMediaListen(p); err != nil {
 			return err
@@ -180,7 +180,13 @@ func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string) er
 		if err := n.finishSilentAudio(p); err != nil {
 			return err
 		}
-		return n.deferredPart(p, text, voice, true)
+		if err := n.deferredPart(p, text, voice, true); err != nil {
+			return err
+		}
+		if silentHome {
+			reply.Delivered(p.ctx)
+		}
+		return nil
 	}
 	n.mu.Lock()
 	p.ttsID = newID()
