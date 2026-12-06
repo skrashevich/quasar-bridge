@@ -29,8 +29,21 @@ type voiceSetting struct {
 }
 
 // Explicit leaves prevent a parent-object update from smuggling in credentials,
-// process commands, network endpoints or filesystem paths.
+// process commands, unreviewed network endpoints or filesystem paths.
+// Light-music endpoints below have explicit private-address validation.
 var voiceSettings = []voiceSetting{
+	{"lightmusic.capture_backend", "Захват аудио: midi_dmix — проверенный цифровой тракт Миди; другие модели пока не поддерживаются.", "", true},
+	{"lightmusic.preset", "Номер музыкальной предустановки WLED: целое число 1..250.", "", true},
+	{"lightmusic.segments", "Массив ID сегментов WLED для применения настроек HA; без настроек HA можно оставить [].", "", true},
+	{"lightmusic.controls.enabled", "Необязательная сущность HA для включения светомузыки; пустая строка сохраняет параметры пресета.", "", true},
+	{"lightmusic.controls.brightness", "Необязательная сущность HA для яркости; пустая строка сохраняет параметры пресета.", "", true},
+	{"lightmusic.controls.sensitivity", "Необязательная сущность HA для чувствительности; пустая строка сохраняет параметры пресета.", "", true},
+	{"lightmusic.controls.speed", "Необязательная сущность HA для скорости; пустая строка сохраняет параметры пресета.", "", true},
+	{"lightmusic.controls.effect", "Необязательная сущность HA для эффекта; пустая строка сохраняет параметры пресета.", "", true},
+	{"lightmusic.controls.palette", "Необязательная сущность HA для палитры; пустая строка сохраняет параметры пресета.", "", true},
+	{"lightmusic.enabled", "Логическое: встроенная светомузыка из цифрового аудиотракта Миди; без записи звука.", "", true},
+	{"lightmusic.destination", "Адрес WLED в локальной сети: IP:порт UDP, обычно 11988. Только частный IP.", "", true},
+	{"lightmusic.music_entity", "Сущность media_player колонки в Home Assistant для фильтра музыки.", "", true},
 	{"mode", "Режим Bridge: observe передаёт запросы Яндексу; hybrid включает локальные маршруты и LLM и требует настроенные llm_base_url и llm_model. Смена режима требует перезапуска.", "QUASAR_MODE", true},
 	{"diagnostics.network_access", "Логическое: разрешить доступ к веб-панели диагностики по сети. По умолчанию false: доступ только через localhost. Применяется reload без перезапуска.", "", false},
 	{"llm_model", "Модель LLM; непустая строка в hybrid. Наличие модели на сервере отдельно не проверяется.", "QUASAR_LLM_MODEL", true},

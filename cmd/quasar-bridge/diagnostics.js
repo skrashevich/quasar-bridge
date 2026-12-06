@@ -15,6 +15,16 @@ function saveQueryDialog(id) {
 }
 const logState = { cursor: 0, run: "", rows: [], paused: false, busy: false };
 const settingLabels = {
+"lightmusic.capture_backend":"Источник аудио",
+"lightmusic.preset":"Музыкальная предустановка WLED",
+"lightmusic.segments":"Сегменты WLED",
+"lightmusic.controls.enabled":"HA: включение",
+"lightmusic.controls.brightness":"HA: яркость",
+"lightmusic.controls.sensitivity":"HA: чувствительность",
+"lightmusic.controls.speed":"HA: скорость",
+"lightmusic.controls.effect":"HA: эффект",
+"lightmusic.controls.palette":"HA: палитра",
+ "lightmusic.enabled":"Встроенная светомузыка", "lightmusic.destination":"Контроллер WLED (IP:UDP-порт)", "lightmusic.music_entity":"Колонка в Home Assistant",
   mode: "Режим Bridge", listen: "Адрес HTTP-сервера", upstream: "Сервер Алисы", allowed_ips: "Разрешённые адреса",
   llm_base_url: "Адрес сервера модели", llm_model: "Модель", llm_api: "Формат API", llm_reasoning_effort: "Усилие рассуждения", llm_max_output_tokens: "Максимум токенов ответа", llm_hosted_tools: "Серверные инструменты", llm_chat_parameters: "Параметры генерации", llm_strip_prefixes: "Обращения к модели", llm_tts_markup: "Голоса и звуковые эффекты", home_warm_area: "Область Home Assistant", listen_after_reply: "Слушать после ответа",
   "dialogue_context.enabled": "Контекст диалога", "dialogue_context.ttl_seconds": "Время жизни контекста, с", "dialogue_context.max_turns": "Пар вопрос / ответ", "dialogue_context.max_chars": "Максимум символов контекста",
@@ -165,6 +175,7 @@ function settingGroup(path) {
   if (path.startsWith("dialogue_context.") || path.startsWith("local_progress.") || path === "listen_after_reply") return "Диалог и ожидание";
   if (path.startsWith("assistant_tools.")) return "Инструменты модели";
   if (path.startsWith("conversation_log.")) return "История диалогов";
+  if (path.startsWith("lightmusic.")) return "Светомузыка";
   if (path.startsWith("airplay.")) return "AirPlay";
   if (path.startsWith("home_")) return "Умный дом";
   return "Дополнительные настройки";
@@ -303,7 +314,7 @@ function renderSettings() {
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(settingRow(setting, index++));
   }
-  const order = ["Bridge и доступ к панели", "Модель и ответы", "Маршрутизация", "Диалог и ожидание", "Инструменты модели", "История диалогов", "AirPlay", "Умный дом", "Дополнительные настройки"];
+  const order = ["Bridge и доступ к панели", "Модель и ответы", "Маршрутизация", "Диалог и ожидание", "Инструменты модели", "История диалогов", "Светомузыка", "AirPlay", "Умный дом", "Дополнительные настройки"];
   byId("settings-fields").replaceChildren(...order.filter(name => groups.has(name)).map(name => {
     const section = element("details", "settings-group"); section.dataset.group = name;
     section.open = opened.has(name) ? opened.get(name) : ["Bridge и доступ к панели", "Модель и ответы"].includes(name);
