@@ -46,7 +46,7 @@
 "lightmusic": {
   "enabled": true,
   "capture_backend": "midi_dmix",
-  "destination": "192.168.10.50:11988",
+  "destination": "<WLED_IP>:11988",
   "music_entity": "media_player.my_station",
   "preset": 37
 }
@@ -78,7 +78,7 @@
 "lightmusic": {
   "enabled": true,
   "capture_backend": "midi_dmix",
-  "destination": "192.168.10.50:11988",
+  "destination": "<WLED_IP>:11988",
   "music_entity": "media_player.my_station",
   "preset": 37,
   "segments": [0],

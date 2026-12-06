@@ -2,30 +2,46 @@ package lightmusic
 
 import (
 	"context"
+	"net"
+	"net/netip"
 	"testing"
 	"time"
 )
 
+// Build a synthetic RFC1918 fixture, never a deployment address.
+func testDestination(port string) string {
+	return net.JoinHostPort(netip.AddrFrom4([4]byte{10, 0, 0, 1}).String(), port)
+}
+func testConfig() Config {
+	return Config{Enabled: true, Destination: testDestination("11988"), MusicEntity: "media_player.speaker", CaptureBackend: "midi_dmix", Preset: 37}
+}
+
 func TestConfigRejectsUnsafeEndpoints(t *testing.T) {
-	for _, dest := range []string{"example.org:11988", "8.8.8.8:11988", "192.168.1.1:0", "192.168.1.1:65536"} {
-		if (Config{Enabled: true, Destination: dest, MusicEntity: "media_player.speaker"}).Validate() == nil {
+	for _, dest := range []string{"example.org:11988", "8.8.8.8:11988", testDestination("0"), testDestination("65536")} {
+		c := testConfig()
+		c.Destination = dest
+		if c.Validate() == nil {
 			t.Fatalf("accepted %s", dest)
 		}
 	}
-	if (Config{Enabled: true, Destination: "192.168.10.193:11988", MusicEntity: "media_player.speaker", CaptureBackend: "midi_dmix", Preset: 202}).Validate() != nil {
+	if testConfig().Validate() != nil {
 		t.Fatal("valid configuration rejected")
 	}
-	if (Config{Enabled: true, Destination: "192.168.1.10:11988", MusicEntity: "media_player.x');bad("}).Validate() == nil {
+	c := testConfig()
+	c.MusicEntity = "media_player.x');bad("
+	if c.Validate() == nil {
 		t.Fatal("template injection allowed")
 	}
 }
 func TestDisabledAndCancelledRunReturn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	fixture := testConfig()
+	fixture.StateFile = t.TempDir() + "/manual.json"
 	done := make(chan struct{})
 	go func() {
 		Run(ctx, Config{})
-		Run(ctx, Config{Enabled: true, Destination: "192.168.1.1:11988", MusicEntity: "media_player.speaker", CaptureBackend: "midi_dmix", Preset: 202, StateFile: t.TempDir() + "/manual.json"})
+		Run(ctx, fixture)
 		close(done)
 	}()
 	select {
@@ -36,7 +52,8 @@ func TestDisabledAndCancelledRunReturn(t *testing.T) {
 }
 
 func TestExplicitMidiBackendAndHelperValidation(t *testing.T) {
-	c := Config{Enabled: true, Destination: "192.168.1.40:11988", MusicEntity: "media_player.demo", Preset: 37}
+	c := testConfig()
+	c.CaptureBackend = ""
 	if c.Validate() == nil {
 		t.Fatal("implicit hardware backend accepted")
 	}
