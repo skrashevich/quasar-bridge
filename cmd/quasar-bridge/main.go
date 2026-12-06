@@ -27,6 +27,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/home"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
+	"github.com/skrashevich/quasar-bridge/internal/lightmusic"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/update"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
@@ -350,6 +351,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer logs.Close()
+	lightCtx, stopLight := context.WithCancel(ctx)
+	lightDone := make(chan struct{})
+	go func() { defer close(lightDone); lightmusic.Run(lightCtx, cfg.LightMusic) }()
+	defer func() { stopLight(); <-lightDone }()
 	proxy.Journal = logs
 	if cfg.Mode == "hybrid" {
 		if hc != nil && cfg.HomeWarmArea != "" {
@@ -398,7 +403,7 @@ func main() {
 	var panel *diagnosticsListener
 	status := func() map[string]any {
 		state := engine.RoutingStatus()
-		return map[string]any{"status": "ok", "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
+		return map[string]any{"status": "ok", "lightmusic": map[string]any{"enabled": cfg.LightMusic.Enabled, "destination": cfg.LightMusic.Destination}, "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
 	}
 	localSpeaker := readSpeakerInfo(*speakerConfig, "/proc/cmdline")
 	panelStatus := func() map[string]any {
@@ -481,7 +486,7 @@ func main() {
 		_ = panel.Shutdown(shutdownCtx)
 	}()
 	slog.Info("listening", "address", cfg.Listen, "mode", cfg.Mode, "routing_revision", engine.RoutingStatus().Revision)
-	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupAirPlay, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
+	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, func() { stopLight(); <-lightDone; cleanupAirPlay() }, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("listener failed")
 		os.Exit(1)

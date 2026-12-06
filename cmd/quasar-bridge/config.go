@@ -15,6 +15,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/chatgpt"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
+	"github.com/skrashevich/quasar-bridge/internal/lightmusic"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
 
@@ -30,6 +31,7 @@ type diagnosticsConfig struct {
 }
 
 type config struct {
+	LightMusic         lightmusic.Config    `json:"lightmusic"`
 	AirPlay            airPlayConfig        `json:"airplay"`
 	Diagnostics        diagnosticsConfig    `json:"diagnostics"`
 	DialogueContext    dialogue.Config      `json:"dialogue_context"`
@@ -220,6 +222,12 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	if err := cfg.ConversationLog.Validate(); err != nil {
+		return cfg, err
+	}
+	if len(cfg.LightMusic.Segments) == 0 {
+		cfg.LightMusic.Segments = nil
+	}
+	if err := cfg.LightMusic.Validate(); err != nil {
 		return cfg, err
 	}
 	cfg.AirPlay.defaults()
