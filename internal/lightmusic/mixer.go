@@ -6,21 +6,19 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
 )
 
 // Read-only view of ALSA dmix's signed 32-bit sum ring. No mixer controls,
 // semaphore operations, or writes to the audio engine are performed.
 type mixerReader struct {
 	ctx     context.Context
-	address uintptr
 	id      int
-	data    []int32
+	data    []byte
 	tick    *time.Ticker
 	checked time.Time
 	changed time.Time
@@ -45,19 +43,22 @@ func (r *mixerReader) attach() error {
 		if e != nil || size != 15360*4*4 {
 			return fmt.Errorf("unsupported dmix ring size %s", f[3])
 		}
-		if r.address != 0 && r.id == id {
+		if len(r.data) != 0 && r.id == id {
 			return nil
 		}
-		p, _, errno := syscall.Syscall(syscall.SYS_SHMAT, uintptr(id), 0, 4096)
-		if errno != 0 {
-			return errno
+		data, err := unix.SysvShmAttach(id, 0, unix.SHM_RDONLY)
+		if err != nil {
+			return err
 		}
-		if r.address != 0 {
-			syscall.Syscall(syscall.SYS_SHMDT, r.address, 0, 0)
+		if len(data) != size {
+			_ = unix.SysvShmDetach(data)
+			return fmt.Errorf("dmix mapping size changed")
 		}
-		r.address = p
+		if len(r.data) != 0 {
+			_ = unix.SysvShmDetach(r.data)
+		}
+		r.data = data
 		r.id = id
-		r.data = unsafe.Slice((*int32)(unsafe.Pointer(p)), size/4)
 		r.changed = time.Now()
 		return nil
 	}
@@ -73,9 +74,10 @@ func newMixerReader(ctx context.Context) (*mixerReader, error) {
 }
 func (r *mixerReader) Close() error {
 	r.tick.Stop()
-	if r.address != 0 {
-		syscall.Syscall(syscall.SYS_SHMDT, r.address, 0, 0)
-		r.address = 0
+	if len(r.data) != 0 {
+		err := unix.SysvShmDetach(r.data)
+		r.data = nil
+		return err
 	}
 	return nil
 }
@@ -117,8 +119,8 @@ func (r *mixerReader) Read(p []byte) (int, error) {
 	// The kernel can retain RUNNING after playback stops. Detect stale sum data
 	// too, so stale music never continues to drive the LEDs indefinitely.
 	hash := uint64(1469598103934665603)
-	for i := 0; i < len(r.data); i += 16 {
-		hash ^= uint64(uint32(r.data[i]))
+	for i := 0; i < len(r.data); i += 64 {
+		hash ^= uint64(binary.LittleEndian.Uint32(r.data[i:]))
 		hash *= 1099511628211
 	}
 	if hash != r.hash {
@@ -132,7 +134,7 @@ func (r *mixerReader) Read(p []byte) (int, error) {
 	for i := 0; i < 1920; i++ {
 		frame := int((ptr + uint64(i)) % 15360)
 		for ch := 0; ch < 4; ch++ {
-			v := r.data[frame*4+ch]
+			v := int32(binary.LittleEndian.Uint32(r.data[(frame*4+ch)*4:]))
 			if v > 32767 {
 				v = 32767
 			}
