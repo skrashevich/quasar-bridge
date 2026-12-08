@@ -1528,7 +1528,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RoutingRule'
-          description: 'Массив правил по порядку: name, route (yandex/llm/home), disabled, match с contains_any,
+          description: 'Массив правил по порядку: name, route (yandex/llm/home), agent (имя из llm_agents, только
+            с route llm; сохраняй при замене), disabled, match с contains_any,
             contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword).
             Перед изменением прочитай текущие правила и сохрани остальные.'
           x-restart-required: false

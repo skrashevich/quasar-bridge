@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
 
@@ -281,6 +282,87 @@ func TestAgentRuleIsNotTakenOverByMusic(t *testing.T) {
 	}
 	if d := e.DecideWithWakeWord(t.Context(), "включи музыку", ""); d.Route != "music" {
 		t.Fatalf("music route lost for the main LLM: %+v", d)
+	}
+}
+
+// The classifier is the main LLM, so it must not receive an agent's conversation.
+func TestClassifierDoesNotSeeAgentHistory(t *testing.T) {
+	classify := func(t *testing.T, agent bool) []llm.Message {
+		t.Helper()
+		var classifier []llm.Message
+		var agentCalls recorded
+		e := &Engine{
+			SystemPrompt: "основной промпт",
+			LLM: completionFunc(func(_ context.Context, messages []llm.Message, structured bool) (string, error) {
+				if structured {
+					classifier = messages
+					return `{"route":"llm"}`, nil
+				}
+				return "основной ответ", nil
+			}),
+			Agents: map[string]*Agent{"jarvis": {LLM: recording("ответ агента", &agentCalls)}},
+		}
+		cfg := agentRouting()
+		on := true
+		cfg.Classifier.Enabled = &on
+		cfg.DefaultRoute = "classify"
+		if err := e.SetRouting(cfg); err != nil {
+			t.Fatal(err)
+		}
+		ctx := dialogue.WithSpeaker(t.Context(), "kitchen")
+		wakeWord := ""
+		if agent {
+			wakeWord = agentWord
+		}
+		ask(t, e, ctx, "Расскажи про Рим", wakeWord)
+		e.Decide(ctx, "Расскажи про Москву")
+		return classifier
+	}
+	for _, m := range classify(t, true) {
+		if strings.Contains(m.Content, "Расскажи про Рим") || strings.Contains(m.Content, "ответ агента") {
+			t.Fatalf("the classifier received the agent conversation: %+v", m)
+		}
+	}
+	// Control: the main LLM's own history still reaches its classifier, as before.
+	var saw bool
+	for _, m := range classify(t, false) {
+		saw = saw || m.Content == "Расскажи про Рим"
+	}
+	if !saw {
+		t.Fatal("the classifier lost the main conversation history")
+	}
+}
+
+// A failed answer is still spoken and delivered, so it must not become a retry
+// candidate either. Prepare mirrors how Native reserves the request first.
+func TestFailedAgentQuestionIsNeverReplayedToMainLLM(t *testing.T) {
+	for _, configured := range []bool{true, false} {
+		t.Run(map[bool]string{true: "agent fails", false: "agent not configured"}[configured], func(t *testing.T) {
+			var main recorded
+			e := &Engine{LLM: recording("основной ответ", &main)}
+			if configured {
+				e.Agents = map[string]*Agent{"jarvis": {LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+					return "", errors.New("agent offline")
+				})}}
+			}
+			if err := e.SetRouting(agentRouting()); err != nil {
+				t.Fatal(err)
+			}
+			const question = "приватный вопрос агенту"
+			ctx := e.Prepare(t.Context())
+			decision := e.DecideWithWakeWord(ctx, question, agentWord)
+			if _, err := e.ResolveDecision(ctx, question, decision); err == nil {
+				t.Fatal("the agent failure was not reported")
+			}
+			e.RecordDelivered(ctx, question, "Сейчас не получилось получить ответ.", true, false)
+			got, err := e.Resolve(t.Context(), "используй нейросеть")
+			if err != nil || !strings.Contains(got.Answer, "Нет завершённого вопроса") {
+				t.Fatalf("retry after a failed agent answer: %+v %v", got, err)
+			}
+			if main.calls != 0 {
+				t.Fatalf("the agent's question reached the main LLM: %+v", main.messages)
+			}
+		})
 	}
 }
 

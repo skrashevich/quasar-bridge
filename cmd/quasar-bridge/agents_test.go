@@ -164,6 +164,17 @@ func TestCheckLLMAgents(t *testing.T) {
 	}
 }
 
+func TestCheckLLMAgentsReportsEveryFailure(t *testing.T) {
+	offline := errors.New("offline")
+	dead := &bridge.Agent{LLM: completerFunc(func(context.Context, []llm.Message, bool) (string, error) { return "", offline })}
+	alive := &bridge.Agent{LLM: completerFunc(func(context.Context, []llm.Message, bool) (string, error) { return "связь", nil })}
+	var out bytes.Buffer
+	err := checkLLMAgents(t.Context(), map[string]*bridge.Agent{"a": dead, "b": alive, "c": dead}, &out)
+	if !errors.Is(err, offline) || !strings.Contains(err.Error(), "LLM agent a") || !strings.Contains(err.Error(), "LLM agent c") || out.String() != "LLM agent b: ok\n" {
+		t.Fatalf("not every failure was reported: output %q err %v", out.String(), err)
+	}
+}
+
 func TestRoutingToolsKeepAndValidateRuleAgent(t *testing.T) {
 	c := configurationFixture(t, `{"llm_model":"old","llm_agents":{"jarvis":{"base_url":"http://hermes.lan:8642/v1","model":"m"}},"routing":{"rules":[],"default_route":"yandex"}}`)
 	tools := &assistant.Tools{Config: assistant.DefaultConfig(), Configuration: c}

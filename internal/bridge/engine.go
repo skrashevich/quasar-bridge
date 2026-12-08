@@ -134,6 +134,11 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		}
 		return Resolution{Route: "llm", Answer: "Начинаем новый разговор."}, nil
 	}
+	// A question for an agent must never become a retry candidate for the main
+	// LLM, whether the agent answers, fails or is not configured.
+	if decision.Agent != "" && !e.dialogue().ClearReplay(ctx, ticket) {
+		return Resolution{Route: route}, context.Canceled
+	}
 	// A history belongs to one handler: another route or another agent starts fresh.
 	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) || snapshot.Agent != decision.Agent {
 		if !e.dialogue().Clear(ctx, ticket) {
@@ -403,7 +408,10 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	classCtx, cancel := context.WithTimeout(ctx, time.Duration(p.classifier.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	messages := []llm.Message{{Role: "system", Content: p.classifier.Prompt}}
-	messages = append(messages, snapshot.Messages...)
+	// The classifier is the main LLM: an agent's conversation must not reach it.
+	if snapshot.Agent == "" {
+		messages = append(messages, snapshot.Messages...)
+	}
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	answer, err := e.LLM.Complete(classCtx, messages, true)
 	if err != nil {

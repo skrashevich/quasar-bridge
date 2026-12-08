@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"regexp"
@@ -103,7 +105,9 @@ func newEngineAgents(cfg config, tools *assistant.Tools) map[string]*bridge.Agen
 	for name, a := range cfg.LLMAgents {
 		var key string
 		if a.APIKeyEnv != "" {
-			key = os.Getenv(a.APIKeyEnv)
+			if key = os.Getenv(a.APIKeyEnv); key == "" {
+				slog.Warn("llm agent api_key_env is not set; requests are sent without a key", "agent", name, "env", a.APIKeyEnv)
+			}
 		}
 		client := &llm.Client{BaseURL: a.BaseURL, Model: a.Model, APIKey: key, API: a.API, MaxOutputTokens: a.MaxOutputTokens, ChatParameters: a.ChatParameters}
 		agent := &bridge.Agent{LLM: client, SystemPrompt: a.SystemPrompt, TTSMarkup: cfg.LLMTTSMarkup}
@@ -119,12 +123,15 @@ func newEngineAgents(cfg config, tools *assistant.Tools) map[string]*bridge.Agen
 }
 
 // checkLLMAgents sends the same probe as -check-backends does to the main LLM.
+// It probes every agent and returns all failures together.
 func checkLLMAgents(ctx context.Context, agents map[string]*bridge.Agent, out io.Writer) error {
+	var failures []error
 	for _, name := range slices.Sorted(maps.Keys(agents)) {
 		if _, err := agents[name].LLM.Complete(ctx, []llm.Message{{Role: "user", Content: "Ответь одним словом: связь"}}, false); err != nil {
-			return fmt.Errorf("LLM agent %s: %w", name, err)
+			failures = append(failures, fmt.Errorf("LLM agent %s: %w", name, err))
+			continue
 		}
 		fmt.Fprintf(out, "LLM agent %s: ok\n", name)
 	}
-	return nil
+	return errors.Join(failures...)
 }
