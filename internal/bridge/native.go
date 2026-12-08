@@ -108,6 +108,7 @@ type Native struct {
 	cloudBytes       int
 	wg               sync.WaitGroup
 	OnRoute          func(id, route string)
+	OnAgent          func(id, agent string) // called once a request is routed to an llm_agents entry
 	GateText         bool
 	ShouldListen     bool
 	DecisionDelay    time.Duration
@@ -659,7 +660,10 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
-				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
+				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "agent", decision.Agent)
+				if decision.Agent != "" && n.OnAgent != nil {
+					n.OnAgent(p.id, decision.Agent)
+				}
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true

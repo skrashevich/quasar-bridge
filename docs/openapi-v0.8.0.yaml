@@ -1160,6 +1160,10 @@ components:
           type: string
         route:
           type: string
+        agent:
+          type: string
+          description: Имя агента из llm_agents, который ответил; опускается для основной нейросети. Панель
+            показывает записи всех обработчиков, модель видит только записи своего.
         status:
           type: string
       required:

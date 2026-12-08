@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/playback"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
@@ -275,6 +276,8 @@ func (e *Engine) fallback(ctx context.Context, text, agent string) (Resolution, 
 		}
 		snapshot = dialogue.Snapshot{}
 	}
+	// Tools that read the conversation journal see only this handler's turns.
+	ctx = journal.WithAgent(ctx, agent)
 	system := b.system
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt

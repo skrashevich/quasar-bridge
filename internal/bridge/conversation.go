@@ -15,6 +15,7 @@ import (
 type turn struct {
 	start time.Time
 	route string
+	agent string
 }
 type conversation struct {
 	writer       *journal.Writer
@@ -48,6 +49,7 @@ func (c *conversation) emit(id string, e journal.Event) {
 	e.Session = c.id
 	e.Request = journalID(id)
 	e.Route = t.route
+	e.Agent = t.agent
 	if !t.start.IsZero() {
 		e.ElapsedMS = time.Since(t.start).Milliseconds()
 	}
@@ -60,6 +62,20 @@ func (c *conversation) route(id, route string) {
 	c.mu.Lock()
 	t := c.turns[id]
 	t.route = route
+	c.turns[id] = t
+	c.mu.Unlock()
+	c.emit(id, journal.Event{Event: "route"})
+}
+
+// agent marks the request as an llm_agents conversation as soon as it is routed,
+// so every later event of the turn (and the history search) knows its owner.
+func (c *conversation) agent(id, agent string) {
+	if !c.writer.Enabled() {
+		return
+	}
+	c.mu.Lock()
+	t := c.turns[id]
+	t.agent = agent
 	c.turns[id] = t
 	c.mu.Unlock()
 	c.emit(id, journal.Event{Event: "route"})
