@@ -1,9 +1,11 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"github.com/skrashevich/quasar-bridge/internal/configvoice"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"strings"
@@ -33,6 +35,38 @@ type MusicStarter interface {
 	CanStartMusic(string) bool
 	StartMusic(context.Context, string) (string, error)
 }
+
+// Agent is an additional LLM backend that a routing rule selects by name.
+type Agent struct {
+	LLM Completer
+	// Assistant answers with tools when set; nil answers with LLM directly.
+	Assistant Completer
+	// SystemPrompt falls back to Engine.SystemPrompt when empty.
+	SystemPrompt string
+	TTSMarkup    bool
+}
+
+// backend is the LLM stack that serves one llm-route request.
+type backend struct {
+	llm, assistant Completer
+	system         string
+	ttsMarkup      bool
+}
+
+func (b backend) ttsInstructions() string { return ttsPrompt(b.ttsMarkup) }
+
+// backend resolves an llm_agents name; the empty name is the main LLM.
+func (e *Engine) backend(agent string) (backend, error) {
+	if agent == "" {
+		return backend{llm: e.LLM, assistant: e.Assistant, system: e.SystemPrompt, ttsMarkup: e.TTSMarkup}, nil
+	}
+	a := e.Agents[agent]
+	if a == nil {
+		return backend{}, fmt.Errorf("LLM agent %q is not configured", agent)
+	}
+	return backend{llm: a.LLM, assistant: a.Assistant, system: cmp.Or(a.SystemPrompt, e.SystemPrompt), ttsMarkup: a.TTSMarkup}, nil
+}
+
 type Engine struct {
 	Configuration bool
 	Recovery      func(context.Context, string) (string, error)
@@ -41,6 +75,7 @@ type Engine struct {
 	AirPlay       AirPlayController
 	LLM           Completer
 	Assistant     Completer
+	Agents        map[string]*Agent // read-only after construction
 	Home          HomeHandler
 	Playback      PlaybackController
 	Music         MusicStarter
@@ -99,7 +134,8 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		}
 		return Resolution{Route: "llm", Answer: "Начинаем новый разговор."}, nil
 	}
-	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) {
+	// A history belongs to one handler: another route or another agent starts fresh.
+	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) || snapshot.Agent != decision.Agent {
 		if !e.dialogue().Clear(ctx, ticket) {
 			return Resolution{Route: route}, context.Canceled
 		}
@@ -197,38 +233,53 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		result.Answer = answer
 		return result, err
 	case "llm":
-		return e.Fallback(ctx, text)
+		return e.fallback(ctx, text, decision.Agent)
 	default:
 		return Resolution{Route: "yandex"}, nil
 	}
 }
+
+// Fallback answers with the main LLM.
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
+	return e.fallback(ctx, text, "")
+}
+func (e *Engine) fallback(ctx context.Context, text, agent string) (Resolution, error) {
 	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {
 		text = webaddress.Normalize(text)
 	}
 	r := Resolution{Route: "llm"}
-	if e.LLM == nil && e.Assistant == nil {
+	b, err := e.backend(agent)
+	if err != nil {
+		return r, err
+	}
+	if b.llm == nil && b.assistant == nil {
 		return r, errors.New("LLM is not configured")
 	}
-	answerer := e.LLM
-	if e.Assistant != nil {
-		answerer = e.Assistant
+	answerer := b.llm
+	if b.assistant != nil {
+		answerer = b.assistant
 	}
 	ctx, snapshot, ticket := e.dialogue().Start(ctx)
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
 	}
-	system := e.SystemPrompt
+	// Fallback after an Alice refusal reaches here without a routing decision.
+	if snapshot.Agent != agent {
+		if !e.dialogue().Clear(ctx, ticket) {
+			return r, context.Canceled
+		}
+		snapshot = dialogue.Snapshot{}
+	}
+	system := b.system
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	}
-	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
+	messages := []llm.Message{{Role: "system", Content: system + b.ttsInstructions()}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
 	private := snapshot.PrivateHistory
 	var answer string
-	var err error
 	if contextual, ok := answerer.(interface {
 		CompleteDialogue(context.Context, []llm.Message, bool) (string, bool, error)
 	}); ok {
@@ -243,8 +294,8 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 		r.Answer = answer
 		return r, err
 	}
-	r.setModelAnswer(answer, e.TTSMarkup)
-	if !e.dialogue().Commit(ctx, ticket, text, r.Answer, private) {
+	r.setModelAnswer(answer, b.ttsMarkup)
+	if !e.dialogue().CommitAgent(ctx, ticket, "llm", agent, text, r.Answer, private) {
 		return Resolution{Route: r.Route}, context.Canceled
 	}
 	return r, nil
@@ -333,13 +384,14 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	}
 	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
 	if d, ok := p.match(text, wakewordTag); ok {
-		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
+		// A rule that names an agent is an explicit choice of who answers.
+		if d.Route == "llm" && d.Agent == "" && e.Music != nil && e.Music.CanStartMusic(text) {
 			d.Route = "music"
 		}
 		return d
 	}
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
-		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
+		return RouteDecision{Route: snapshot.Route, Agent: snapshot.Agent, Source: "dialogue"}
 	}
 	if !p.classifierEnabled {
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}

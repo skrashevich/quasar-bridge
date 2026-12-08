@@ -53,6 +53,7 @@ type config struct {
 	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
+	LLMAgents          llmAgents            `json:"llm_agents,omitempty"`
 	HomeWarmArea       string               `json:"home_warm_area"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
 	Routing            bridge.RoutingConfig `json:"routing"`
@@ -227,6 +228,9 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	if _, err := bridge.CompileRouting(cfg.Routing); err != nil {
+		return cfg, err
+	}
+	if err := validateLLMAgents(&cfg); err != nil {
 		return cfg, err
 	}
 	return cfg, nil

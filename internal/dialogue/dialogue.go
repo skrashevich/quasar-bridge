@@ -46,6 +46,7 @@ func SpeakerKey(ctx context.Context) string { return key(ctx) }
 type turn struct {
 	user, answer      string
 	route             string
+	agent             string
 	private           bool
 	homeQuestionUntil time.Time
 }
@@ -64,6 +65,8 @@ type Snapshot struct {
 	Messages       []llm.Message
 	PrivateHistory bool
 	Route          string
+	// Agent is the llm_agents entry that owns the history; empty means the main LLM.
+	Agent string
 }
 type Ticket struct {
 	key        string
@@ -94,6 +97,7 @@ func snapshot(e *entry) Snapshot {
 			v.Messages = append(v.Messages, llm.Message{Role: "user", Content: t.user}, llm.Message{Role: "assistant", Content: t.answer})
 			v.PrivateHistory = v.PrivateHistory || t.private
 			v.Route = t.route
+			v.Agent = t.agent
 		}
 	}
 	if len(v.Messages) > 0 && v.Route == "" {
@@ -176,6 +180,12 @@ func (s *Store) Commit(ctx context.Context, ticket Ticket, user, answer string, 
 
 // CommitRoute keeps the handler that owns the next elliptical reply with its history.
 func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, answer string, private bool) bool {
+	return s.CommitAgent(ctx, ticket, route, "", user, answer, private)
+}
+
+// CommitAgent additionally records which llm_agents entry produced the answer,
+// so an elliptical reply goes to the same agent and history never crosses agents.
+func (s *Store) CommitAgent(ctx context.Context, ticket Ticket, route, agent, user, answer string, private bool) bool {
 	if s == nil || !s.cfg.Enabled {
 		return ctx.Err() == nil
 	}
@@ -197,7 +207,7 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 		e.turns = nil
 		return true
 	}
-	completed := turn{user: user, answer: answer, route: route, private: private}
+	completed := turn{user: user, answer: answer, route: route, agent: agent, private: private}
 	if route == "home" {
 		reply := strings.TrimSpace(answer)
 		if strings.HasSuffix(reply, "?") || strings.HasPrefix(strings.ToLower(reply), "уточните") {

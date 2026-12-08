@@ -993,6 +993,10 @@ components:
         rule:
           type: string
           description: Имя совпавшего правила; опускается, если пусто.
+        agent:
+          type: string
+          description: Имя агента из llm_agents, который ответит на запрос; опускается, если отвечает основная
+            нейросеть.
         source:
           type: string
       required:
@@ -1332,6 +1336,10 @@ components:
           - yandex
           - llm
           - home
+        agent:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_-]{0,31}$
+          description: Имя агента из llm_agents; допустимо только с route llm.
         disabled:
           type: boolean
         match:

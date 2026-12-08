@@ -262,6 +262,7 @@ func main() {
 		}
 	}
 	var musicQueue *assistant.MusicQueue
+	var agentTools *assistant.Tools
 	var hc *home.Controller
 	if endpoint := os.Getenv("QUASAR_HOME_MCP_URL"); endpoint != "" {
 		hc = &home.Controller{Tools: &home.MCP{URL: endpoint}, Planner: lc}
@@ -304,7 +305,9 @@ func main() {
 		}
 		engine.Music = tools
 		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
+		agentTools = tools
 	}
+	engine.Agents = newEngineAgents(cfg, agentTools)
 	if err := engine.SetRouting(cfg.Routing); err != nil {
 		slog.Error("routing rejected", "error", err)
 		os.Exit(1)
@@ -321,6 +324,11 @@ func main() {
 			_, err := lc.Complete(ctx, []llm.Message{{Role: "user", Content: "Ответь одним словом: связь"}}, false)
 			if err != nil {
 				slog.Error("LLM check failed", "error", err)
+				writeLLMProviderError(os.Stderr, err)
+				os.Exit(1)
+			}
+			if err := checkLLMAgents(ctx, engine.Agents, os.Stdout); err != nil {
+				slog.Error("LLM agent check failed", "error", err)
 				writeLLMProviderError(os.Stderr, err)
 				os.Exit(1)
 			}
