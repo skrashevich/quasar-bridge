@@ -3,7 +3,7 @@ module github.com/skrashevich/quasar-bridge
 go 1.27.3
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/skrashevich/go-opus v0.1.1
