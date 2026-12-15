@@ -27,6 +27,7 @@ type HistoryItem struct {
 	Query  string    `json:"query"`
 	Answer string    `json:"answer"`
 	Route  string    `json:"route,omitempty"`
+	Agent  string    `json:"agent,omitempty"`
 	Status string    `json:"status,omitempty"`
 }
 type HistoryResult struct {
@@ -124,6 +125,11 @@ func SearchHistory(ctx context.Context, c journal.Config, q HistoryQuery, maxSca
 		if strings.TrimSpace(item.Query) == "" {
 			return
 		}
+		// A model reads only its own handler's turns: the main LLM never sees an
+		// agent's questions and answers, and an agent never sees another's.
+		if !journal.Visible(ctx, item.Agent) {
+			return
+		}
 		if item.Time.Before(since) || (!until.IsZero() && !item.Time.Before(until)) {
 			return
 		}
@@ -192,6 +198,9 @@ func SearchHistory(ctx context.Context, c journal.Config, q HistoryQuery, maxSca
 			}
 			if e.Route != "" {
 				p.Route = e.Route
+			}
+			if e.Agent != "" {
+				p.Agent = e.Agent
 			}
 			switch e.Event {
 			case "request", "transcript":

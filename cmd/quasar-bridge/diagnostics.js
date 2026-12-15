@@ -633,7 +633,7 @@ function renderHistory(items) {
     }
     const turn = element("div", "history-turn");
     turn.append(messageBubble("user", "Пользователь", item.query, item.time));
-    const author = item.route === "llm" ? "Нейросеть" : item.route ? routeName(item.route) : "Колонка";
+    const author = item.route === "llm" ? "Нейросеть" + (item.agent ? " · " + item.agent : "") : item.route ? routeName(item.route) : "Колонка";
     if (item.answer) turn.append(messageBubble("assistant", author, item.answer));
     const status = { interrupted: "Запрос прерван", incomplete: "Запись неполная", no_answer: "Текст ответа не записан" }[item.status];
     if (status || !item.answer) {

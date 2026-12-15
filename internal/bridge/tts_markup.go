@@ -18,8 +18,10 @@ var ttsMarkup = regexp.MustCompile(
 	`</?speaker(?:\s+[^<>]*)?/?>|` +
 		`\bsil\s*<\[\s*[0-9]+\s*\]>|\s*<\[\s*[a-z]+(?:\s+[a-z]+)*\s*\]>|\+([АЕЁИОУЫЭЮЯаеёиоуыэюя])`)
 
-func (e *Engine) ttsInstructions() string {
-	if e.TTSMarkup {
+func (e *Engine) ttsInstructions() string { return ttsPrompt(e.TTSMarkup) }
+
+func ttsPrompt(enabled bool) string {
+	if enabled {
 		return ttsMarkupPrompt
 	}
 	return ""

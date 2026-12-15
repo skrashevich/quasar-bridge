@@ -39,6 +39,7 @@ type Event struct {
 	Event     string    `json:"event"`
 	Kind      string    `json:"kind,omitempty"`
 	Route     string    `json:"route,omitempty"`
+	Agent     string    `json:"agent,omitempty"` // llm_agents entry; empty for the main LLM
 	Text      string    `json:"text,omitempty"`
 	Speech    string    `json:"speech,omitempty"`
 	Delivered bool      `json:"delivered"`

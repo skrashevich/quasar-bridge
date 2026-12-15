@@ -993,6 +993,10 @@ components:
         rule:
           type: string
           description: Имя совпавшего правила; опускается, если пусто.
+        agent:
+          type: string
+          description: Имя агента из llm_agents, который ответит на запрос; опускается, если отвечает основная
+            нейросеть.
         source:
           type: string
       required:
@@ -1156,6 +1160,10 @@ components:
           type: string
         route:
           type: string
+        agent:
+          type: string
+          description: Имя агента из llm_agents, который ответил; опускается для основной нейросети. Панель
+            показывает записи всех обработчиков, модель видит только записи своего.
         status:
           type: string
       required:
@@ -1332,6 +1340,10 @@ components:
           - yandex
           - llm
           - home
+        agent:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_-]{0,31}$
+          description: Имя агента из llm_agents; допустимо только с route llm.
         disabled:
           type: boolean
         match:
@@ -1520,7 +1532,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RoutingRule'
-          description: 'Массив правил по порядку: name, route (yandex/llm/home), disabled, match с contains_any,
+          description: 'Массив правил по порядку: name, route (yandex/llm/home), agent (имя из llm_agents, только
+            с route llm; сохраняй при замене), disabled, match с contains_any,
             contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword).
             Перед изменением прочитай текущие правила и сохрани остальные.'
           x-restart-required: false

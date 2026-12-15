@@ -31,6 +31,10 @@ func (e *Engine) RecordDelivered(ctx context.Context, question, answer string, f
 	if dialogue.IsReset(question) {
 		action = true
 	}
+	// Retry re-asks the main LLM. An agent's question must never be replayed to it.
+	if view.Agent != "" {
+		action = true
+	}
 	e.dialogue().CaptureReplay(ctx, ticket, question, answer, final, action, view.PrivateHistory, isRetryCommand(question))
 }
 
