@@ -98,6 +98,7 @@ type Native struct {
 	resolver         Resolver
 	mu               sync.Mutex
 	listenTurn       *nativeRequest // Most recently accepted input on this speaker connection.
+	lastRoute        string         // Route of the most recently decided request on this connection.
 	stopListenAbort  func() bool    // Non-nil only after this turn actually sent ShouldListen.
 	serverMu         sync.Mutex     // Orders inbound output and pending response replay.
 	requests         map[string]*nativeRequest
@@ -200,7 +201,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		p.input = append([]byte{}, data...)
 		p.gated = !p.isText || n.GateText
 
-		slog.Info("native_request_shape", "request", requestTag(id), "text_bytes", len(p.text), "event_type", req.GetRequest().GetEvent().GetType().String(), "stream", e.GetHeader().GetStreamId(), "unknown_request_bytes", len(req.ProtoReflect().GetUnknown()), "payload_bytes", len(req.GetRequest().GetEvent().GetPayloadRaw()))
+		slog.Info("native_request_shape", "request", requestTag(id), "text_bytes", len(p.text), "event_type", req.GetRequest().GetEvent().GetType().String(), "stream", e.GetHeader().GetStreamId(), "unknown_request_bytes", len(req.ProtoReflect().GetUnknown()), "payload_bytes", len(req.GetRequest().GetEvent().GetPayloadRaw()), "event_source", req.GetEventSource().GetEvent().String())
 		n.mu.Lock()
 		if n.requests[id] != nil {
 			n.mu.Unlock()
@@ -216,6 +217,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			Prepare(context.Context) context.Context
 		}); ok {
 			p.ctx = preparer.Prepare(p.ctx)
+		}
+		if continuesLocalConversation(req.GetEventSource().GetEvent(), n.lastRoute) {
+			p.ctx = withLocalContinuation(p.ctx)
 		}
 		p.expires = time.AfterFunc(90*time.Second, func() {
 			n.serverMu.Lock()
@@ -709,6 +713,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			n.OnRoute(p.id, result.Route)
 		}
 		p.route = result.Route
+		n.lastRoute = result.Route
 		p.outputPending = false
 		if result.Route == "yandex" {
 			if p.streaming {
