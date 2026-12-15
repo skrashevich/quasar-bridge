@@ -338,6 +338,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		}
 		return d
 	}
+	if isLocalContinuation(ctx) {
+		return RouteDecision{Route: "llm", Source: "local_continuation"}
+	}
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
 		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
 	}
