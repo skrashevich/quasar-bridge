@@ -110,6 +110,8 @@ type Native struct {
 	OnRoute          func(id, route string)
 	GateText         bool
 	ShouldListen     bool
+	TTSVoice         string  // Voice for local speech; "" keeps Alice's voice.
+	TTSSpeed         float64 // Tempo for local speech; 0 keeps the default tempo.
 	DecisionDelay    time.Duration
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
@@ -825,6 +827,7 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	return n.synthesize(p, speech)
 }
 func (n *Native) synthesize(p *nativeRequest, text string) error {
+	text = voicePrefix(n.TTSVoice, n.TTSSpeed) + dropUnknownVoices(text)
 	if p.inputWhisper {
 		text = `<speaker is_whisper="true">` + text
 		slog.Info("tts_whisper_enabled", "request", requestTag(p.id))
