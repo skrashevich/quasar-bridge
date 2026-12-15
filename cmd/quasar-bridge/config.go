@@ -16,6 +16,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/ttsvoice"
 )
 
 type progressConfig struct {
@@ -53,6 +54,8 @@ type config struct {
 	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
+	LLMTTSVoice        string               `json:"llm_tts_voice"`
+	LLMTTSSpeed        float64              `json:"llm_tts_speed"`
 	HomeWarmArea       string               `json:"home_warm_area"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
 	Routing            bridge.RoutingConfig `json:"routing"`
@@ -150,6 +153,12 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	}
 	if cfg.LLMMaxOutputTokens <= 0 {
 		return cfg, errors.New("llm_max_output_tokens must be positive")
+	}
+	if cfg.LLMTTSVoice != "" && !ttsvoice.Known(cfg.LLMTTSVoice) {
+		return cfg, errors.New("llm_tts_voice must be empty or one of " + strings.Join(ttsvoice.IDs(), ", "))
+	}
+	if cfg.LLMTTSSpeed != 0 && (cfg.LLMTTSSpeed < 0.5 || cfg.LLMTTSSpeed > 2) {
+		return cfg, errors.New("llm_tts_speed must be 0 (default tempo) or between 0.5 and 2")
 	}
 	if cfg.LLMReasoningEffort != "" {
 		if cfg.LLMAPI != "responses" && cfg.LLMAPI != "chatgpt" {

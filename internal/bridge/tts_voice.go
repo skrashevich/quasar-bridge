@@ -3,6 +3,7 @@ package bridge
 import (
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/skrashevich/quasar-bridge/internal/ttsvoice"
@@ -33,4 +34,21 @@ func dropUnknownVoices(text string) string {
 		}
 		return cleaned
 	})
+}
+
+// voicePrefix returns the <speaker> tag that sets the configured voice and
+// tempo for local speech, or "" when both are left at their defaults.
+// Markup the model writes later in the text still overrides it.
+func voicePrefix(voice string, speed float64) string {
+	var attrs []string
+	if voice != "" {
+		attrs = append(attrs, `voice="`+voice+`"`)
+	}
+	if speed != 0 {
+		attrs = append(attrs, `speed="`+strconv.FormatFloat(speed, 'f', -1, 64)+`"`)
+	}
+	if len(attrs) == 0 {
+		return ""
+	}
+	return "<speaker " + strings.Join(attrs, " ") + ">"
 }

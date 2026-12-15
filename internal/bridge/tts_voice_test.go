@@ -18,3 +18,21 @@ func TestDropUnknownVoices(t *testing.T) {
 		}
 	}
 }
+
+func TestVoicePrefix(t *testing.T) {
+	cases := []struct {
+		voice string
+		speed float64
+		want  string
+	}{
+		{"", 0, ""},
+		{"kostya", 0, `<speaker voice="kostya">`},
+		{"kostya", 0.9, `<speaker voice="kostya" speed="0.9">`},
+		{"", 1.2, `<speaker speed="1.2">`},
+	}
+	for _, c := range cases {
+		if got := voicePrefix(c.voice, c.speed); got != c.want {
+			t.Errorf("voicePrefix(%q, %v) = %q, want %q", c.voice, c.speed, got, c.want)
+		}
+	}
+}

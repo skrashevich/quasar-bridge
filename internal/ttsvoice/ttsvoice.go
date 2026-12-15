@@ -21,6 +21,15 @@ var Catalog = []Voice{
 	{ID: "omazh", Name: "Омаж"},
 }
 
+// IDs returns the voice IDs from Catalog in order.
+func IDs() []string {
+	ids := make([]string, 0, len(Catalog))
+	for _, v := range Catalog {
+		ids = append(ids, v.ID)
+	}
+	return ids
+}
+
 // Known reports whether id names a voice from Catalog.
 func Known(id string) bool {
 	id = strings.ToLower(strings.TrimSpace(id))

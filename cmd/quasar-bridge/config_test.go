@@ -61,6 +61,9 @@ func TestReadConfigRejectsInvalidLLMAPISettings(t *testing.T) {
 		`{"llm_api":"responses","llm_hosted_tools":["unknown"]}`,
 		`{"llm_api":"responses","llm_hosted_tools":["web_search","web_search"]}`,
 		`{"llm_hosted_tools":["web_search"]}`,
+		`{"llm_tts_voice":"filipp"}`,
+		`{"llm_tts_speed":3}`,
+		`{"llm_tts_speed":0.1}`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			if _, err := readConfig(configFile(t, body)); err == nil {
