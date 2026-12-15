@@ -1066,6 +1066,23 @@ class InstallationTest(unittest.TestCase):
         self.assertTrue(config.exists())
         self.assertTrue(runtime.exists())
 
+    def test_logguard_caps_service_log_while_bridge_runs(self):
+        self.install()
+        pid = (self.state / "bridge.pid").read_text().strip()
+        log = self.state / "service.log"
+        with log.open("ab") as stream:
+            stream.write(b"x" * (1048576 + 1))
+        guard = subprocess.Popen(["sh", str(self.state / "app/control.sh"), "logguard", pid], env=self.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(guard.wait)
+        self.addCleanup(guard.kill)
+        deadline = time.monotonic() + 10
+        while log.stat().st_size > 1048576 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertLessEqual(log.stat().st_size, 1048576)
+        self.assertGreater((self.state / "service.log.1").stat().st_size, 1048576)
+        self.control("status")
+
     def test_bad_config_rejected_before_working_process_is_stopped(self):
         self.install()
         old_pid = (self.state / "bridge.pid").read_text()
