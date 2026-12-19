@@ -159,6 +159,17 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		timestamps := stat.GetTimestamps()
 		reported := func(value string) bool { return value != "" && value != "0" }
 		slog.Info("native_playback_status", "request", requestTag(stat.GetRequestMessageId()), "error_class", kind, "playback_reported", reported(timestamps.GetOnSoundPlayerBeginTime()) || reported(timestamps.GetOnPlayerBegin()), "finished_reported", reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd()))
+		// Озвучка ответа закончилась — продлеваем закреплённый маршрут: окно ttl_seconds считается от конца ответа.
+		if reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd()) {
+			n.mu.Lock()
+			p := n.requests[stat.GetRequestMessageId()]
+			n.mu.Unlock()
+			if p != nil {
+				if t, ok := n.resolver.(interface{ stickyAfterPlayback(context.Context, string) }); ok {
+					t.stickyAfterPlayback(p.ctx, p.route)
+				}
+			}
+		}
 	}
 	var req *request.TAliceRequestProto
 	switch f.Kind() {
@@ -184,6 +195,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			scope = "uuid:" + id
 		}
 		pctx, cancel := context.WithTimeout(dialogue.WithSpeaker(n.ctx, scope), 90*time.Second)
+		pctx = WithStickyStart(pctx, time.Now())
 		if tag := req.GetEventSource().GetId(); e.GetVoiceInput() != nil && tag != "" {
 			pctx = context.WithValue(pctx, wakewordTagKey{}, tag)
 		}
