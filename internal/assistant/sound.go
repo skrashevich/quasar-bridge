@@ -13,14 +13,20 @@ import (
 )
 
 func soundDefinition() llm.Tool {
-	return definition("play_sound", "По явной просьбе пользователя воспроизвести звук на текущей колонке. Обязательный source — строка: notification, success, error или timer для короткого встроенного сигнала; либо точный HTTP/HTTPS URL аудио, предоставленный пользователем или полученный инструментом. Не выдумывай URL. Колонка сама загружает аудио; адрес должен быть ей доступен. status=queued означает постановку в очередь ответа, а не подтверждение слышимого воспроизведения.", map[string]any{
+	return definition("play_sound", "По явной просьбе пользователя воспроизвести звук на текущей колонке. Обязательный source — строка: notification, success, error или timer для короткого встроенного сигнала; либо точный HTTP/HTTPS URL аудио, предоставленный пользователем или полученный инструментом. Не выдумывай URL. Опциональные live=true (для бесконечного радио/HTTP-потока MP3 вместо конечного трека) и speak=true (озвучить текстовый ответ вместе с запуском аудио). Колонка сама загружает аудио; адрес должен быть ей доступен. status=queued означает постановку в очередь ответа, а не подтверждение слышимого воспроизведения.", map[string]any{
 		"source": map[string]any{"type": "string", "maxLength": 2048},
+		"live":   map[string]any{"type": "boolean"},
+		"speak":  map[string]any{"type": "boolean"},
+		"title":  map[string]any{"type": "string", "maxLength": 256},
 	}, []string{"source"})
 }
 
 func playSound(ctx context.Context, args string) (any, error) {
 	var p struct {
 		Source string `json:"source"`
+		Live   bool   `json:"live"`
+		Speak  bool   `json:"speak"`
+		Title  string `json:"title"`
 	}
 	invalid := errors.New("invalid play_sound arguments: source must be a built-in signal or HTTP/HTTPS audio URL")
 	if json.Unmarshal([]byte(args), &p, json.RejectUnknownMembers(true)) != nil || p.Source == "" {
@@ -35,6 +41,9 @@ func playSound(ctx context.Context, args string) (any, error) {
 			return nil, invalid
 		}
 		request.URL = p.Source
+		request.Live = p.Live
+		request.Speak = p.Speak
+		request.Title = strings.TrimSpace(p.Title)
 	}
 	if err := sound.Play(ctx, request); err != nil {
 		return nil, err
