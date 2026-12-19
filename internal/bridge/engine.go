@@ -51,6 +51,9 @@ type Engine struct {
 	StripPrefixes []string
 	dialogueOnce  sync.Once
 	routing       atomic.Pointer[RoutingPolicy]
+	// stickyMu защищает sticky: закреплённый за диалогом маршрут (ключ — dialogue.SpeakerKey); пока запись не истекла, фразы без сработавшего правила идут этим маршрутом.
+	stickyMu sync.Mutex
+	sticky   map[string]stickyEntry
 }
 
 func (e *Engine) dialogue() *dialogue.Store {
@@ -247,6 +250,8 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if !e.dialogue().Commit(ctx, ticket, text, r.Answer, private) {
 		return Resolution{Route: r.Route}, context.Canceled
 	}
+	// Отказ Алисы перевёл диалог на llm — обновляем закреплённый маршрут, иначе продолжение ушло бы по прежнему маршруту (например home).
+	e.stickyRemember(ctx, &ticket, "llm", "refusal_fallback")
 	return r, nil
 }
 func containsOne(text string, needles []string) bool {
@@ -302,6 +307,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 			decision.Route = "yandex"
 			decision.Source = "home_disabled"
 		}
+		e.stickyRemember(ctx, &ticket, decision.Route, decision.Source)
 		decision.ticket = ticket
 		decision.prepared = true
 	}()
@@ -337,6 +343,10 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 			d.Route = "music"
 		}
 		return d
+	}
+	// Правила не сработали — держимся маршрута, закреплённого за диалогом.
+	if route, ok := e.stickyLookup(ctx); ok {
+		return RouteDecision{Route: route, Source: "sticky"}
 	}
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
 		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}

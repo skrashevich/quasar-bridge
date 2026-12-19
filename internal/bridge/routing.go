@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -21,6 +22,11 @@ type RoutingConfig struct {
 	DefaultRoute string           `json:"default_route"`
 	Classifier   ClassifierConfig `json:"classifier"`
 	Refusal      RefusalConfig    `json:"refusal"`
+	Sticky       StickyConfig     `json:"sticky,omitempty"`
+}
+type StickyConfig struct {
+	Enabled    bool `json:"enabled"`
+	TTLSeconds int  `json:"ttl_seconds"`
 }
 type RoutingRule struct {
 	Name     string       `json:"name"`
@@ -83,6 +89,8 @@ type RoutingPolicy struct {
 	refusalEnabled                  bool
 	refusalPrefixes, refusalPhrases []string
 	revision                        string
+	stickyEnabled                   bool
+	stickyTTL                       time.Duration
 }
 
 func (c RoutingConfig) ClassifierEnabled() bool {
@@ -190,13 +198,16 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	if !directRoute(cfg.Classifier.OnError) {
 		return nil, errors.New("invalid classifier on_error route")
 	}
+	if (cfg.Sticky.Enabled || cfg.Sticky.TTLSeconds != 0) && (cfg.Sticky.TTLSeconds < 5 || cfg.Sticky.TTLSeconds > 3600) {
+		return nil, errors.New("routing sticky ttl_seconds must be between 5 and 3600")
+	}
 	if cfg.Classifier.TimeoutMS < 1 || cfg.Classifier.TimeoutMS > 60000 {
 		return nil, errors.New("classifier timeout_ms must be between 1 and 60000")
 	}
 	if strings.TrimSpace(cfg.Classifier.Prompt) == "" {
 		return nil, errors.New("classifier prompt must not be empty")
 	}
-	p := &RoutingPolicy{defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
+	p := &RoutingPolicy{defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled, stickyEnabled: cfg.Sticky.Enabled, stickyTTL: time.Duration(cfg.Sticky.TTLSeconds) * time.Second}
 	names := map[string]bool{}
 	defaultMusic := defaultMusicFromSiteRule()
 	for i, rule := range cfg.Rules {
