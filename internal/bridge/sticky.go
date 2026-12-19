@@ -7,6 +7,20 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 )
 
+type stickyStartKey struct{}
+
+// WithStickyStart запоминает момент, когда пользователь начал говорить: окно sticky проверяется по нему, а не по времени окончания распознавания длинной фразы.
+func WithStickyStart(ctx context.Context, t time.Time) context.Context {
+	return context.WithValue(ctx, stickyStartKey{}, t)
+}
+
+func stickyNow(ctx context.Context) time.Time {
+	if t, ok := ctx.Value(stickyStartKey{}).(time.Time); ok {
+		return t
+	}
+	return time.Now()
+}
+
 // stickyEntry — закреплённый за диалогом маршрут и время, до которого он действует.
 type stickyEntry struct {
 	route string
@@ -51,7 +65,7 @@ func (e *Engine) stickyLookup(ctx context.Context) (string, bool) {
 	e.stickyMu.Lock()
 	defer e.stickyMu.Unlock()
 	v, ok := e.sticky[key]
-	if !ok || !time.Now().Before(v.until) {
+	if !ok || !stickyNow(ctx).Before(v.until) {
 		return "", false
 	}
 	return v.route, true
