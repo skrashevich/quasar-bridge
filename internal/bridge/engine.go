@@ -51,6 +51,11 @@ type Engine struct {
 	StripPrefixes []string
 	dialogueOnce  sync.Once
 	routing       atomic.Pointer[RoutingPolicy]
+	// stickyMu защищает sticky: маршрут, закреплённый за диалогом (ключ
+	// устройства — dialogue.SpeakerKey). Пока запись не истекла, фразы без
+	// сработавшего правила идут этим маршрутом.
+	stickyMu sync.Mutex
+	sticky   map[string]stickyEntry
 }
 
 func (e *Engine) dialogue() *dialogue.Store {
@@ -302,6 +307,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 			decision.Route = "yandex"
 			decision.Source = "home_disabled"
 		}
+		e.stickyRemember(ctx, decision)
 		decision.ticket = ticket
 		decision.prepared = true
 	}()
@@ -337,6 +343,10 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 			d.Route = "music"
 		}
 		return d
+	}
+	// Правила не сработали — держимся маршрута, закреплённого за диалогом.
+	if route, ok := e.stickyLookup(ctx); ok {
+		return RouteDecision{Route: route, Source: "sticky"}
 	}
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
 		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}

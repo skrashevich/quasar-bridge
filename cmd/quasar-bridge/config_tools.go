@@ -63,6 +63,8 @@ var voiceSettings = []voiceSetting{
 	{"routing.refusal.enabled", "Логическое: передавать запрос LLM после отказа Алисы.", "", false},
 	{"routing.refusal.prefixes", "Массив префиксов отказа; при включённом детекторе непустой.", "", false},
 	{"routing.refusal.contains_any", "Массив фраз отказа; при включённом детекторе непустой.", "", false},
+	{"routing.sticky.enabled", "Логическое: закреплять маршрут диалога (llm/home) для следующих реплик без сработавшего правила, пока запись не истекла.", "", false},
+	{"routing.sticky.ttl_seconds", "Время жизни закреплённого маршрута в секундах: целое число 5..3600; 0 — по умолчанию 30.", "", false},
 	{"assistant_tools.web", "Логическое: чтение веб-страниц.", "", true},
 	{"assistant_tools.history", "Логическое: поиск в журнале диалогов.", "", true},
 	{"assistant_tools.time", "Логическое: инструмент текущего времени.", "", true},
