@@ -30,7 +30,7 @@ func (e *Engine) stickyRemember(ctx context.Context, ticket *dialogue.Ticket, ro
 	case source == "dialogue_reset":
 		delete(e.sticky, key)
 	case ticket == nil: // окончание озвучки: окно ttl_seconds считается от конца ответа
-		if v, ok := e.sticky[key]; ok {
+		if v, ok := e.sticky[key]; ok && v.route == route {
 			e.sticky[key] = stickyEntry{route: v.route, until: now.Add(p.stickyTTL)}
 		}
 	case (route == "llm" || route == "home") && route != p.defaultRoute:
