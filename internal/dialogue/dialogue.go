@@ -47,6 +47,7 @@ type turn struct {
 	user, answer      string
 	route             string
 	private           bool
+	at                time.Time
 	homeQuestionUntil time.Time
 }
 type entry struct {
@@ -64,6 +65,7 @@ type Snapshot struct {
 	Messages       []llm.Message
 	PrivateHistory bool
 	Route          string
+	LastTurnAt     time.Time
 }
 type Ticket struct {
 	key        string
@@ -94,6 +96,9 @@ func snapshot(e *entry) Snapshot {
 			v.Messages = append(v.Messages, llm.Message{Role: "user", Content: t.user}, llm.Message{Role: "assistant", Content: t.answer})
 			v.PrivateHistory = v.PrivateHistory || t.private
 			v.Route = t.route
+			if !t.at.IsZero() {
+				v.LastTurnAt = t.at
+			}
 		}
 	}
 	if len(v.Messages) > 0 && v.Route == "" {
@@ -197,7 +202,7 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 		e.turns = nil
 		return true
 	}
-	completed := turn{user: user, answer: answer, route: route, private: private}
+	completed := turn{user: user, answer: answer, route: route, private: private, at: e.at}
 	if route == "home" {
 		reply := strings.TrimSpace(answer)
 		if strings.HasSuffix(reply, "?") || strings.HasPrefix(strings.ToLower(reply), "уточните") {
@@ -251,7 +256,7 @@ func Normalize(text string) string {
 }
 func IsReset(text string) bool {
 	switch Normalize(text) {
-	case "начни новый разговор", "начнем новый разговор", "забудь этот разговор", "сбрось контекст", "новый разговор":
+	case "начни новый разговор", "начнем новый разговор", "забудь этот разговор", "сбрось контекст", "новый разговор", "новая тема", "сбрось диалог", "забудь все", "хватит об этом":
 		return true
 	}
 	return false

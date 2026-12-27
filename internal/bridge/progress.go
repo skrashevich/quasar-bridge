@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -35,7 +36,7 @@ func (n *Native) progress(p *nativeRequest) func() {
 		case <-timer.C:
 		}
 		n.mu.Lock()
-		if p.canceled || p.ctx.Err() != nil {
+		if p.canceled || p.streaming || p.ctx.Err() != nil {
 			n.mu.Unlock()
 			return
 		}
@@ -83,7 +84,12 @@ func (n *Native) progress(p *nativeRequest) func() {
 			}
 		}
 	})
-	return func() { close(stop); <-done }
+	var stopOnce sync.Once
+	cancelSignal := func() { stopOnce.Do(func() { close(stop) }) }
+	n.mu.Lock()
+	p.stopProgress = cancelSignal
+	n.mu.Unlock()
+	return func() { cancelSignal(); <-done }
 }
 func (p *nativeRequest) applicationID() string {
 	if id := p.request.GetHeader().GetRequestId(); id != "" {
@@ -109,7 +115,7 @@ func (n *Native) sendDeferredStart(p *nativeRequest) error {
 	}
 	r := &response.TAliceResponseProto{Header: &response.TAliceResponseProto_THeader{RequestId: new(p.applicationID()), ResponseId: new(p.responseID), DialogId: new(p.request.GetHeader().GetDialogId()), SequenceNumber: new(p.request.GetHeader().GetSequenceNumber())}, VoiceResponse: &response.TAliceResponseProto_TVoiceResponse{HasVoiceResponse: true, OutputSpeech: &response.TAliceResponseProto_TVoiceResponse_TOutputSpeech{Text: new("")}}, Response: &response.TAliceResponseProto_TResponse{IsStreaming: true, Directives: []*directive.TDirective{{Type: "client_action", Name: "tts_play_placeholder"}}}}
 	// Station schedules post-speech listening from the initial stream envelope.
-	r.VoiceResponse.ShouldListen = n.ShouldListen && p.listenOnStreamStart && !p.silentPlaybackLocked() && reply.ListeningAllowed(p.ctx)
+	r.VoiceResponse.ShouldListen = n.ShouldListen && p.listenOnStreamStart && !p.silentPlaybackLocked() && !(n.skipListenOnMusicEnabled() && p.musicPlaying) && reply.ListeningAllowed(p.ctx)
 	m := &server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{Header: &header.TEventHeader{MessageId: newID(), RefMessageId: p.id}, Event: &server.TServerMessage_TEvent_AliceResponse{AliceResponse: r}}}}
 	b, err := (wire.Frame{Server: m, Prefix: []byte("AAPI")}).Marshal()
 	if err != nil {
@@ -134,7 +140,8 @@ func (n *Native) deferredPart(p *nativeRequest, text, voice string, last bool) e
 	base := &deferred.TDeferedAliceResponseProto_TBaseResponse{}
 	if last {
 		silentPlayback := n.hasSilentPlayback(p)
-		base.ShouldListen = n.ShouldListen && !silentPlayback && reply.ListeningAllowed(p.ctx)
+		suppressMusicListen := n.skipListenOnMusicEnabled() && p.musicPlaying && !endsWithQuestion(text)
+		base.ShouldListen = n.ShouldListen && !silentPlayback && !suppressMusicListen && reply.ListeningAllowed(p.ctx)
 		if silentPlayback {
 			voice = ""
 		}
@@ -150,13 +157,13 @@ func (n *Native) deferredPart(p *nativeRequest, text, voice string, last bool) e
 	return nil
 }
 func (n *Native) writeDeferredPart(p *nativeRequest, base *deferred.TDeferedAliceResponseProto_TBaseResponse, voice string, last bool) error {
-	p.partial++
+	partNum := p.partial.Add(1)
 	// Older Station SDKs still consume reserved field 2 (Voice), separately
 	// from Text. Observed cloud responses send speech deltas here.
 	unknown := protowire.AppendTag(nil, 2, protowire.BytesType)
 	unknown = protowire.AppendString(unknown, voice)
 	base.ProtoReflect().SetUnknown(unknown)
-	r := &deferred.TDeferedAliceResponseProto{RequestId: p.applicationID(), ResponsePartialNum: p.partial, IsLast: last, TDeferredResponse: &deferred.TDeferedAliceResponseProto_BaseResponse{BaseResponse: base}}
+	r := &deferred.TDeferedAliceResponseProto{RequestId: p.applicationID(), ResponsePartialNum: partNum, IsLast: last, TDeferredResponse: &deferred.TDeferedAliceResponseProto_BaseResponse{BaseResponse: base}}
 	m := &server.TServerMessage{Message: &server.TServerMessage_Event{Event: &server.TServerMessage_TEvent{Header: &header.TEventHeader{MessageId: newID(), RefMessageId: p.id}, Event: &server.TServerMessage_TEvent_DeferredAliceResponse{DeferredAliceResponse: r}}}}
 	b, err := (wire.Frame{Server: m, Prefix: []byte("AAPI")}).Marshal()
 	if err != nil {
@@ -194,8 +201,11 @@ func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string) er
 
 // Content audio must start after the silent Dialog player releases its focus.
 func (n *Native) finishSilentAudio(p *nativeRequest) error {
+	n.serverMu.Lock()
+	defer n.serverMu.Unlock()
 	n.mu.Lock()
 	p.audioWaiting = false
+	p.audioWaitGen++
 	end := p.audio.finishSilence()
 	streamID := p.audioStream
 	n.mu.Unlock()
@@ -213,7 +223,24 @@ func (n *Native) finishSilentAudio(p *nativeRequest) error {
 // Called under n.mu after the first synthesized segment closes. Keep the audio
 // alive through final TTS synthesis, until its TtsSpeak starts the next segment.
 func (n *Native) waitAudio(p *nativeRequest) {
+	n.waitAudioAfter(p, 0)
+}
+
+// waitAudioAfter must be called under n.mu. A monotonic generation token
+// prevents stale initialDelay timers from stacking concurrent silence pumps.
+func (n *Native) waitAudioAfter(p *nativeRequest, initialDelay time.Duration) {
+	p.audioWaitGen++
+	gen := p.audioWaitGen
 	n.wg.Go(func() {
+		if initialDelay > 0 {
+			timer := time.NewTimer(initialDelay)
+			defer timer.Stop()
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -221,14 +248,17 @@ func (n *Native) waitAudio(p *nativeRequest) {
 			case <-p.ctx.Done():
 				return
 			case <-ticker.C:
+				n.serverMu.Lock()
 				n.mu.Lock()
-				if p.canceled || !p.audioWaiting {
+				if p.canceled || !p.audioWaiting || p.audioWaitGen != gen {
 					n.mu.Unlock()
+					n.serverMu.Unlock()
 					return
 				}
 				b := append(binary.BigEndian.AppendUint32(nil, p.audioStream), p.audio.silence()...)
-				err := n.down(p.ctx, websocket.MessageBinary, b)
 				n.mu.Unlock()
+				err := n.down(p.ctx, websocket.MessageBinary, b)
+				n.serverMu.Unlock()
 				if err != nil {
 					p.cancel()
 					return

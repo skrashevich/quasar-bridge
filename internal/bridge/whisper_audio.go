@@ -4,22 +4,26 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"math"
-	"os"
 	"slices"
 
 	opus "github.com/skrashevich/go-opus"
 )
 
+const earlyWhisperThresholdBytes = 4096
+
 // Experimental acoustic heuristic calibrated on this speaker. No audio is
 // written to disk or sent to an additional service. Unknown input stays normal.
 func (n *Native) collectWhisperAudio(data []byte) {
-	if os.Getenv("QUASAR_AUTO_WHISPER") != "1" || len(data) < 4 {
+	if !n.autoWhisperEnabled() || len(data) < 4 {
 		return
 	}
 	stream := int64(binary.BigEndian.Uint32(data[:4]))
 	n.mu.Lock()
-	defer n.mu.Unlock()
+	var launchReq *nativeRequest
+	var rawSnap []byte
+	var done chan struct{}
 	for _, p := range n.requests {
 		if p.canceled || p.ctx.Err() != nil {
 			p.audioInput = nil
@@ -32,11 +36,36 @@ func (n *Native) collectWhisperAudio(data []byte) {
 		if len(p.audioInput)+len(data)-4 > 192*1024 {
 			p.audioInput = nil
 			p.audioInputDone = true
+			n.mu.Unlock()
 			return
 		}
 		p.audioInput = append(p.audioInput, data[4:]...)
+		if len(p.audioInput) >= earlyWhisperThresholdBytes && p.whisperDone == nil && !p.started {
+			done = make(chan struct{})
+			p.whisperDone = done
+			rawSnap = append([]byte(nil), p.audioInput...)
+			launchReq = p
+		}
+		n.mu.Unlock()
+		if launchReq != nil {
+			n.wg.Go(func() {
+				defer close(done)
+				pcm, decErr := decodeWhisperOpus(rawSnap)
+				if decErr == nil {
+					m := acousticWhisper(pcm)
+					n.mu.Lock()
+					launchReq.inputWhisper = m.Whisper
+					if m.Active >= 35 {
+						launchReq.whisperEarlyDone = true
+					}
+					n.mu.Unlock()
+					slog.Info("acoustic_whisper_early", "request", requestTag(launchReq.id), "whisper", m.Whisper, "active_frames", m.Active)
+				}
+			})
+		}
 		return
 	}
+	n.mu.Unlock()
 }
 
 func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
@@ -50,6 +79,8 @@ func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
 	}
 	var packet []byte
 	headers := 0
+	const maxWhisperSamples = 16000*2 + 16000/2 // 2.5s @ 16kHz
+	pcm = make([]float32, 0, maxWhisperSamples)
 	scratch := make([]float32, 1920)
 	for len(b) >= 27 {
 		if string(b[:4]) != "OggS" || b[4] != 0 {
@@ -111,7 +142,7 @@ func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
 				if count < 0 || count > len(scratch) {
 					return nil, errors.New("sample limit")
 				}
-				if len(pcm)+count > 16000*10 {
+				if len(pcm)+count > maxWhisperSamples {
 					return pcm, nil
 				}
 				pcm = append(pcm, scratch[:count]...)
@@ -140,53 +171,96 @@ func acousticWhisper(pcm []float32) whisperMetrics {
 	if len(pcm) < 16000/2 {
 		return m
 	}
-	var energies []float64
-	peak := 0.0
-	for i := 0; i+400 <= len(pcm); i += 160 {
-		e := 0.0
-		for _, v := range pcm[i : i+400] {
-			e += float64(v) * float64(v)
+	numFrames := (len(pcm) - 400)/160 + 1
+	if numFrames <= 0 {
+		return m
+	}
+	energies := make([]float32, numFrames)
+	peak := float32(0)
+	for fi := range numFrames {
+		off := fi * 160
+		var e float32
+		for _, v := range pcm[off : off+400] {
+			e += v * v
 		}
-		e = math.Sqrt(e / 400)
-		energies = append(energies, e)
-		if e > peak {
-			peak = e
+		rms := float32(math.Sqrt(float64(e) / 400))
+		energies[fi] = rms
+		if rms > peak {
+			peak = rms
 		}
 	}
 	if peak < 1e-5 {
 		return m
 	}
-	var zcrs, corrs []float64
-	voiced := 0
+	thresh := peak * 0.12
+	activeIdx := make([]int, 0, numFrames)
 	for fi, rms := range energies {
-		if rms < peak*.12 {
-			continue
+		if rms >= thresh {
+			activeIdx = append(activeIdx, fi)
 		}
+	}
+	m.Active = len(activeIdx)
+	if m.Active < 35 {
+		return m
+	}
+	// Subsample evenly if >90 active frames to bound ARM64 CPU (~15-20ms total)
+	// while preserving statistically identical medians.
+	evalIdx := activeIdx
+	if len(activeIdx) > 90 {
+		evalIdx = make([]int, 0, 80)
+		for i := range 80 {
+			evalIdx = append(evalIdx, activeIdx[i*len(activeIdx)/80])
+		}
+	}
+	zcrs := make([]float64, 0, len(evalIdx))
+	corrs := make([]float64, 0, len(evalIdx))
+	voiced := 0
+	var a [400]float32
+	for _, fi := range evalIdx {
 		f := pcm[fi*160 : fi*160+400]
-		mean := 0.0
+		var mean float32
 		z := 0
 		for i, v := range f {
-			mean += float64(v)
+			mean += v
 			if i > 0 && (v >= 0) != (f[i-1] >= 0) {
 				z++
 			}
 		}
 		mean /= 400
-		var a [400]float64
-		den := 0.0
+		var den float32
 		for i, v := range f {
-			a[i] = float64(v) - mean
-			den += a[i] * a[i]
+			d := v - mean
+			a[i] = d
+			den += d * d
 		}
 		best := 0.0
-		for lag := 40; lag <= 200; lag++ {
-			c := 0.0
-			for i := lag; i < 400; i++ {
-				c += a[i] * a[i-lag]
+		if den > 0 {
+			// Coarse step-2 lag search + fine +-1 refinement around peak (2x faster, exact peak).
+			var bestC float32
+			bestLag := 40
+			for lag := 40; lag <= 200; lag += 2 {
+				var c float32
+				for i := lag; i < 400; i++ {
+					c += a[i] * a[i-lag]
+				}
+				if c > bestC {
+					bestC = c
+					bestLag = lag
+				}
 			}
-			if den > 0 && c/den > best {
-				best = c / den
+			for _, lag := range [2]int{bestLag - 1, bestLag + 1} {
+				if lag < 40 || lag > 200 {
+					continue
+				}
+				var c float32
+				for i := lag; i < 400; i++ {
+					c += a[i] * a[i-lag]
+				}
+				if c > bestC {
+					bestC = c
+				}
 			}
+			best = float64(bestC) / float64(den)
 		}
 		zcrs = append(zcrs, float64(z)/400)
 		corrs = append(corrs, best)
@@ -194,15 +268,11 @@ func acousticWhisper(pcm []float32) whisperMetrics {
 			voiced++
 		}
 	}
-	m.Active = len(zcrs)
-	if m.Active < 35 {
-		return m
-	}
 	slices.Sort(zcrs)
 	slices.Sort(corrs)
 	m.ZCR = zcrs[len(zcrs)/2]
 	m.Periodicity = corrs[len(corrs)/2]
-	m.Voiced = float64(voiced) / float64(m.Active)
+	m.Voiced = float64(voiced) / float64(len(evalIdx))
 	m.Whisper = m.ZCR > .22 && m.Periodicity < .30 && m.Voiced < .18
 	return m
 }

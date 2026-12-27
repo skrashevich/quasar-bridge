@@ -45,12 +45,109 @@ type Engine struct {
 	Playback      PlaybackController
 	Music         MusicStarter
 	Dialogue      *dialogue.Store
+	AnswerCache   *AnswerCache
 	TTSMarkup     bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
 	dialogueOnce  sync.Once
 	routing       atomic.Pointer[RoutingPolicy]
+}
+
+type speculativeRunKey struct{}
+
+func withSpeculativeRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, speculativeRunKey{}, true)
+}
+
+func isSpeculativeRun(ctx context.Context) bool {
+	v, _ := ctx.Value(speculativeRunKey{}).(bool)
+	return v
+}
+
+// AllowsSpeculative reports whether speculative ASR -> LLM pre-launch is safe.
+func (e *Engine) AllowsSpeculative() bool {
+	return e.Assistant == nil
+}
+
+// CommitSpeculative persists a confirmed speculative hit into dialogue history.
+func (e *Engine) CommitSpeculative(ctx context.Context, text string, res Resolution) {
+	if res.Route != "llm" || strings.TrimSpace(res.Answer) == "" {
+		return
+	}
+	ctx, _, ticket := e.dialogue().Start(ctx)
+	if !e.dialogue().Current(ctx, ticket) {
+		return
+	}
+	_ = e.dialogue().Commit(ctx, ticket, text, res.Answer, res.private)
+}
+
+// PreviewRoute performs a pure read-only route decision without mutating
+// dialogue state or invoking the classifier LLM.
+func (e *Engine) PreviewRoute(ctx context.Context, text string) RouteDecision {
+	p := e.policy()
+	if configvoice.RecoveryAction(text) != "" {
+		return RouteDecision{Route: "recovery", Source: "bridge_recovery"}
+	}
+	if _, ok := configvoice.DiagnosticsCommand(text); ok {
+		return RouteDecision{Route: "diagnostics", Source: "bridge_diagnostics"}
+	}
+	if e.AirPlay != nil && airPlayCommand(text) != "" {
+		return RouteDecision{Route: "airplay", Source: "airplay"}
+	}
+	if isRetryCommand(text) {
+		return RouteDecision{Route: "llm", Source: "dialogue_retry"}
+	}
+	if dialogue.IsReset(text) {
+		return RouteDecision{Route: "llm", Source: "dialogue_reset"}
+	}
+	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
+		return RouteDecision{Route: "playback", Source: "playback"}
+	}
+	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
+	if d, ok := p.match(text, wakewordTag); ok {
+		if d.Route == "home" && e.Home == nil {
+			d.Route = "yandex"
+			d.Source = "home_disabled"
+		}
+		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
+			d.Route = "music"
+		}
+		return d
+	}
+	snapshot := e.dialogue().View(ctx)
+	if snapshot.Route == "llm" && len(snapshot.Messages) > 0 && (dialogue.IsFollowup(text) || hasRussianAnaphora(text)) {
+		return RouteDecision{Route: "llm", Source: "dialogue_followup"}
+	}
+	if !p.classifierEnabled {
+		route := p.defaultRoute
+		if route == "home" && e.Home == nil {
+			return RouteDecision{Route: "yandex", Source: "home_disabled"}
+		}
+		return RouteDecision{Route: route, Source: "default"}
+	}
+	return RouteDecision{Route: "classify", Source: "default"}
+}
+
+func hasRussianAnaphora(text string) bool {
+	norm := dialogue.Normalize(text)
+	if norm == "" {
+		return false
+	}
+	for _, prefix := range []string{"а ", "но ", "и ", "еще ", "подробнее", "почему ", "зачем ", "как это", "что это"} {
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
+	}
+	for _, w := range strings.Fields(norm) {
+		switch w {
+		case "он", "она", "оно", "они", "это", "этот", "эта", "эти", "этого", "этой", "этом",
+			"его", "ее", "их", "ему", "ей", "им", "ним", "ней", "ними", "там", "туда", "оттуда",
+			"еще", "подробнее", "дальше", "выше", "раньше", "предыдущий", "предыдущем":
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) dialogue() *dialogue.Store {
@@ -222,6 +319,21 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	}
+	attachHistory := len(snapshot.Messages) > 0
+	standalone := !attachHistory || (!dialogue.IsFollowup(text) && !hasRussianAnaphora(text))
+	cacheEligible := e.AnswerCache != nil && e.Assistant == nil && !e.TTSMarkup && standalone
+	if cacheEligible {
+		if cached, ok := e.AnswerCache.Get(text); ok {
+			r.setModelAnswer(cached, false)
+			if isSpeculativeRun(ctx) {
+				return r, nil
+			}
+			if !e.dialogue().Commit(ctx, ticket, text, r.Answer, false) {
+				return Resolution{Route: r.Route}, context.Canceled
+			}
+			return r, nil
+		}
+	}
 	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
@@ -244,6 +356,13 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 		return r, err
 	}
 	r.setModelAnswer(answer, e.TTSMarkup)
+	r.private = private
+	if cacheEligible && !private && strings.TrimSpace(r.Answer) != "" {
+		e.AnswerCache.Put(text, r.Answer)
+	}
+	if isSpeculativeRun(ctx) {
+		return r, nil
+	}
 	if !e.dialogue().Commit(ctx, ticket, text, r.Answer, private) {
 		return Resolution{Route: r.Route}, context.Canceled
 	}
