@@ -56,7 +56,8 @@ var voiceSettings = []voiceSetting{
 	{"conversation_log.max_text_chars", "Лимит символов записи: целое число 1..64000.", "", false},
 	{"routing.default_route", "Маршрут по умолчанию: classify, yandex, llm или home.", "", false},
 	{"routing.classifier.enabled", "Логическое: включить LLM-классификатор запросов без совпавшего правила. При false используется маршрут по умолчанию. Если поле отсутствует, действует прежнее поведение default_route.", "", false},
-	{"routing.rules", "Массив правил по порядку: name, route (yandex/llm/home), disabled, match с contains_any, contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword). Перед изменением прочитай текущие правила и сохрани остальные.", "", false},
+	{"routing.rules", "Массив правил по порядку: name, route (yandex/llm/home/command), disabled, match с contains_any, contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword). Для route=command укажи в поле command ID зарегистрированной команды. Перед изменением прочитай текущие правила и сохрани остальные.", "", false},
+	{"routing.classifier.commands", "Объект с описаниями зарегистрированных команд для классификатора. Ключ — ID команды, значение — когда её вызывать. Пустой объект отключает выбор команд моделью.", "", false},
 	{"routing.classifier.prompt", "Непустая строка: инструкция классификатора маршрута.", "", false},
 	{"routing.classifier.timeout_ms", "Тайм-аут классификации в миллисекундах: целое число 1..60000.", "", false},
 	{"routing.classifier.on_error", "Маршрут при ошибке классификатора: yandex, llm или home.", "", false},
@@ -82,6 +83,7 @@ var voiceSettings = []voiceSetting{
 }
 
 type configurationControl struct {
+	approvals        commandApprovals
 	mu               sync.Mutex
 	path             string
 	active           config
@@ -109,6 +111,9 @@ func requiresRestart(active, next config) bool {
 
 func (c *configurationControl) result(status string, next config) configurationResult {
 	result := configurationResult{Status: status, Pending: []string{}, RestartRequired: requiresRestart(c.active, next), RestartScheduled: c.restartPending()}
+	if !reflect.DeepEqual(c.active.Routing.Commands, next.Routing.Commands) {
+		result.Pending = append(result.Pending, "routing.commands")
+	}
 	for _, setting := range voiceSettings {
 		if !bytes.Equal(configValue(c.active, setting.Path), configValue(next, setting.Path)) {
 			result.Pending = append(result.Pending, setting.Path)
@@ -161,9 +166,15 @@ func (c *configurationControl) Get(ctx context.Context, section string) (any, er
 func (c *configurationControl) Set(ctx context.Context, changes map[string]jsontext.Value) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for path := range changes {
+		if !slices.ContainsFunc(voiceSettings, func(s voiceSetting) bool { return s.Path == path }) {
+			return nil, errors.New("unknown or unavailable configuration path")
+		}
+	}
 	return c.setLocked(ctx, changes, nil)
 }
 
+// Callers pass either approved settings or fixed paths owned by a dedicated editor.
 func (c *configurationControl) setLocked(ctx context.Context, changes map[string]jsontext.Value, expected []byte) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -198,11 +209,11 @@ func (c *configurationControl) setLocked(ctx context.Context, changes map[string
 	paths := slices.Sorted(maps.Keys(changes))
 	for _, path := range paths {
 		i := slices.IndexFunc(voiceSettings, func(s voiceSetting) bool { return s.Path == path })
-		if i < 0 {
+		if i < 0 && path != "routing.commands" {
 			return nil, errors.New("unknown or unavailable configuration path")
 		}
-		setting := voiceSettings[i]
-		if setting.Environment != "" {
+		if i >= 0 && voiceSettings[i].Environment != "" {
+			setting := voiceSettings[i]
 			if _, ok := os.LookupEnv(setting.Environment); ok {
 				return nil, fmt.Errorf("%s is overridden by %s; edit runtime environment manually", path, setting.Environment)
 			}
@@ -336,6 +347,9 @@ func (c *configurationControl) SetDiagnosticsNetworkAccess(ctx context.Context, 
 }
 
 func configValue(cfg config, path string) jsontext.Value {
+	if path == "routing.classifier.commands" && len(cfg.Routing.Classifier.Commands) == 0 {
+		return jsontext.Value("{}")
+	}
 	if path == "routing.classifier.enabled" {
 		raw, _ := json.Marshal(cfg.Routing.ClassifierEnabled())
 		return raw

@@ -77,6 +77,19 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil {
 		return cfg, errors.New("invalid configuration JSON")
 	}
+	if len(cfg.Routing.Commands) == 0 {
+		cfg.Routing.Commands = nil
+	}
+	// An empty argv is omitted when the panel serializes a command catalog.
+	for id, cmd := range cfg.Routing.Commands {
+		if cmd.Args != nil && len(cmd.Args) == 0 {
+			cmd.Args = nil
+			cfg.Routing.Commands[id] = cmd
+		}
+	}
+	if len(cfg.Routing.Classifier.Commands) == 0 {
+		cfg.Routing.Classifier.Commands = nil
+	}
 	for name, target := range map[string]*string{
 		"QUASAR_LISTEN": &cfg.Listen, "QUASAR_UPSTREAM": &cfg.Upstream,
 		"QUASAR_TLS_CERT": &cfg.TLSCert, "QUASAR_TLS_KEY": &cfg.TLSKey,
