@@ -12,6 +12,7 @@ import (
 // must be delayed until the final segment. Never use this for pass-through audio.
 type oggSpeech struct {
 	pending          []byte
+	hasPending       bool
 	pendingSamples   uint64
 	serial, sequence uint32
 	granule          uint64
@@ -73,16 +74,23 @@ func (o *oggSpeech) feed(b []byte) ([]byte, error) {
 		}
 		pos := 27 + count
 		for _, n := range page[27 : 27+count] {
-			s.packet = append(s.packet, page[pos:pos+int(n)]...)
+			seg := page[pos : pos+int(n)]
 			pos += int(n)
-			if len(s.packet) > 1<<20 {
-				return nil, errors.New("oversized Ogg packet")
+			var packet []byte
+			if len(s.packet) == 0 && n != 255 {
+				// Fast path: 99% of Opus frames fit in a single lacing segment (<255 bytes).
+				packet = seg
+			} else {
+				s.packet = append(s.packet, seg...)
+				if len(s.packet) > 1<<20 {
+					return nil, errors.New("oversized Ogg packet")
+				}
+				if n == 255 {
+					continue
+				}
+				packet = s.packet
+				s.packet = nil
 			}
-			if n == 255 {
-				continue
-			}
-			packet := s.packet
-			s.packet = nil
 			if len(packet) > 65024 {
 				return nil, errors.New("oversized Opus packet")
 			}
@@ -93,7 +101,7 @@ func (o *oggSpeech) feed(b []byte) ([]byte, error) {
 				}
 				if len(o.head) == 0 {
 					o.head = bytes.Clone(packet)
-					out = append(out, o.page(packet, 2, 0)...)
+					out = o.appendPage(out, packet, 2, 0)
 				} else if packet[9] != o.head[9] || !bytes.Equal(packet[18:], o.head[18:]) {
 					return nil, errors.New("incompatible Opus segments")
 				}
@@ -102,7 +110,7 @@ func (o *oggSpeech) feed(b []byte) ([]byte, error) {
 					return nil, errors.New("missing OpusTags")
 				}
 				if o.sequence == 1 {
-					out = append(out, o.page(packet, 0, 0)...)
+					out = o.appendPage(out, packet, 0, 0)
 				}
 			default:
 				samples, err := opusSamples(packet)
@@ -111,8 +119,9 @@ func (o *oggSpeech) feed(b []byte) ([]byte, error) {
 				}
 				if !s.discardAudio {
 					s.samples += samples
-					out = append(out, o.flushPending(0, 0)...)
-					o.pending = bytes.Clone(packet)
+					out = o.appendFlushPending(out, 0, 0)
+					o.pending = append(o.pending[:0], packet...)
+					o.hasPending = true
 					o.pendingSamples = samples
 				}
 			}
@@ -126,6 +135,9 @@ func (o *oggSpeech) feed(b []byte) ([]byte, error) {
 			}
 		}
 		s.buffer = s.buffer[size:]
+		if len(s.buffer) == 0 {
+			s.buffer = s.buffer[:0]
+		}
 	}
 	return out, nil
 }
@@ -140,40 +152,57 @@ func (o *oggSpeech) endSource() error {
 }
 func (o *oggSpeech) silence() []byte {
 	// RFC 6716: one 20ms CELT frame, with the standard Opus silence payload.
-	out := o.flushPending(0, 0)
+	out := o.appendFlushPending(nil, 0, 0)
 	for range 5 {
 		o.granule += 960
-		out = append(out, o.page([]byte{0xf8, 0xff, 0xfe}, 0, o.granule)...)
+		out = o.appendPage(out, []byte{0xf8, 0xff, 0xfe}, 0, o.granule)
 	}
 	return out
 }
 func (o *oggSpeech) finish() []byte { return o.flushPending(4, o.trim) }
 func (o *oggSpeech) finishSilence() []byte {
-	out := o.flushPending(0, 0)
+	out := o.appendFlushPending(nil, 0, 0)
 	o.granule += 960
-	return append(out, o.page([]byte{0xf8, 0xff, 0xfe}, 4, o.granule)...)
+	return o.appendPage(out, []byte{0xf8, 0xff, 0xfe}, 4, o.granule)
 }
 func (o *oggSpeech) flushPending(flags byte, trim uint64) []byte {
-	if o.pending == nil {
-		return nil
+	return o.appendFlushPending(nil, flags, trim)
+}
+func (o *oggSpeech) appendFlushPending(dst []byte, flags byte, trim uint64) []byte {
+	if !o.hasPending {
+		return dst
 	}
 	o.granule += o.pendingSamples
-	out := o.page(o.pending, flags, o.granule-trim)
-	o.pending = nil
+	dst = o.appendPage(dst, o.pending, flags, o.granule-trim)
+	o.pending = o.pending[:0]
+	o.hasPending = false
 	o.pendingSamples = 0
-	return out
+	return dst
 }
 func (o *oggSpeech) page(packet []byte, flags byte, granule uint64) []byte {
+	return o.appendPage(nil, packet, flags, granule)
+}
+func (o *oggSpeech) appendPage(dst []byte, packet []byte, flags byte, granule uint64) []byte {
 	count := len(packet)/255 + 1
 	if packet == nil {
 		count = 0
 	}
-	b := make([]byte, 27+count+len(packet))
-	copy(b, "OggS")
+	pageLen := 27 + count + len(packet)
+	start := len(dst)
+	if cap(dst)-start < pageLen {
+		grown := make([]byte, start, max(start+pageLen, cap(dst)*2))
+		copy(grown, dst)
+		dst = grown
+	}
+	dst = dst[:start+pageLen]
+	b := dst[start:]
+	b[0], b[1], b[2], b[3] = 'O', 'g', 'g', 'S'
+	b[4] = 0
 	b[5] = flags
 	binary.LittleEndian.PutUint64(b[6:], granule)
 	binary.LittleEndian.PutUint32(b[14:], o.serial)
 	binary.LittleEndian.PutUint32(b[18:], o.sequence)
+	b[22], b[23], b[24], b[25] = 0, 0, 0, 0
 	o.sequence++
 	b[26] = byte(count)
 	for i := range count - 1 {
@@ -184,24 +213,58 @@ func (o *oggSpeech) page(packet []byte, flags byte, granule uint64) []byte {
 	}
 	copy(b[27+count:], packet)
 	binary.LittleEndian.PutUint32(b[22:], oggChecksum(b))
-	return b
+	return dst
 }
-func oggChecksum(b []byte) uint32 {
-	var crc uint32
-	for i, v := range b {
-		if i >= 22 && i < 26 {
-			v = 0
-		}
-		crc ^= uint32(v) << 24
+
+var oggCRCTable4 = func() [4][256]uint32 {
+	var t [4][256]uint32
+	for i := range 256 {
+		r := uint32(i) << 24
 		for range 8 {
-			if crc&0x80000000 != 0 {
-				crc = (crc << 1) ^ 0x04c11db7
+			if r&0x80000000 != 0 {
+				r = (r << 1) ^ 0x04c11db7
 			} else {
-				crc <<= 1
+				r <<= 1
 			}
 		}
+		t[0][i] = r
+	}
+	for i := range 256 {
+		c := t[0][i]
+		for k := 1; k < 4; k++ {
+			c = (c << 8) ^ t[0][byte(c>>24)]
+			t[k][i] = c
+		}
+	}
+	return t
+}()
+
+func oggCRCUpdate(crc uint32, b []byte) uint32 {
+	i := 0
+	for ; i+4 <= len(b); i += 4 {
+		c := crc ^ (uint32(b[i])<<24 | uint32(b[i+1])<<16 | uint32(b[i+2])<<8 | uint32(b[i+3]))
+		crc = oggCRCTable4[3][byte(c>>24)] ^
+			oggCRCTable4[2][byte(c>>16)] ^
+			oggCRCTable4[1][byte(c>>8)] ^
+			oggCRCTable4[0][byte(c)]
+	}
+	for ; i < len(b); i++ {
+		crc = (crc << 8) ^ oggCRCTable4[0][byte(crc>>24)^b[i]]
 	}
 	return crc
+}
+
+func oggChecksum(b []byte) uint32 {
+	if len(b) < 26 {
+		return oggCRCUpdate(0, b)
+	}
+	crc := oggCRCUpdate(0, b[:22])
+	// Bytes 22..25 are treated as zero during Ogg CRC calculation.
+	crc = oggCRCTable4[3][byte(crc>>24)] ^
+		oggCRCTable4[2][byte(crc>>16)] ^
+		oggCRCTable4[1][byte(crc>>8)] ^
+		oggCRCTable4[0][byte(crc)]
+	return oggCRCUpdate(crc, b[26:])
 }
 func opusSamples(p []byte) (uint64, error) {
 	if len(p) == 0 {

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { declineAccountLogin } from "./account.mjs";
@@ -70,21 +72,25 @@ async function routing(page) {
   assert.equal(matched.rule, name);
   assert.equal(matched.route, "llm");
   await page.locator("#routing-result").getByText(name, { exact: false }).first().waitFor();
-  await page.getByRole("button", { name: "Изменить правило " + name }).click();
-  const beforeEdit = (await api(page, "routing")).saved_revision;
-  await editor.getByLabel("Обработчик").selectOption("yandex");
-  await preview.getByLabel("Пробная фраза").fill(phrase);
-  await preview.getByRole("button", { name: "Проверить" }).click();
-  await preview.getByRole("status").filter({ hasText: "Условия совпали. Обработчик — Алиса." }).waitFor();
-  assert.equal((await api(page, "routing")).saved_revision, beforeEdit);
-  await editor.getByRole("button", { name: "Сохранить и применить" }).click();
-  await editor.waitFor({ state: "hidden" });
-  const updated = await route();
-  assert.equal(updated.rule, name);
-  assert.equal(updated.route, "yandex");
-  await page.locator("#routing-live summary").click();
-  await page.getByRole("button", { name: "Определить маршрут" }).click();
-  await page.locator("#routing-live-result").filter({ hasText: "Алиса" }).filter({ hasText: name }).waitFor();
+  for (const [handler, label] of [["command", "Вызов команды · voice_note"], ["yandex", "Алиса"]]) {
+    await page.getByRole("button", { name: "Изменить правило " + name }).click();
+    const beforeEdit = (await api(page, "routing")).saved_revision;
+    await editor.getByLabel("Обработчик").selectOption(handler);
+    if (handler === "command") await editor.getByLabel("Внешняя команда").selectOption("voice_note");
+    await preview.getByLabel("Пробная фраза").fill(phrase);
+    await preview.getByRole("button", { name: "Проверить" }).click();
+    await preview.getByRole("status").filter({ hasText: `Условия совпали. Обработчик — ${label}.` }).waitFor();
+    assert.equal((await api(page, "routing")).saved_revision, beforeEdit);
+    await editor.getByRole("button", { name: "Сохранить и применить" }).click();
+    await editor.waitFor({ state: "hidden" });
+    const updated = await route();
+    assert.equal(updated.rule, name);
+    assert.equal(updated.route, handler);
+    assert.equal(updated.command, handler === "command" ? "voice_note" : undefined);
+    await page.locator("#routing-live summary").click();
+    await page.getByRole("button", { name: "Определить маршрут" }).click();
+    await page.locator("#routing-live-result").filter({ hasText: label }).filter({ hasText: name }).waitFor();
+  }
   await page.getByRole("button", { name: "Изменить правило " + name }).click();
   page.once("dialog", d => d.accept());
   await editor.getByRole("button", { name: "Удалить правило…" }).click();
@@ -114,6 +120,118 @@ async function settings(page) {
     assert.equal(applied.active, value);
     assert.equal(applied.pending, false);
   }
+}
+
+function heardCode() {
+  const reader = fileURLToPath(new URL("../kuyase/read-command-prompt.py", import.meta.url));
+  return execFileSync("python3", [reader], { encoding: "utf8", timeout: 15000 }).trim();
+}
+
+async function confirmCommand(dialog) {
+  const input = dialog.getByLabel("Код с колонки", { exact: true });
+  await input.waitFor();
+  await input.fill(heardCode());
+  await dialog.getByRole("button", { name: "Подтвердить", exact: true }).click();
+}
+async function commands(page) {
+  await nav(page, "Маршрутизация");
+  const example = (await api(page, "routing/command?id=voice_note")).command;
+  const dialog = page.getByRole("dialog");
+  const requestCode = () => dialog.getByRole("button", { name: "Получить код", exact: true }).click();
+  const notice = dialog.getByText("Понадобится код с колонки", { exact: true });
+  const save = () => dialog.getByRole("button", { name: "Сохранить и применить" }).click();
+  const createID = "web_note";
+  const editedID = "web_note_edited";
+  const rule = "Заметки из панели";
+  const phrase = "Запись из панели купить кофе";
+  const description = "Добавить в <b>блокнот</b> из панели";
+  await page.getByRole("button", { name: "Добавить команду" }).click();
+  assert.equal(await dialog.locator('input[type="password"]').count(), 0);
+  await notice.waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Получить код" }).getAttribute("aria-describedby"), "command-code-notice");
+  await dialog.getByLabel("ID команды").fill(createID);
+  await dialog.getByLabel("Путь к программе").fill("/bin/date");
+  await dialog.getByLabel("Когда выбирать эту команду", { exact: false }).fill(description);
+  await requestCode();
+  await dialog.getByLabel("Код с колонки", { exact: true }).waitFor();
+  assert.ok(!(await api(page, "routing")).active.command_ids.includes(createID));
+  await confirmCommand(dialog);
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal((await api(page, "routing/command?id=" + createID)).command.path, "/bin/date");
+  await page.locator("#command-list").getByText(description, { exact: true }).waitFor();
+
+  await page.getByRole("button", { name: "Добавить правило" }).click();
+  await dialog.getByLabel("Название").fill(rule);
+  await dialog.getByLabel("Обработчик").selectOption("command");
+  await dialog.getByLabel("Внешняя команда").selectOption(createID);
+  await dialog.getByLabel("Начинается с одной из фраз").fill("запись из панели");
+  await save();
+  await dialog.waitFor({ state: "hidden" });
+
+  await page.getByRole("button", { name: "Изменить команду " + createID }).click();
+  await dialog.getByLabel("ID команды").fill(editedID);
+  assert.ok(await notice.isHidden(), "renaming keeps the same invocation");
+  const path = dialog.getByLabel("Путь к программе");
+  await path.fill(example.path);
+  await notice.waitFor();
+  await path.fill("/bin/date");
+  assert.ok(await notice.isHidden(), "restoring the original path clears the warning");
+  await dialog.getByRole("button", { name: "Добавить аргумент" }).click();
+  await notice.waitFor();
+  await dialog.getByRole("button", { name: "Убрать аргумент" }).click();
+  assert.ok(await notice.isHidden(), "removing the added argument clears the warning");
+  await dialog.getByRole("button", { name: "Сохранить и применить" }).waitFor();
+  await path.fill(example.path);
+  await dialog.getByLabel("Тайм-аут", { exact: false }).fill("2.5");
+  const args = [example.args[0], "аргумент с пробелами", ""];
+  for (const arg of args) {
+    await dialog.getByRole("button", { name: "Добавить аргумент" }).click();
+    await dialog.getByRole("textbox", { name: "Аргумент программы" }).last().fill(arg);
+  }
+  await requestCode();
+  await confirmCommand(dialog);
+  await dialog.waitFor({ state: "hidden" });
+  await page.reload();
+  const edit = page.getByRole("button", { name: "Изменить команду " + editedID });
+  await edit.click();
+  await dialog.getByLabel("Путь к программе").waitFor();
+  assert.equal(await dialog.getByLabel("Путь к программе").inputValue(), example.path);
+  assert.deepEqual(await dialog.getByRole("textbox", { name: "Аргумент программы" }).evaluateAll(fields => fields.map(f => f.value)), args);
+  const saved = await api(page, "routing/command?id=" + editedID);
+  assert.deepEqual(saved.command, { path: example.path, args, timeout_ms: 2500 });
+  const { active, pending } = await api(page, "routing");
+  assert.equal(pending, false);
+  assert.equal(active.command_ids.includes(createID), false);
+  assert.equal(active.rules.find(r => r.name === rule).command, editedID);
+  assert.equal(active.classifier.commands[editedID], description);
+  assert.equal(active.classifier.commands[createID], undefined);
+  const remove = async () => {
+    page.once("dialog", d => d.accept());
+    await dialog.getByRole("button", { name: "Удалить команду…" }).click();
+  };
+  await remove();
+  await dialog.getByRole("alert").filter({ hasText: rule }).waitFor();
+  await dialog.getByRole("button", { name: "Закрыть редактор команды" }).click();
+
+  await nav(page, "Чат");
+  await page.getByRole("textbox", { name: "Сообщение" }).fill(phrase);
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/api/query")),
+    page.getByRole("button", { name: "Отправить" }).click()
+  ]);
+  assert.equal((await response.json()).route, "command");
+  await page.locator("#chat-messages .from-assistant").getByText("Заметка сохранена.", { exact: true }).waitFor();
+  await nav(page, "Маршрутизация");
+  await page.getByRole("button", { name: "Изменить правило " + rule }).click();
+  page.once("dialog", d => d.accept());
+  await dialog.getByRole("button", { name: "Удалить правило…" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await edit.click();
+  await remove();
+  await dialog.waitFor({ state: "hidden" });
+  const final = (await api(page, "routing")).active;
+  assert.equal(final.command_ids.includes(editedID), false);
+  assert.equal(final.classifier.commands?.[editedID], undefined);
 }
 
 async function chat(page) {
@@ -192,6 +310,16 @@ async function logs(page) {
   const search = page.getByRole("searchbox", { name: "Поиск в журнале" });
   await search.fill("нет-такого-события-куясэ");
   await page.getByText("По выбранным фильтрам событий нет.").waitFor();
+  await search.fill("broken_script");
+  await lines.filter({ hasText: "Запущена внешняя команда «broken_script»" }).waitFor();
+  const levels = page.getByRole("combobox", { name: "Уровень" });
+  await levels.selectOption("ERROR");
+  const failure = lines.filter({ hasText: "Ошибка внешней команды «broken_script»" });
+  await failure.waitFor();
+  assert.match(await failure.innerText(), /код выхода 2.*stderr:.*syntax error/i);
+  await levels.selectOption("");
+  await search.fill("voice_note");
+  await lines.filter({ hasText: "Выполнена внешняя команда «voice_note»" }).first().waitFor();
   await search.fill("native_route");
   await lines.first().waitFor();
   const [download] = await Promise.all([
@@ -202,6 +330,20 @@ async function logs(page) {
   const content = await readFile(await download.path(), "utf8");
   assert.match(content, /^Quasar Bridge diagnostics\nVersion:/);
   assert.match(content, /native_route/);
+  const events = content.split("\n").flatMap(line => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  });
+  const started = events.find(e => e.msg === "routing_command_started" && e.command === "broken_script");
+  const failed = events.find(e => e.msg === "routing_command_failed" && e.command === "broken_script");
+  assert.ok(started && failed);
+  assert.equal(failed.request, started.request);
+  assert.equal(failed.pid, started.pid);
+  assert.equal(failed.exit_code, 2);
+  assert.equal(failed.rule, "script_error");
+  assert.equal(failed.source, "rule");
+  assert.equal(failed.stdout_bytes, 0);
+  assert.ok(failed.stderr_bytes > 0);
+  assert.match(failed.stderr, /unterminated quoted string/i);
 }
 
 async function account(page) {
@@ -250,9 +392,65 @@ async function access(page, panelResponse) {
   }
   assert.equal((await page.request.post(config, { data: JSON.stringify(data), headers: { "Content-Type": "text/plain" } })).status(), 415);
   assert.deepEqual((await api(page, "config")).settings.find(s => s.path === original.path), original);
+
+  const editor = new URL("api/routing/command", url);
+  const before = await api(page, "routing/command");
+  assert.ok(before.csrf_token);
+  const example = (await api(page, "routing/command?id=voice_note")).command;
+  const command = { action: "create", id: "csrf_check", command: example, expected_revision: before.revision };
+  const header = { "X-Quasar-CSRF": before.csrf_token };
+  for (const headers of [
+    { Origin: editor.origin }, header,
+    { ...header, Origin: "null" },
+    { ...header, Origin: "https://example.invalid" },
+    { ...header, Origin: editor.origin, "Sec-Fetch-Site": "same-site" },
+  ]) {
+    const result = await page.request.post(editor.href, { data: command, headers });
+    assert.equal(result.status(), 403);
+    assert.equal(result.headers()["access-control-allow-origin"], undefined);
+  }
+  const form = await page.request.post(editor.href, { form: { id: command.id }, headers: { ...header, Origin: editor.origin } });
+  assert.equal(form.status(), 415);
+  const preflight = await page.request.fetch(editor.href, { method: "OPTIONS", headers: {
+    Origin: "https://example.invalid", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-quasar-csrf",
+  } });
+  assert.equal(preflight.headers()["access-control-allow-origin"], undefined);
+  assert.equal((await api(page, "routing/command")).revision, before.revision);
+  assert.ok(!(await api(page, "routing")).active.command_ids?.includes(command.id));
+
+  const second = await page.context().browser().newContext();
+  try {
+    const read = await second.request.get(editor.href);
+    assert.equal(read.status(), 200);
+    const other = await read.json();
+    assert.ok(other.csrf_token && other.csrf_token !== before.csrf_token);
+    const headers = { ...header, Origin: editor.origin };
+    assert.equal((await second.request.post(editor.href, { headers, data: command })).status(), 403);
+    const pending = await page.request.post(editor.href, { headers, data: command });
+    assert.equal(pending.status(), 202);
+    const ticket = await pending.json();
+    assert.deepEqual(Object.keys(ticket).sort(), ["challenge_id", "expires_in", "status"]);
+    assert.equal((await api(page, "routing/command")).revision, before.revision);
+    const confirm = { action: "confirm", challenge_id: ticket.challenge_id, code: heardCode() };
+    const otherHeaders = { Origin: editor.origin, "X-Quasar-CSRF": other.csrf_token };
+    assert.equal((await second.request.post(editor.href, { headers: otherHeaders, data: confirm })).status(), 410);
+    assert.equal((await page.request.post(editor.href, { headers: { Origin: editor.origin }, data: confirm })).status(), 403);
+    assert.equal((await page.request.post(editor.href, { headers, data: confirm })).status(), 200);
+    assert.equal((await page.request.post(editor.href, { headers, data: confirm })).status(), 410);
+    const saved = await second.request.get(editor.href + "?id=" + command.id);
+    assert.equal(saved.status(), 200);
+    const view = await saved.json();
+    assert.deepEqual(view.command, example);
+    const remove = { action: "delete", id: command.id, expected_revision: view.revision };
+    const ownHeaders = { Origin: editor.origin, "X-Quasar-CSRF": view.csrf_token };
+    assert.equal((await second.request.post(editor.href, { headers: ownHeaders, data: remove })).status(), 200);
+    assert.equal((await api(page, "routing/command")).revision, before.revision);
+  } finally {
+    await second.close();
+  }
 }
 
-const scenarios = { overview, routing, settings, chat, history, airplay, logs, account, models, access };
+const scenarios = { overview, routing, commands, settings, chat, history, airplay, logs, account, models, access };
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ locale: "ru-RU" });

@@ -126,6 +126,11 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		}
 		draft.Rule.Disabled = false
 		cfg := bridge.DefaultRoutingConfig()
+		if c := control.Configuration; c != nil {
+			c.mu.Lock()
+			cfg.Commands = c.active.Routing.Commands
+			c.mu.Unlock()
+		}
 		cfg.Rules = []bridge.RoutingRule{draft.Rule}
 		policy, err := bridge.CompileRouting(cfg)
 		if err != nil {
@@ -147,6 +152,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		value, err := control.Configuration.MutateRouting(r.Context(), mutation)
 		writeDiagnosticResult(w, value, err)
 	})
+	editor := control.Configuration.commandEditor()
+	register("GET /diagnostics/api/routing/command", editor)
+	register("POST /diagnostics/api/routing/command", editor)
 	register("POST /diagnostics/api/routing/options", func(w http.ResponseWriter, r *http.Request) {
 		var options assistant.RoutingOptions
 		if !readDiagnosticJSON(w, r, &options) {

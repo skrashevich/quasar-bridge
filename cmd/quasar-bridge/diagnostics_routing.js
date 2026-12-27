@@ -17,8 +17,8 @@ const ruleFields = [
   ["regex", "Регулярное выражение Go"]
 ];
 
-function routeOptions(select) {
-  select.replaceChildren(...["yandex", "llm", "home"].map(route => new Option(routeName(route), route)));
+function routeOptions(select, routes) {
+  select.replaceChildren(...routes.map(route => new Option(routeName(route), route)));
 }
 
 function showRouting() {
@@ -29,12 +29,25 @@ function showRouting() {
   byId("routing-options").querySelector("fieldset").disabled = locked;
   byId("routing-pending").hidden = !data?.pending;
   byId("rule-list").inert = locked;
+  showCommandList(data, locked);
   if (!data) {
     byId("rule-list").replaceChildren();
     return;
   }
   byId("classifier-enabled").checked = data.active_behavior.classifier_enabled;
   byId("default-route").value = data.active_behavior.default_route;
+  const commandIDs = data.active.command_ids || [];
+  const descriptions = data.active.classifier.commands || {};
+  byId("classifier-commands").hidden = commandIDs.length === 0;
+  byId("classifier-command-fields").replaceChildren(...commandIDs.map(id => {
+    const label = element("label", "", id);
+    const field = element("textarea");
+    field.rows = 2;
+    field.dataset.command = id;
+    field.value = Object.hasOwn(descriptions, id) ? descriptions[id] : "";
+    label.append(field);
+    return label;
+  }));
   showClassifierHelp();
   const rules = data.active.rules;
   const list = byId("rule-list");
@@ -52,7 +65,7 @@ function showRouting() {
     const title = element("strong", "", ruleLabel(rule.name));
     if (defaultRuleLabels.has(rule.name)) title.append(element("small", "rule-id", rule.name));
     copy.append(title, element("span", "small muted", summary.join(" · ")));
-    const target = element("span", "rule-target", routeName(rule.route));
+    const target = element("span", "rule-target", routeName(rule.route, rule.command));
     if (rule.disabled) target.append(element("small", "", "Выключено"));
     const edit = element("button", "quiet", "Изменить");
     edit.type = "button";
@@ -122,13 +135,13 @@ async function testLiveRoute() {
     const result = await post("api/decide", { text: byId("routing-phrase").value.trim(), wake_word: byId("routing-wake").value.trim() }, 80000);
     if (version !== routingView.testVersion) return;
     const source = sourceNames[result.source] || result.source;
-    message("routing-live-result", [routeName(result.route), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
+    message("routing-live-result", [routeName(result.route, result.command), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
   } catch (error) { if (version === routingView.testVersion) message("routing-live-result", error.message, true); }
   finally { button.disabled = false; }
 }
 
 function renderRouteComparison(id, { active, saved }) {
-  const same = active.route === saved.route && active.rule === saved.rule && active.source === saved.source;
+  const same = active.route === saved.route && active.command === saved.command && active.rule === saved.rule && active.source === saved.source;
   const versions = same ? [["Действующие и сохранённые правила", active]] : [["Действующие правила", active], ["Сохранённые правила", saved]];
   const output = byId(id);
   output.replaceChildren(...versions.map(([title, decision]) => {
@@ -136,7 +149,7 @@ function renderRouteComparison(id, { active, saved }) {
     let reason = sourceNames[decision.source] || decision.source;
     if (decision.rule) reason = "Совпало правило «" + ruleLabel(decision.rule) + "».";
     else if (decision.route === "classify") reason = "В реальном запросе обработчика выберет модель.";
-    section.append(element("h3", "", title), element("strong", "", routeName(decision.route)), element("p", "small muted", reason));
+    section.append(element("h3", "", title), element("strong", "", routeName(decision.route, decision.command)), element("p", "small muted", reason));
     return section;
   }));
   output.hidden = false;
@@ -160,6 +173,12 @@ function addRuleGroup(values = []) {
   return input;
 }
 
+function showCommandField() {
+  const chosen = byId("rule-route").value === "command";
+  byId("rule-command-fields").hidden = !chosen;
+  byId("rule-command").required = chosen;
+}
+
 function openRule(rule) {
   const data = routingView.data;
   routingView.editing = rule;
@@ -170,6 +189,9 @@ function openRule(rule) {
   byId("rule-name").value = rule?.name || "";
   byId("rule-name").readOnly = Boolean(rule);
   byId("rule-route").value = rule?.route || "llm";
+  byId("rule-command").replaceChildren(new Option("Выберите команду", ""), ...(data.saved.command_ids || []).map(id => new Option(id, id)));
+  byId("rule-command").value = rule?.command || "";
+  showCommandField();
   byId("rule-before").replaceChildren(...rules.filter(item => item.name !== rule?.name).map(item => new Option("Перед «" + ruleLabel(item.name) + "»", item.name)), new Option("В конце списка", ""));
   byId("rule-before").value = rules[index + 1]?.name || "";
   byId("rule-enabled").checked = !rule?.disabled;
@@ -209,7 +231,12 @@ function readRuleDraft() {
   if (!Object.keys(match).some(key => key !== "contains_none")) {
     throw new Error("Добавьте фразу, начало фразы, группу, слово активации или регулярное выражение.");
   }
-  return { name, route: byId("rule-route").value, disabled: !byId("rule-enabled").checked, match };
+  const rule = { name, route: byId("rule-route").value, disabled: !byId("rule-enabled").checked, match };
+  if (rule.route === "command") {
+    rule.command = byId("rule-command").value;
+    if (!rule.command) throw new Error("Выберите зарегистрированную команду.");
+  }
+  return rule;
 }
 
 function resetRulePreview() {
@@ -227,7 +254,7 @@ async function previewRule(event) {
     message("rule-preview-result", "Проверяем условия…");
     const { matched } = await post("api/routing/preview", { rule, text, wake_word: byId("rule-wake").value.trim() });
     if (version !== routingView.previewVersion) return;
-    let result = matched ? "Условия совпали. Обработчик — " + routeName(rule.route) + "." : "Фраза не подходит под условия правила.";
+    let result = matched ? "Условия совпали. Обработчик — " + routeName(rule.route, rule.command) + "." : "Фраза не подходит под условия правила.";
     if (rule.disabled) result += " Правило выключено и пропускается при маршрутизации.";
     message("rule-preview-result", result);
   } catch (error) {
@@ -255,21 +282,34 @@ function saveRule(event) {
 
 async function changeRouting(endpoint, body) {
   if (routingView.busy) return;
-  const dialog = byId("rule-dialog");
+  const dialog = document.querySelector("#routing dialog[open]");
   routingView.busy = true;
-  const form = dialog.open ? dialog : byId("routing-options");
+  const form = dialog || byId("routing-options");
   form.inert = true;
   byId("refresh-routing").disabled = true;
   byId("rule-new").disabled = true;
   byId("rule-list").inert = true;
+  byId("command-new").disabled = true;
+  byId("command-list").inert = true;
   byId("routing-options").querySelector("fieldset").disabled = true;
-  const errorId = dialog.open ? "rule-error" : "routing-message";
+  const errorId = dialog?.id === "command-dialog" ? "command-error" : dialog ? "rule-error" : "routing-message";
   message(errorId);
   let applied = false;
   try {
-    await post("api/routing/" + endpoint, body);
+    if (endpoint === "command") {
+      if (body.command && !byId("command-code-notice").hidden) {
+        byId("command-loading").textContent = "Слушайте колонку. Алиса произнесёт код…";
+        byId("command-loading").hidden = false;
+      }
+      const result = await commandRequest("", body);
+      if (result.status === "confirmation_required") {
+        showCommandConfirmation(result, body);
+        return;
+      }
+      commandEditor.ticket = "";
+    } else await post("api/routing/" + endpoint, body);
     applied = true;
-    if (dialog.open) dialog.close();
+    dialog?.close();
     resetRouteTest();
     routingView.data = await request("api/routing");
     message("routing-message", "Изменения сохранены и уже действуют.");
@@ -282,13 +322,19 @@ async function changeRouting(endpoint, body) {
   } finally {
     routingView.busy = false;
     form.inert = false;
+    if (endpoint === "command") {
+      byId("command-loading").hidden = true;
+      if (commandEditor.ticket) byId("command-code").focus();
+    }
     showRouting();
   }
 }
 
 function setupRouting() {
-  routeOptions(byId("default-route"));
-  routeOptions(byId("rule-route"));
+  setupCommandEditor();
+  routeOptions(byId("default-route"), ["yandex", "llm", "home"]);
+  routeOptions(byId("rule-route"), ["yandex", "llm", "home", "command"]);
+  byId("rule-route").addEventListener("change", showCommandField);
   for (const [key, title] of ruleFields) {
     const label = element("label", "", title);
     const field = element("textarea"); field.id = "condition-" + key; field.rows = 2;
@@ -316,6 +362,9 @@ function setupRouting() {
   byId("classifier-enabled").addEventListener("change", showClassifierHelp);
   byId("routing-options").addEventListener("submit", event => {
     event.preventDefault();
-    changeRouting("options", { expected_revision: routingView.data.saved_revision, classifier_enabled: byId("classifier-enabled").checked, default_route: byId("default-route").value });
+    const options = { expected_revision: routingView.data.saved_revision, classifier_enabled: byId("classifier-enabled").checked, default_route: byId("default-route").value };
+    const fields = [...byId("classifier-command-fields").querySelectorAll("textarea")];
+    if (fields.length) options.classifier_commands = Object.fromEntries(fields.filter(field => field.value.trim()).map(field => [field.dataset.command, field.value]));
+    changeRouting("options", options);
   });
 }

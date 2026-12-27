@@ -2,6 +2,7 @@
 """Test real standalone Bridge builds in an ephemeral kuyase station VM."""
 import argparse
 from contextlib import contextmanager, suppress
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from urllib.request import Request, urlopen
 
 from firmware import FIRMWARE
 from report import Report
@@ -19,6 +21,7 @@ from report import Report
 
 ADB = ["adb", "-s", "127.0.0.1:15555"]
 GUEST = "/data/bridge-ci"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def shell(command, timeout=60):
@@ -71,6 +74,43 @@ def browser_case(name, url, out, arch):
                                 stdout=stream, stderr=subprocess.STDOUT, timeout=120)
     if result.returncode:
         raise RuntimeError(log.read_text(errors="replace")[-4000:] or f"Browser exited {result.returncode}")
+
+
+def check_lan_command_editor(panel):
+    interface = shell("ip -4 addr show dev eth0")
+    match = re.search(r"\binet (\S+?)/", interface)
+    if not match:
+        raise RuntimeError("guest eth0 has no IPv4 address")
+    addr = IPv4Address(match[1])
+    if addr.is_loopback or addr.is_unspecified:
+        raise RuntimeError("expected the guest LAN interface")
+    endpoint = f"http://{addr}:2704/diagnostics/api/routing/command"
+
+    def editor_available():
+        data = shell(f"wget -q -T 3 -O - {endpoint} 2>/dev/null || true")
+        if not data:
+            return False
+        view = json.loads(data)
+        return bool(view.get("csrf_token"))
+
+    def network(enabled):
+        for path, data in (("config", {"changes": {"diagnostics.network_access": enabled}}),
+                           ("apply", {"action": "reload"})):
+            request = Request(panel + "api/" + path, data=json.dumps(data).encode(),
+                              headers={"Content-Type": "application/json"})
+            with urlopen(request, timeout=10) as response:
+                json.load(response)
+
+    if editor_available():
+        raise RuntimeError("LAN editor reachable while network access is disabled")
+    try:
+        network(True)
+        if not editor_available():
+            raise RuntimeError("LAN client could not open the form with network access enabled")
+    finally:
+        network(False)
+    if editor_available():
+        raise RuntimeError("LAN editor still reachable after disabling network access")
 
 
 def check_model_picker(arch, out, launch):
@@ -197,22 +237,42 @@ def main():
         if hostname != "qemu-" + args.board:
             raise RuntimeError("connected to wrong station VM")
         (out / "guest.txt").write_text(shell("uname -a; cat /tmp/quasar-emu-hw.json"))
-        shell(f"mkdir -p {GUEST}")
+        shell(f"mkdir -p {GUEST}/commands && chmod 700 {GUEST} {GUEST}/commands")
+        speaker = f"{GUEST}/test-speaker"
+        shell(f"mkdir -p {speaker} && chmod 700 {speaker}")
+        # readSpeakerInfo also uses version_full next to the native config.
+        shell(f"if test -f /system/vendor/quasar/version_full; then cp /system/vendor/quasar/version_full {speaker}/version_full; fi")
         push(build / "kuyase-control", GUEST + "/control")
-        shell(f"chmod 755 {GUEST}/control")
+        push(ROOT / "docs/examples/voice-note", GUEST + "/commands/voice-note")
+        shell(f"chmod 755 {GUEST}/control {GUEST}/commands/voice-note")
+        default_rules = json.loads((ROOT / "config.example.json").read_text())["routing"]["rules"]
         # Keep ADB shell transports open: legacy adbd kills detached children.
         for arch in ([args.arch] if args.arch else ("arm64", "armv7")):
-            mock = launch(ADB + ["shell", f"echo $$ >{GUEST}/mock.pid; exec {GUEST}/control -mode upstream >{GUEST}/mock.log 2>&1"], f"{arch}-mock-transport.log")
+            mock = launch(ADB + ["shell", f"echo $$ >{GUEST}/mock.pid; exec {GUEST}/control -mode upstream -speaker-fixture {speaker} >{GUEST}/mock.log 2>&1"], f"{arch}-mock-transport.log")
             with tarfile.open(build / f"quasar-bridge-linux-{arch}.tar.gz") as archive:
                 binary = out / "quasar-bridge"
                 binary.write_bytes(archive.extractfile("bin/quasar-bridge").read())
             push(binary, GUEST + "/quasar-bridge")
             binary.unlink()
+            notes = f"{GUEST}/notes-{arch}.jsonl"
             config = {
                 "listen": "127.0.0.1:8443", "upstream": "ws://127.0.0.1:18444/uni.ws",
                 "mode": "hybrid", "llm_base_url": "http://127.0.0.1:18444/v1",
                 "llm_model": "kuyase-fixture", "llm_chatgpt_auth_file": f"{GUEST}/account-{arch}.json",
-                "routing": {"default_route": "yandex", "classifier": {"enabled": False}}, "assistant_tools": {"enabled": False},
+                "routing": {
+                    "default_route": "yandex",
+                    "commands": {
+                        "voice_note": {"path": f"{GUEST}/commands/voice-note", "args": [notes], "timeout_ms": 5000},
+                        "echo_input": {"path": "/bin/cat"},
+                        "broken_script": {"path": "/bin/sh", "args": ["-c", "echo '"]},
+                    },
+                    "rules": [{"name": "notes", "route": "command", "command": "voice_note",
+                               "match": {"starts_with_any": ["запиши заметку"]}},
+                              {"name": "script_error", "route": "command", "command": "broken_script",
+                               "match": {"contains_any": ["запусти тестовый скрипт"]}}, *default_rules],
+                    "classifier": {"enabled": True, "commands": {"voice_note": "Сохранить голосовую заметку в блокнот"}},
+                },
+                "assistant_tools": {"enabled": False},
                 "dialogue_context": {"enabled": True},
                 "conversation_log": {"enabled": True, "path": f"{GUEST}/conversations-{arch}.jsonl"},
                 "local_progress": {"enabled": False}, "listen_after_reply": False,
@@ -228,22 +288,41 @@ def main():
                 continue
             command = ("export GOMAXPROCS=2 QUASAR_HOME_MCP_URL=http://127.0.0.1:18444/mcp; "
                        f"echo $$ >{GUEST}/bridge.pid; exec {GUEST}/quasar-bridge "
-                       f"-config {GUEST}/config.json >{GUEST}/bridge.log 2>&1")
+                       f"-config {GUEST}/config.json -speaker-config {speaker}/speaker.cfg >{GUEST}/bridge.log 2>&1")
             bridge = launch(ADB + ["shell", command], f"{arch}-transport.log")
             before = wait_for_health(8443, [bridge], "Bridge; see failure-bridge.log")
             if before["airplay"]["state"] != "stopped":
                 raise RuntimeError(f"unexpected initial AirPlay state: {before}")
             report.check(arch, "health", health)
-            for action in ("weather", "music", "timer", "llm", "llm_urls", "text", "dialogue",
+            for action in ("weather", "music", "timer", "llm", "llm_urls", "command_rule", "command_classifier", "command_failure", "text", "dialogue",
                            "isolation", "reset", "home", "failure", "start", "stop"):
                 def check_action():
-                    output = shell(f"{GUEST}/control -action {action} -timeout 90s", timeout=100)
+                    output = shell(f"{GUEST}/control -action {action} -notes {notes} -timeout 90s", timeout=100)
                     (out / f"{arch}-{action}.txt").write_text(output + "\n")
                 report.check(arch, action, check_action)
 
             with forward_panel(2704) as panel:
-                for name in ("overview", "routing", "settings", "chat", "history", "airplay", "logs", "account", "access"):
+                def check_routing_panel():
+                    before = shell(f"cat {notes}")
+                    browser_case("routing", panel, out, arch)
+                    if shell(f"cat {notes}") != before:
+                        raise RuntimeError("routing preview executed the voice-note command")
+
+                def check_commands_panel():
+                    before = shell(f"cat {notes}").splitlines()
+                    browser_case("commands", panel, out, arch)
+                    after = shell(f"cat {notes}").splitlines()
+                    if len(after) != len(before) + 1 or after[:-1] != before:
+                        raise RuntimeError("expected a single note from the edited web command")
+                    note = json.loads(after[-1])
+                    if (note["text"], note["command"], note["rule"]) != ("Запись из панели купить кофе", "web_note_edited", "Заметки из панели"):
+                        raise RuntimeError(f"unexpected note from the web chat: {note}")
+
+                report.check(arch, "web-routing", check_routing_panel)
+                report.check(arch, "web-commands", check_commands_panel)
+                for name in ("overview", "settings", "chat", "history", "airplay", "logs", "account", "access"):
                     report.check(arch, "web-" + name, lambda: browser_case(name, panel, out, arch))
+                report.check(arch, "web-command-lan", lambda: check_lan_command_editor(panel))
 
             report.check(arch, "web-models", lambda: check_model_picker(arch, out, launch))
 
