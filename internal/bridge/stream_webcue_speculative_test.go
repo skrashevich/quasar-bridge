@@ -229,8 +229,8 @@ func TestPreviewRouteDialogueFollowupAndStandaloneAnswerCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Follow-up must preview as "llm" via read-only dialogue.View even when defaultRoute is yandex.
-	if d := eng.PreviewRoute(ctx, "А подробнее?"); d.Route != "llm" || d.Source != "dialogue" {
-		t.Fatalf("expected PreviewRoute followup to route llm/dialogue, got %+v", d)
+	if d := eng.PreviewRoute(ctx, "А подробнее?"); d.Route != "llm" || d.Source != "dialogue_followup" {
+		t.Fatalf("expected PreviewRoute followup to route llm/dialogue_followup, got %+v", d)
 	}
 	// Standalone repeated query during active dialogue window must hit AnswerCache (0 extra LLM calls).
 	if res, err := eng.Fallback(ctx, "столица японии?"); err != nil || res.Answer != "Ответ модели." {
