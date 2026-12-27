@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
 type Message struct {
@@ -53,13 +57,19 @@ type Client struct {
 	APIKey          string
 	API             string
 	ReasoningEffort string
-	MaxOutputTokens int
-	HostedTools     []string
-	ChatParameters  map[string]any
+	MaxOutputTokens   int
+	HostedTools       []string
+	SearchContextSize string
+	WebSearchLocation map[string]string
+	PromptCacheKey    string
+	TextVerbosity     string
+	ChatParameters    map[string]any
 	HTTP            *http.Client
 	// AccessToken supplies renewable subscription credentials for the ChatGPT API.
 	// APIKey is never used in this mode.
 	AccessToken func(context.Context) (string, error)
+	// OnUnauthorized clears cached credentials before a single 401 retry.
+	OnUnauthorized func()
 	// SubscriptionModel resolves the running Bridge's selection for each new ChatGPT request.
 	SubscriptionModel func() string
 }
@@ -202,8 +212,31 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 	return m, nil
 }
 
+func isTransientTransportErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	if _, ok := errors.AsType[http2.GoAwayError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[http2.StreamError](err); ok {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "http2: client conn is closed") ||
+		strings.Contains(msg, "http2: client conn not usable") ||
+		strings.Contains(msg, "http2: server closed idle connection")
+}
+
 func (c *Client) post(ctx context.Context, path string, request any) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	baseURL, apiKey := c.BaseURL, c.APIKey
 	if c.API == "chatgpt" {
@@ -230,28 +263,62 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 	if err != nil {
 		return nil, errors.New("cannot encode LLM request")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, errors.New("invalid LLM endpoint")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	if c.API == "chatgpt" {
-		req.Header.Set("Accept", "text/event-stream")
-		// An OAuth credential is valid only for this endpoint. A redirect must not
-		// forward it or turn an inference request into a different operation.
-		clone := *hc
-		clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		hc = &clone
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
+	streamingSSE := c.API == "chatgpt" || (c.API == "responses" && path == "/responses" && textDeltaFromContext(ctx) != nil)
+	var resp *http.Response
+	for attempt := range 2 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+path, bytes.NewReader(body))
+		if err != nil {
+			return nil, errors.New("invalid LLM endpoint")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		hc := c.HTTP
+		if hc == nil {
+			hc = http.DefaultClient
+		}
+		if streamingSSE {
+			req.Header.Set("Accept", "text/event-stream")
+			req.Header.Set("Accept-Encoding", "identity")
+		}
+		if c.API == "chatgpt" {
+			// An OAuth credential is valid only for this endpoint. A redirect must not
+			// forward it or turn an inference request into a different operation.
+			clone := *hc
+			clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			hc = &clone
+		}
+		resp, err = hc.Do(req)
+		if err == nil {
+			if attempt == 0 && ctx.Err() == nil {
+				if resp.StatusCode == http.StatusUnauthorized && c.API == "chatgpt" && c.OnUnauthorized != nil && c.AccessToken != nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+					c.OnUnauthorized()
+					if fresh, tokErr := c.AccessToken(ctx); tokErr == nil && strings.TrimSpace(fresh) != "" {
+						apiKey = fresh
+						continue
+					}
+					return nil, errors.New("ChatGPT authentication rejected; sign in again")
+				}
+				if (c.API == "chatgpt" || c.API == "responses") && (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+					select {
+					case <-time.After(80 * time.Millisecond):
+						continue
+					case <-ctx.Done():
+						return nil, fmt.Errorf("LLM transport: %w", ctx.Err())
+					}
+				}
+			}
+			break
+		}
+		if attempt == 0 && ctx.Err() == nil && isTransientTransportErr(err) {
+			// Stale keep-alive / idle H2 edge close: re-dial immediately with 0ms backoff.
+			continue
+		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("LLM transport: %w", ctx.Err())
 		}
@@ -264,8 +331,13 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 		}
 		return nil, llmHTTPError(resp)
 	}
-	if c.API == "chatgpt" {
-		data, err := readResponseStream(resp.Body)
+	if streamingSSE {
+		data, err := readResponseStreamWithHooks(resp.Body, streamHooks{
+			onDelta:          textDeltaFromContext(ctx),
+			onDone:           textDoneFromContext(ctx),
+			onWebSearchStart: webSearchStartFromContext(ctx),
+			onTelemetry:      responseTelemetryFromContext(ctx),
+		})
 		if err != nil && ctx.Err() != nil {
 			return nil, fmt.Errorf("LLM transport: %w", ctx.Err())
 		}
