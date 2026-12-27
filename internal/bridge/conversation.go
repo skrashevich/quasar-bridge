@@ -68,7 +68,12 @@ func (c *conversation) client(data []byte) {
 	if !c.writer.Enabled() {
 		return
 	}
-	f := wire.Decode(data, wire.ClientToServer)
+	c.clientFrame(wire.Decode(data, wire.ClientToServer))
+}
+func (c *conversation) clientFrame(f wire.Frame) {
+	if !c.writer.Enabled() {
+		return
+	}
 	e := f.Client.GetEvent()
 	if e == nil {
 		return
@@ -113,7 +118,12 @@ func (c *conversation) server(data []byte, delivered bool) {
 	if !c.writer.Enabled() {
 		return
 	}
-	f := wire.Decode(data, wire.ServerToClient)
+	c.serverFrame(wire.Decode(data, wire.ServerToClient), delivered)
+}
+func (c *conversation) serverFrame(f wire.Frame, delivered bool) {
+	if !c.writer.Enabled() {
+		return
+	}
 	e := f.Server.GetEvent()
 	if e == nil {
 		return

@@ -106,7 +106,10 @@ func (m *SubscriptionMonitor) Speaker() SpeakerInfo {
 }
 
 func (s *subscriptionSession) Client(ctx context.Context, kind websocket.MessageType, data []byte) error {
-	f := wire.Decode(data, wire.ClientToServer)
+	return s.ClientFrame(ctx, kind, data, wire.Decode(data, wire.ClientToServer))
+}
+
+func (s *subscriptionSession) ClientFrame(ctx context.Context, kind websocket.MessageType, data []byte, f wire.Frame) error {
 	if e := f.Client.GetEvent(); e != nil {
 		if update := e.GetCapabilityUpdateState(); update != nil {
 			s.capability(update.GetEndpointId(), update.GetCapability(), update.GetAnyCapability())
@@ -185,6 +188,9 @@ func (s *subscriptionSession) Client(ctx context.Context, kind websocket.Message
 		}
 	}
 	if s.delegate != nil {
+		if fast, ok := s.delegate.(frameSession); ok {
+			return fast.ClientFrame(ctx, kind, data, f)
+		}
 		return s.delegate.Client(ctx, kind, data)
 	}
 	if s.up != nil {
@@ -336,6 +342,19 @@ func (s *subscriptionSession) capability(id string, cap *anypb.Any, holder *endp
 
 func (s *subscriptionSession) Server(ctx context.Context, kind websocket.MessageType, data []byte) error {
 	if s.delegate != nil {
+		return s.delegate.Server(ctx, kind, data)
+	}
+	if s.down != nil {
+		return s.down(ctx, kind, data)
+	}
+	return nil
+}
+
+func (s *subscriptionSession) ServerFrame(ctx context.Context, kind websocket.MessageType, data []byte, f wire.Frame) error {
+	if s.delegate != nil {
+		if fast, ok := s.delegate.(frameSession); ok {
+			return fast.ServerFrame(ctx, kind, data, f)
+		}
 		return s.delegate.Server(ctx, kind, data)
 	}
 	if s.down != nil {

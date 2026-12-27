@@ -140,7 +140,16 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	if k == websocket.MessageBinary {
 		n.collectWhisperAudio(data)
 	}
-	f := wire.Decode(data, wire.ClientToServer)
+	if isRawOggAudioFrame(k, data) {
+		return n.up(ctx, k, data)
+	}
+	return n.ClientFrame(ctx, k, data, wire.Decode(data, wire.ClientToServer))
+}
+
+func (n *Native) ClientFrame(ctx context.Context, k websocket.MessageType, data []byte, f wire.Frame) error {
+	if err := n.ctx.Err(); err != nil {
+		return err
+	}
 	if f.Client == nil || f.Client.GetEvent() == nil {
 		return n.up(ctx, k, data)
 	}
@@ -323,20 +332,34 @@ func (n *Native) findLocked(h *header.TEventHeader) (*nativeRequest, bool) {
 	}
 	return nil, false
 }
+func decodeServerFrame(k websocket.MessageType, data []byte) wire.Frame {
+	if isRawOggAudioFrame(k, data) {
+		return wire.Frame{Raw: data}
+	}
+	return wire.Decode(data, wire.ServerToClient)
+}
+
 func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byte) error {
+	return n.ServerFrame(ctx, k, data, decodeServerFrame(k, data))
+}
+
+func (n *Native) ServerFrame(ctx context.Context, k websocket.MessageType, data []byte, f wire.Frame) error {
 	n.serverMu.Lock()
 	defer n.serverMu.Unlock()
 	if err := n.ctx.Err(); err != nil {
 		return err
 	}
-	if held, err := n.holdCloud(wire.Decode(data, wire.ServerToClient), k, data); held || err != nil {
+	if held, err := n.holdCloud(f, k, data); held || err != nil {
 		return err
 	}
-	return n.server(ctx, k, data)
+	return n.serverFrame(ctx, k, data, f)
 }
 
 func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byte) error {
-	f := wire.Decode(data, wire.ServerToClient)
+	return n.serverFrame(ctx, k, data, decodeServerFrame(k, data))
+}
+
+func (n *Native) serverFrame(ctx context.Context, k websocket.MessageType, data []byte, f wire.Frame) error {
 	if f.Server == nil {
 		if len(data) >= 4 {
 			n.mu.Lock()

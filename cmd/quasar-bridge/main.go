@@ -157,7 +157,7 @@ func main() {
 	}
 	var clientCount, serverCount atomic.Int64
 	subscriptions := new(bridge.SubscriptionMonitor)
-	proxy := &bridge.Proxy{Subscriptions: subscriptions, Upstream: cfg.Upstream, Observer: func(direction string, kind websocket.MessageType, data []byte) {
+	proxy := &bridge.Proxy{Subscriptions: subscriptions, Upstream: cfg.Upstream, FrameObserver: func(direction string, kind websocket.MessageType, data []byte, frame wire.Frame) {
 		d := wire.ClientToServer
 		var count int64
 		if direction == "server" {
@@ -166,7 +166,6 @@ func main() {
 		} else {
 			count = clientCount.Add(1)
 		}
-		frame := wire.Decode(data, d)
 		name := frame.Kind()
 		if (name != "opaque" && name != "AsrResult") || count <= 8 || count%100 == 0 {
 			attrs := []any{"direction", direction, "transport_type", int(kind), "event", name, "bytes", len(data), "count", count}

@@ -52,6 +52,35 @@ type Writer struct {
 	size     int64
 	enabled  atomic.Bool
 	failures atomic.Uint64
+
+	asyncMu sync.Mutex
+	async   bool
+	ch      chan Event
+	done    chan struct{}
+}
+
+// EnableAsync switches Record to non-blocking delivery over a bounded channel
+// drained by a single background writer goroutine. Close drains all queued events.
+func (w *Writer) EnableAsync() {
+	if w == nil {
+		return
+	}
+	w.asyncMu.Lock()
+	defer w.asyncMu.Unlock()
+	if w.async {
+		return
+	}
+	ch := make(chan Event, 64)
+	done := make(chan struct{})
+	w.async = true
+	w.ch = ch
+	w.done = done
+	go func() {
+		defer close(done)
+		for e := range ch {
+			w.writeEvent(e)
+		}
+	}()
 }
 
 func (w *Writer) Config() Config   { w.mu.Lock(); defer w.mu.Unlock(); return w.config }
@@ -123,6 +152,17 @@ func openLog(path string) (*os.File, int64, error) {
 	return f, info.Size(), nil
 }
 func (w *Writer) Close() error {
+	w.asyncMu.Lock()
+	ch := w.ch
+	done := w.done
+	w.async = false
+	w.ch = nil
+	w.done = nil
+	w.asyncMu.Unlock()
+	if ch != nil {
+		close(ch)
+		<-done
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.enabled.Store(false)
@@ -143,6 +183,23 @@ func (w *Writer) Record(e Event) {
 	if !w.Enabled() {
 		return
 	}
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	w.asyncMu.Lock()
+	if w.async && w.ch != nil {
+		select {
+		case w.ch <- e:
+		default:
+			w.noteFailure()
+		}
+		w.asyncMu.Unlock()
+		return
+	}
+	w.asyncMu.Unlock()
+	w.writeEvent(e)
+}
+func (w *Writer) writeEvent(e Event) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.enabled.Load() || !w.config.Enabled {
@@ -156,7 +213,9 @@ func (w *Writer) Record(e Event) {
 			return
 		}
 	}
-	e.Time = time.Now().UTC()
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
 	var a, b bool
 	e.Text, a = shorten(e.Text, w.config.MaxTextChars)
 	e.Speech, b = shorten(e.Speech, w.config.MaxTextChars)

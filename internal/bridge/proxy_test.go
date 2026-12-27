@@ -68,3 +68,12 @@ func TestProxyRejectsUnavailableUpstreamBeforeUpgrade(t *testing.T) {
 		t.Fatalf("status=%d, want 502", w.Code)
 	}
 }
+
+func TestProxyUpstreamClientUsesTLSResumptionAndHTTP11(t *testing.T) {
+	p := &Proxy{Upstream: "wss://uniproxy.alice.yandex.net/uni.ws"}
+	hc := p.upstreamHTTPClient()
+	tr, ok := hc.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.ClientSessionCache == nil || tr.ForceAttemptHTTP2 {
+		t.Fatalf("unexpected upstream transport config: %+v", tr)
+	}
+}
