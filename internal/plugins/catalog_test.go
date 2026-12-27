@@ -23,7 +23,7 @@ func TestBundledPlugin(t *testing.T) {
 	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "")
 	c := NewCatalog(t.TempDir(), nil)
 	cards := c.List()
-	if len(cards) != 1 || cards[0].ID != "bridge-hello" {
+	if len(cards) != 3 || cards[0].ID != "bridge-hello" || cards[1].ID != "counter" || cards[2].ID != "station-status" {
 		t.Fatal(cards, c.Status())
 	}
 	cards[0].Targets[0] = "linux-arm64"
@@ -69,7 +69,7 @@ func TestSignedCatalog(t *testing.T) {
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", server.URL)
 	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", base64.StdEncoding.EncodeToString(pub))
 	root := t.TempDir()
-	source, err := bundledSource()
+	source, err := bundledSource("template/sh")
 	if err != nil {
 		t.Fatal(err)
 	}

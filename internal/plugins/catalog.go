@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +20,7 @@ import (
 	bundled "github.com/skrashevich/quasar-bridge/plugins"
 )
 
-const bundledRepository = "builtin/bridge-hello"
+var bundledDirs = []string{"template/sh", "examples/counter", "examples/station-status"}
 
 type catalogSource interface {
 	ResolveRelease(context.Context, string, string, string) (Source, error)
@@ -30,6 +29,7 @@ type catalogSource interface {
 
 // Catalog serves immutable snapshots. Network calls never hold mu.
 type Catalog struct {
+	bundled   map[string]string // plugin ID to embedded directory, immutable after init
 	github    catalogSource
 	client    *http.Client
 	url, path string
@@ -40,8 +40,11 @@ type Catalog struct {
 	revoked   map[string]string
 }
 
-func bundledSource() (Source, error) {
-	data := []byte(bundled.HelloManifest)
+func bundledSource(dir string) (Source, error) {
+	data, err := bundled.Scripts.ReadFile(dir + "/plugin.json")
+	if err != nil {
+		return Source{}, err
+	}
 	m, err := ParseManifest(data)
 	if err != nil {
 		return Source{}, err
@@ -50,13 +53,22 @@ func bundledSource() (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	if err := a.Verify(target, strings.NewReader(bundled.HelloScript)); err != nil {
+	if err := copyBundled(dir, a, io.Discard); err != nil {
 		return Source{}, err
 	}
 	return Source{
 		Manifest: m, Raw: data, Target: target, Artifact: a,
-		Pin: Pin{Repository: bundledRepository, Tag: "v" + m.Version, ManifestSHA256: digestOf(data)},
+		Pin: Pin{Repository: "builtin/" + m.ID, Tag: "v" + m.Version, ManifestSHA256: digestOf(data)},
 	}, nil
+}
+
+func copyBundled(dir string, a Artifact, w io.Writer) error {
+	file, err := bundled.Scripts.Open(dir + "/" + a.File)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return a.verifyTo("linux-sh", file, w)
 }
 
 func NewCatalog(root string, gh *GitHub) *Catalog {
@@ -67,11 +79,19 @@ func NewCatalog(root string, gh *GitHub) *Catalog {
 
 func (c *Catalog) init(root, encoded string) error {
 	if c.url == "" && encoded == "" {
-		demo, err := bundledSource()
-		if err != nil {
-			return err
+		c.bundled = make(map[string]string)
+		for _, dir := range bundledDirs {
+			demo, err := bundledSource(dir)
+			if err != nil {
+				return err
+			}
+			id := demo.Manifest.ID
+			if _, exists := c.bundled[id]; exists {
+				return fmt.Errorf("duplicate bundled plugin %s", id)
+			}
+			c.bundled[id] = dir
+			c.index.Entries = append(c.index.Entries, CardFor(demo))
 		}
-		c.index.Entries = []Card{CardFor(demo)}
 		return nil
 	}
 	u, err := url.Parse(c.url)
@@ -126,7 +146,7 @@ func (c *Catalog) Status() string {
 	case c.initErr != nil:
 		return c.initErr.Error()
 	case c.url == "":
-		return "Встроенный пример · без сети"
+		return "Встроенные расширения · без сети"
 	case c.index.Sequence == 0:
 		return "Обновите каталог для первой загрузки"
 	}
@@ -233,8 +253,8 @@ func (c *Catalog) Resolve(ctx context.Context, id string) (Source, error) {
 		return Source{}, err
 	}
 	var s Source
-	if card.Repository == bundledRepository {
-		s, err = bundledSource()
+	if dir, ok := c.bundled[id]; ok {
+		s, err = bundledSource(dir)
 	} else {
 		s, err = c.github.ResolveRelease(ctx, card.Repository, card.Tag, card.ManifestSHA256)
 	}
@@ -274,15 +294,12 @@ func (c *Catalog) Download(ctx context.Context, s Source, w io.Writer) error {
 	if err := c.Check(s); err != nil {
 		return err
 	}
-	if s.Pin.Repository != bundledRepository {
+	dir, ok := c.bundled[s.Manifest.ID]
+	if !ok {
 		return c.github.Download(ctx, s, w)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.Artifact.Verify("linux-sh", strings.NewReader(bundled.HelloScript)); err != nil {
-		return err
-	}
-	_, err := io.Copy(w, strings.NewReader(bundled.HelloScript))
-	return err
+	return copyBundled(dir, s.Artifact, w)
 }

@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "protocol": 1,
+  "id": "yt-music",
+  "name": "YouTube Music",
+  "version": "1.0.0",
+  "summary": "Управляет уже установленным на этом устройстве плеером ytm-alice через его локальную панель. Сам плеер использует интернет.",
+  "license": "Apache-2.0",
+  "data_version": 1,
+  "uses": {
+    "storage": false,
+    "network": [
+      "127.0.0.1"
+    ]
+  },
+  "settings": {
+    "port": {
+      "type": "integer",
+      "label": "Порт локальной панели ytm-alice",
+      "default": 24721
+    }
+  },
+  "actions": {
+    "play": {
+      "title": "Найти и включить",
+      "effect": "write",
+      "prefixes": [
+        "ютуб включи",
+        "ютуб поставь",
+        "youtube включи",
+        "youtube поставь"
+      ],
+      "example": "Ютуб включи вечерний джаз",
+      "timeout_ms": 45000
+    },
+    "recommendations": {
+      "title": "Рекомендации",
+      "effect": "write",
+      "prefixes": [
+        "ютуб рекомендации",
+        "youtube рекомендации"
+      ],
+      "example": "Ютуб рекомендации",
+      "timeout_ms": 45000
+    },
+    "likes": {
+      "title": "Понравившиеся композиции",
+      "effect": "write",
+      "prefixes": [
+        "ютуб мои лайки",
+        "youtube мои лайки"
+      ],
+      "example": "Ютуб мои лайки",
+      "timeout_ms": 45000
+    },
+    "what": {
+      "title": "Что сейчас играет",
+      "effect": "read",
+      "prefixes": [
+        "ютуб что играет",
+        "youtube что играет"
+      ],
+      "example": "Ютуб что играет"
+    },
+    "pause": {
+      "title": "Пауза",
+      "effect": "write",
+      "prefixes": [
+        "ютуб пауза",
+        "youtube пауза"
+      ],
+      "example": "Ютуб пауза"
+    },
+    "resume": {
+      "title": "Продолжить",
+      "effect": "write",
+      "prefixes": [
+        "ютуб продолжи",
+        "youtube продолжи"
+      ],
+      "example": "Ютуб продолжи"
+    },
+    "next": {
+      "title": "Следующая композиция",
+      "effect": "write",
+      "prefixes": [
+        "ютуб дальше",
+        "youtube дальше",
+        "ютуб следующая",
+        "youtube следующая"
+      ],
+      "example": "Ютуб дальше"
+    },
+    "previous": {
+      "title": "Предыдущая композиция",
+      "effect": "write",
+      "prefixes": [
+        "ютуб назад",
+        "youtube назад",
+        "ютуб предыдущая",
+        "youtube предыдущая"
+      ],
+      "example": "Ютуб назад"
+    },
+    "restart": {
+      "title": "Повторить с начала",
+      "effect": "write",
+      "prefixes": [
+        "ютуб сначала",
+        "youtube сначала"
+      ],
+      "example": "Ютуб сначала"
+    },
+    "stop": {
+      "title": "Остановить",
+      "effect": "write",
+      "prefixes": [
+        "ютуб стоп",
+        "youtube стоп"
+      ],
+      "example": "Ютуб стоп"
+    }
+  }
+}

@@ -1,10 +1,7 @@
-// Package bundled contains the same offline example that plugin authors can copy.
+// Package bundled embeds the same offline scripts that plugin authors can copy.
 package bundled
 
-import _ "embed"
+import "embed"
 
-//go:embed template/sh/plugin.json
-var HelloManifest string
-
-//go:embed template/sh/hello.sh
-var HelloScript string
+//go:embed template/sh/*.json template/sh/*.sh examples/counter/*.json examples/counter/*.sh examples/station-status/*.json examples/station-status/*.sh
+var Scripts embed.FS

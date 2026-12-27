@@ -11,7 +11,7 @@
 | Проверка маршрута и пробная фраза внутри редактора правила | `web-panel-routing.png`, `web-panel-rule-editor.png` |
 | Создание внешней команды для голосовых заметок и ввод кода с колонки на телефоне | `web-panel-command-editor.png`, `web-panel-command-confirm.png` |
 | Вход в ChatGPT по адресу колонки и выбор модели подписки | `web-panel-chatgpt-login.png`, `web-panel-chatgpt-model.png` |
-| План установки встроенного расширения | `web-panel-plugin-plan.png` |
+| Встроенный каталог и план установки расширения | `web-panel-plugin-catalog.png`, `web-panel-plugin-plan.png` |
 | Чат с ответом на уточняющий вопрос | `web-panel-chat.png` |
 | История на компьютере и телефоне | `web-panel-history.png`, `web-panel-history-mobile.png` |
 

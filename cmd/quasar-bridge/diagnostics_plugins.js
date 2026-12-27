@@ -35,7 +35,7 @@ const plugins = (() => {
   const note = text => element("p", "small muted", text);
   const bytes = n => n < 1024 ? n + " Б" :
     (n / (n < 1048576 ? 1024 : 1048576)).toLocaleString("ru-RU", {maximumFractionDigits: 2}) + (n < 1048576 ? " КиБ" : " МиБ");
-  const isBuiltin = pin => pin.repository === "builtin/bridge-hello" && !pin.repository_id;
+  const isBuiltin = pin => pin.repository.startsWith("builtin/") && !pin.repository_id;
   const remove = op => op === "remove" || op === "purge";
 
   // Versions have three unsigned components. Avoid losing precision on long version numbers.

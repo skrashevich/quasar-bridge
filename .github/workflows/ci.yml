@@ -38,6 +38,19 @@ jobs:
       - run: python3 scripts/check-public-tree.py
       - run: go test -race ./... -count=1 -timeout=60s
       - run: go vet ./...
+      - name: Build and validate standalone plugin examples
+        run: |
+          go build -o ./bin/pluginctl ./plugins/cmd/pluginctl
+          for example in sh go counter station-status shopping-list yt-music; do
+            dir="$RUNNER_TEMP/plugin-$example"
+            sh plugins/export.sh "$example" "$dir"
+            if [ -f "$dir/build.sh" ]; then
+              # The Bridge release tag is independent of the plugin version.
+              (cd "$dir" && go test ./*.go && GITHUB_REF_TYPE= sh build.sh)
+              dir="$dir/dist"
+            fi
+            ./bin/pluginctl check "$dir"
+          done
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/station-pcm-package github.com/skrashevich/station-airplay/cmd/station-pcm-package
       - name: Check shell syntax

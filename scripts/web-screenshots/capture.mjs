@@ -196,14 +196,21 @@ async function checkPlugins(page, output, binary, config) {
     await click("Готово");
   };
   await page.getByRole("link", { name: "Расширения", exact:true }).click();
-  await click("Подробнее");
+  const cards = page.locator("#plugin-cards article");
+  await cards.filter({hasText: "builtin/counter"}).waitFor();
+  await cards.filter({hasText: "builtin/station-status"}).waitFor();
+  const details = id => cards.filter({hasText: "builtin/" + id}).getByRole("button", {name: "Подробнее"}).click();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({width: 1560, height: 920});
+  await page.locator("#plugin-cards").screenshot({path: path.join(output, "web-panel-plugin-catalog.png"), animations: "disabled"});
+  await page.setViewportSize(viewport);
+  await details("bridge-hello");
   await click("Посмотреть план");
   await click("Проверить маршрут");
   await dialog.getByText(/Вызов команды.*p\.bridge-hello\./).waitFor();
-  const oldViewport = page.viewportSize();
   await page.setViewportSize({width: 1040, height: 1570});
   await dialog.screenshot({path: path.join(output, "web-panel-plugin-plan.png"), animations: "disabled"});
-  await page.setViewportSize(oldViewport);
+  await page.setViewportSize(viewport);
   await approve(true);
   const result = JSON.parse(cli("-query", "Поздоровайся со мной"));
   assert.equal(result.Route, "command");
@@ -211,6 +218,24 @@ async function checkPlugins(page, output, binary, config) {
   await click("Управление");
   await click("Удалить с данными");
   await approve(false);
+
+  for (const [id, queries] of [
+    ["counter", [["Плюс один на счётчике", "На счётчике 1."], ["Сколько на счётчике", "На счётчике 1."]]],
+    ["station-status", [["Сколько места на колонке", "В разделе данных свободно"]]],
+  ]) {
+    await page.locator("#plugin-catalog").click();
+    await details(id);
+    await click("Посмотреть план");
+    await approve(true);
+    for (const [phrase, answer] of queries) {
+      const response = JSON.parse(cli("-query", phrase));
+      assert.equal(response.Route, "command");
+      assert.ok(response.Answer.startsWith(answer), response.Answer);
+    }
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve(false);
+  }
 }
 
 async function checkAccount(page, output) {

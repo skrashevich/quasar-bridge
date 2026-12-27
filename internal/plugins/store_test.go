@@ -22,7 +22,7 @@ func testStore(t *testing.T) *Store {
 
 func testPackage(t *testing.T, version, script string) Package {
 	t.Helper()
-	src, err := bundledSource()
+	src, err := bundledSource("template/sh")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,3 +5,5 @@
 /settings/
 /data/
 /releases/
+
+/examples/*/dist/
