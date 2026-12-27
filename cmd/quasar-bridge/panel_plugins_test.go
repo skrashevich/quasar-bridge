@@ -65,6 +65,9 @@ func TestPanelPlugins(t *testing.T) {
 	if csrf == "" || !cookie.HttpOnly || cookie.Path != pluginPrefix {
 		t.Fatal("missing session protection")
 	}
+	req("resolve", data{"update_id": "missing"}, 400)
+	req("resolve", data{"update_id": "bridge-hello", "repository": "acme/notes"}, 400)
+	req("resolve", data{"update_id": "bridge-hello", "catalog_id": "bridge-hello"}, 400)
 	src := req("resolve", data{"catalog_id": "bridge-hello"}, 200)
 	edit := data{"operation": "install", "source_id": src["source_id"], "id": "bridge-hello", "settings": data{}, "generation": 0, "routing_revision": inv["routing_revision"], "bindings": []data{{"action": "hello", "prefixes": []string{"привет"}}}}
 	plan := req("plan", edit, 200)

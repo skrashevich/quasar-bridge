@@ -80,7 +80,7 @@ func run(args []string) error {
 		_, err = os.Stdout.Write(data)
 		return err
 	default:
-		return errors.New("usage: pluginctl check DIR | entry OWNER/REPO vX.Y.Z | verify CATALOG_DIR | keygen KEY_FILE | sign CATALOG_DIR SEQUENCE RFC3339_EXPIRY KEY_FILE")
+		return errors.New("usage: pluginctl check DIR | entry OWNER/REPO TAG | verify CATALOG_DIR | keygen KEY_FILE | sign CATALOG_DIR SEQUENCE RFC3339_EXPIRY KEY_FILE")
 	}
 }
 

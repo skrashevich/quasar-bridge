@@ -154,20 +154,51 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 			Repository string `json:"repository"`
 			Tree       bool   `json:"tree"`
 			CatalogID  string `json:"catalog_id"`
+			UpdateID   string `json:"update_id"`
 		}
 		if !readDiagnosticJSON(w, r, &body) {
 			return
 		}
-		if (body.Repository == "") == (body.CatalogID == "") || body.Tree && body.CatalogID != "" {
+		if body.UpdateID != "" {
+			if body.Repository != "" || body.Tree || body.CatalogID != "" {
+				writeDiagnosticError(w, 400, "Для обновления укажите только ID расширения.")
+				return
+			}
+		} else if (body.Repository == "") == (body.CatalogID == "") || body.Tree && body.CatalogID != "" {
 			writeDiagnosticError(w, 400, "Выберите один источник.")
 			return
 		}
 		pkg := plugins.Package{Catalog: body.CatalogID != ""}
 		var err error
-		if pkg.Catalog {
+		switch {
+		case pkg.Catalog:
 			pkg.Source, err = p.store.Catalog.Resolve(ctx, body.CatalogID)
-		} else {
-			pkg.Source, err = p.store.GitHub.Resolve(ctx, body.Repository, body.Tree)
+		case body.UpdateID != "":
+			p.c.mu.Lock()
+			var installed plugins.Package
+			for _, i := range p.store.State().Installed {
+				if i.Package.Manifest.ID == body.UpdateID {
+					installed = i.Package
+					break
+				}
+			}
+			p.c.mu.Unlock()
+			if installed.Manifest.ID == "" || installed.Catalog {
+				writeDiagnosticError(w, 400, "Выберите расширение, установленное напрямую из GitHub.")
+				return
+			}
+			pkg.Source, err = p.store.GitHub.Update(ctx, installed.Source)
+		default:
+			choices, e := p.store.GitHub.Choices(ctx, body.Repository, body.Tree)
+			if e != nil {
+				writeDiagnosticResult(w, nil, e)
+				return
+			}
+			if len(choices) > 1 {
+				writeDiagnosticJSON(w, 200, map[string]any{"choices": choices})
+				return
+			}
+			pkg.Source, err = p.store.GitHub.Resolve(ctx, choices[0].URL, false)
 		}
 		if err != nil {
 			writeDiagnosticResult(w, nil, err)

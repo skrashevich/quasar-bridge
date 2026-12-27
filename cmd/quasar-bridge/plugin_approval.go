@@ -14,6 +14,8 @@ import (
 // Only the host CLI reads this short-lived file. It is never served by HTTP.
 // The in-memory challenge is authoritative, including after a restart.
 type localPluginApproval struct {
+	PluginID   string    `json:"plugin_id"`
+	Ref        string    `json:"ref"`
 	PlanID     string    `json:"plan_id"`
 	Operation  string    `json:"operation"`
 	Repository string    `json:"repository"`
@@ -29,7 +31,7 @@ func showLocalApproval(path string) error {
 	if err != nil || info.Mode().Perm()&0077 != 0 || json.Unmarshal(data, &a) != nil || !time.Now().Before(a.Expires) {
 		return errors.New("Нет действующего локального запроса. Запросите код на устройстве через панель.")
 	}
-	fmt.Printf("План %q · %q · %q v%q\nSHA-256 %q\nРасширения выполняются с правами Quasar Bridge. Проверьте источник и план в панели.\nКод подтверждения %d\n", a.PlanID, a.Operation, a.Repository, a.Version, a.Digest, a.Code)
+	fmt.Printf("План %q · %q · %q · %q · %q v%q\nSHA-256 %q\nРасширения выполняются с правами Quasar Bridge. Проверьте источник и план в панели.\nКод подтверждения %d\n", a.PlanID, a.Operation, a.Repository, a.Ref, a.PluginID, a.Version, a.Digest, a.Code)
 	return nil
 }
 
@@ -42,7 +44,11 @@ func (p *pluginPanel) challenge(ctx context.Context, token string, plan *pending
 	return p.c.approvals.beginWith(ctx, p.c.path, token, edit, func(_ context.Context, code int) error {
 		path := p.c.path + ".plugin-approval"
 		pkg := plan.Item.Package
-		data, err := json.Marshal(localPluginApproval{PlanID: plan.ID, Operation: plan.Operation, Repository: pkg.Pin.Repository, Version: pkg.Manifest.Version, Digest: pkg.Artifact.SHA256, Expires: time.Now().Add(codeLifetime), Code: code})
+		ref := pkg.Pin.Tag
+		if pkg.Pin.Commit != "" {
+			ref = pkg.Pin.Commit + "/" + pkg.Pin.Path
+		}
+		data, err := json.Marshal(localPluginApproval{PluginID: pkg.Manifest.ID, Ref: ref, PlanID: plan.ID, Operation: plan.Operation, Repository: pkg.Pin.Repository, Version: pkg.Manifest.Version, Digest: pkg.Artifact.SHA256, Expires: time.Now().Add(codeLifetime), Code: code})
 		if err != nil {
 			return err
 		}

@@ -200,9 +200,8 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		p.next.Installed = append(p.next.Installed, i)
 	case "update":
 		old := i.Package
-		if old.Catalog != pkg.Catalog || old.Pin.OwnerID != pkg.Pin.OwnerID || old.Pin.RepositoryID != pkg.Pin.RepositoryID ||
-			!strings.EqualFold(old.Pin.Repository, pkg.Pin.Repository) || (old.Pin.Tag == "") != (pkg.Pin.Tag == "") {
-			return nil, errors.New("Изменился источник или владелец расширения.")
+		if old.Catalog != pkg.Catalog || !sameSource(old.Pin, pkg.Pin) {
+			return nil, errors.New("Изменился источник, папка, формат тега или владелец расширения.")
 		}
 		if !newer(pkg.Manifest.Version, old.Manifest.Version) {
 			return nil, errors.New("Для обновления нужна более новая версия.")

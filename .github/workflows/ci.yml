@@ -51,6 +51,15 @@ jobs:
             fi
             ./bin/pluginctl check "$dir"
           done
+      - name: Build two independent plugins from one repository
+        run: |
+          dir="$RUNNER_TEMP/plugin-collection"
+          sh plugins/export.sh collection "$dir"
+          for id in counter yt-music; do
+            GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$id-v1.0.0" python3 "$dir/build.py"
+          done
+          ./bin/pluginctl check "$dir/dist/counter"
+          ./bin/pluginctl check "$dir/dist/yt-music"
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/station-pcm-package github.com/skrashevich/station-airplay/cmd/station-pcm-package
       - name: Check shell syntax

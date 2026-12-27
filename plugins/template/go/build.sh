@@ -27,7 +27,8 @@ done
 python3 - <<'PY'
 import hashlib, json, os, pathlib
 manifest = json.loads(pathlib.Path("plugin.base.json").read_text())
-if os.getenv("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] != "v" + manifest["version"]:
+tag = "v" + manifest["version"]
+if os.getenv("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] not in (tag, manifest["id"] + "-" + tag):
     raise SystemExit("Tag does not match plugin version")
 manifest["artifacts"] = {}
 for arch in ("arm64", "armv7", "amd64"):

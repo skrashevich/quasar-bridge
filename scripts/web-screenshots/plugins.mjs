@@ -20,6 +20,10 @@ const source = {manifest, target:"linux-sh", artifact:manifest.artifacts["linux-
 const catalog = {entries:[{...manifest, repository:source.pin.repository, targets:["linux-sh"], review:"Сборка проверена", pr:77}], status:"Встроенный пример"};
 const inventory = {csrf_token:"session", uid:0, installed:[], generation:1, routing_revision:"v1", free_bytes:1048576};
 let plan, challenge, polls = 0, cancels = 0;
+const collection = "acme/collection";
+const base = "https://github.com/" + collection;
+const commit = "b".repeat(40);
+let selected, updated;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({viewport:{width:375, height:720}, colorScheme:"dark"});
@@ -42,6 +46,19 @@ try {
       case "api/plugins/installed": return reply(inventory);
       case "api/plugins/catalog": return reply(catalog);
       case "api/plugins/resolve":
+        if (body.repository === collection) {
+          const choices = ["counter", "bridge-hello"].map(id => body.tree
+            ? {label: "plugins/" + id, url: base + "/tree/" + commit + "/plugins/" + id}
+            : {label: id + "-v1.0.0", url: base + "/releases/tag/" + id + "-v1.0.0"});
+          return reply({choices});
+        }
+        if (body.repository?.startsWith(base + "/") || body.update_id) {
+          if (body.update_id) updated = body;
+          else selected = body.repository;
+          const pin = {repository:collection, repository_id:7, owner_id:8,
+            ...(selected.includes("/tree/") ? {commit, path:"plugins/bridge-hello"} : {tag:"bridge-hello-v1.0.0"})};
+          return reply({source:{...source, catalog:false, pin}, source_id:"selected"});
+        }
         source.catalog = Boolean(body.catalog_id);
         source.pin.repository = body.repository || "builtin/bridge-hello";
         return reply({source, source_id:"source"});
@@ -78,6 +95,25 @@ try {
   const fits = async () => assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await page.goto("http://localhost:18443/diagnostics/#plugins");
   await page.getByText(/Сборка проверена .* PR №77/).waitFor();
+  for (const tree of [false, true]) {
+    await click("Добавить из GitHub");
+    await dialog.getByLabel("Публичный репозиторий").fill(collection);
+    if (tree) await dialog.getByLabel("Если версия не указана").selectOption("tree");
+    await click("Разобрать ссылку");
+    const picker = dialog.getByLabel(tree ? "Папка расширения" : "Выпуск расширения");
+    await picker.selectOption({index:1});
+    await fits();
+    await click("Проверить расширение");
+    await dialog.getByText(/Сторонняя программа/).waitFor();
+    assert.equal(selected, base + (tree ? "/tree/" + commit + "/plugins/bridge-hello" : "/releases/tag/bridge-hello-v1.0.0"));
+    await dialog.getByText(tree ? /plugins\/bridge-hello/ : /bridge-hello-v1\.0\.0/).waitFor();
+    await fits();
+    await click("Назад");
+    assert.equal(await picker.inputValue(), selected);
+    await click("Назад");
+    assert.equal(await dialog.getByLabel("Публичный репозиторий").inputValue(), collection);
+    await click("Закрыть");
+  }
   await click("Добавить из GitHub");
   await dialog.getByLabel("Публичный репозиторий").fill("builtin/bridge-hello");
   await click("Разобрать ссылку");
@@ -133,6 +169,14 @@ try {
   await click("Удалить с данными");
   await dialog.getByText(/без возможности восстановления/).waitFor();
   await click("Закрыть");
+  inventory.installed[0].source.catalog = false;
+  inventory.installed[0].source.pin = {repository:collection, repository_id:7, owner_id:8, commit, path:"plugins/bridge-hello"};
+  await click("Обновить список");
+  await page.locator("#plugin-cards").getByText(collection, {exact:true}).waitFor();
+  await click("Управление");
+  await click("Обновить");
+  await dialog.getByText(/Обновление с версии/).waitFor();
+  assert.deepEqual(updated, {update_id:"bridge-hello"});
   assert.deepEqual(errors, []);
   console.log("Extensions panel checks passed");
 } finally {

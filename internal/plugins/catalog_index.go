@@ -45,7 +45,7 @@ func (card Card) Matches(s Source) bool {
 		card.Version == expected.Version && card.Repository == expected.Repository && card.RepositoryID == expected.RepositoryID &&
 		card.OwnerID == expected.OwnerID && card.ReleaseID == expected.ReleaseID && card.Tag == expected.Tag &&
 		card.ManifestSHA256 == expected.ManifestSHA256 && slices.Equal(card.Targets, expected.Targets) &&
-		s.Pin.Commit == "" && slices.Contains(card.Targets, s.Target) && s.Manifest.Artifacts[s.Target] == s.Artifact
+		s.Pin.Commit == "" && s.Pin.Path == "" && slices.Contains(card.Targets, s.Target) && s.Manifest.Artifacts[s.Target] == s.Artifact
 }
 
 type Revocation struct {
@@ -75,12 +75,27 @@ func (idx CatalogIndex) Validate() error {
 		revoked[r.SHA256] = true
 	}
 	ids := map[string]bool{}
-	repos := map[int64]bool{}
+	repos := map[int64]Card{}
+	names := map[string]int64{}
+	releases := map[int64]bool{}
+	type streamKey struct {
+		repo int64
+		id   string
+	}
+	streams := map[streamKey]bool{}
 	for _, c := range idx.Entries {
+		previous, seen := repos[c.RepositoryID]
+		name := strings.ToLower(c.Repository)
+		id, _, _ := splitTag(c.Tag)
+		key := streamKey{c.RepositoryID, id}
+		if seen && (previous.OwnerID != c.OwnerID || !strings.EqualFold(previous.Repository, c.Repository)) ||
+			names[name] != 0 && names[name] != c.RepositoryID || releases[c.ReleaseID] || streams[key] {
+			return fmt.Errorf("inconsistent repository or duplicate release for %q", c.ID)
+		}
 		if !pluginIDRE.MatchString(c.ID) || ids[c.ID] || len(c.Version) > 32 || !versionRE.MatchString(c.Version) ||
 			!label(c.Name, 80) || !label(c.Summary, 240) || !ValidRepository(c.Repository) ||
-			strings.HasPrefix(strings.ToLower(c.Repository), "builtin/") || c.RepositoryID <= 0 || repos[c.RepositoryID] ||
-			c.OwnerID <= 0 || c.ReleaseID <= 0 || c.Tag != "v"+c.Version || !ValidSHA256(c.ManifestSHA256) || revoked[c.ManifestSHA256] ||
+			strings.HasPrefix(strings.ToLower(c.Repository), "builtin/") || c.RepositoryID <= 0 ||
+			c.OwnerID <= 0 || c.ReleaseID <= 0 || !matchesTag(c.Tag, c.ID, c.Version) || !ValidSHA256(c.ManifestSHA256) || revoked[c.ManifestSHA256] ||
 			len(c.Targets) == 0 || !slices.IsSorted(c.Targets) || c.PR < 0 || (c.Review != "" && !label(c.Review, 240)) {
 			return fmt.Errorf("invalid or conflicting catalog card %q", c.ID)
 		}
@@ -94,7 +109,8 @@ func (idx CatalogIndex) Validate() error {
 				return fmt.Errorf("duplicate target for %s", c.ID)
 			}
 		}
-		ids[c.ID], repos[c.RepositoryID] = true, true
+		ids[c.ID], repos[c.RepositoryID], names[name] = true, c, c.RepositoryID
+		releases[c.ReleaseID], streams[key] = true, true
 	}
 	return nil
 }

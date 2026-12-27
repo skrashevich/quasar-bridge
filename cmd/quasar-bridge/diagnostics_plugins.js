@@ -36,6 +36,7 @@ const plugins = (() => {
   const bytes = n => n < 1024 ? n + " Б" :
     (n / (n < 1048576 ? 1024 : 1048576)).toLocaleString("ru-RU", {maximumFractionDigits: 2}) + (n < 1048576 ? " КиБ" : " МиБ");
   const isBuiltin = pin => pin.repository.startsWith("builtin/") && !pin.repository_id;
+  const pinLabel = pin => [pin.repository, pin.tag, pin.commit, pin.path].filter(Boolean).join(" · ");
   const remove = op => op === "remove" || op === "purge";
 
   // Versions have three unsigned components. Avoid losing precision on long version numbers.
@@ -71,7 +72,7 @@ const plugins = (() => {
     const {manifest, pin, target, artifact} = source;
     const info = group("plugin-stack",
       group("plugin-row", element("strong", "", sourceLabel(source)), note([manifest.id, manifest.version, manifest.license].join(" · "))),
-      element("code", "", [pin.repository, pin.tag, pin.commit].filter(Boolean).join(" · ")),
+      element("code", "", pinLabel(pin)),
       element("p", "plugin-value", manifest.summary),
       note([target, artifact.file, bytes(artifact.size)].join(" · ")),
       note("По заявлению автора. " + network(manifest) + ". " +
@@ -274,27 +275,46 @@ const plugins = (() => {
     return row;
   }
 
-  function github() {
+  function github(input = "", tree = false) {
     const repository = element("input");
     repository.required = true;
     repository.autocapitalize = "none";
     repository.spellcheck = false;
     repository.placeholder = "owner/repo";
+    repository.value = input;
     const mode = element("select");
     mode.append(new Option("Последний стабильный релиз", "release"), new Option("Текущий коммит основной ветки", "tree"));
+    mode.value = tree ? "tree" : "release";
     repository.addEventListener("input", () => { mode.disabled = /\/(releases\/tag|tree)\//.test(repository.value); });
     const editor = form(() => resolve({repository: repository.value.trim(), tree: !mode.disabled && mode.value === "tree"}));
     editor.append(field("Публичный репозиторий GitHub", repository),
-      note("Укажите owner/repo или HTTPS-ссылку на репозиторий, релиз или точный коммит (/tree/ и полный SHA)."),
+      note("Укажите owner/repo или ссылку на выпуск либо папку в точном коммите. Если в репозитории несколько расширений, выберите нужное на следующем шаге."),
       field("Если версия не указана", mode), risk(), actions("Разобрать ссылку"));
     show("Установка из GitHub", editor);
     repository.focus();
   }
 
-  function resolve(body, previous) {
+  function choosePlugin(body, choices) {
+    const picker = element("select");
+    for (const {label, url} of choices) picker.append(new Option(label, url));
+    const reopen = () => show("Выберите расширение", editor);
+    const editor = form(() => resolve({repository: picker.value}, undefined, reopen));
+    editor.append(element("code", "plugin-value", body.repository),
+      note(body.tree ? "Найдены папки с plugin.json. Будет установлено одно расширение из выбранной папки."
+        : "Для каждого расширения показан его последний стабильный выпуск."),
+      field(body.tree ? "Папка расширения" : "Выпуск расширения", picker),
+      actions("Проверить расширение", () => github(body.repository, body.tree)));
+    reopen();
+  }
+
+  function resolve(body, previous, back) {
     if (!byId("plugin-dialog").open) show("Выбор расширения", note("Получаем сведения о версии из каталога."));
     run("Проверяем манифест и платформу…", async () => {
       const result = await api("resolve", body);
+      if (result.choices) {
+        choosePlugin(body, result.choices);
+        return;
+      }
       if (previous && result.source.manifest.id !== previous.source.manifest.id) {
         throw new Error("В новой версии изменился ID расширения.");
       }
@@ -306,7 +326,7 @@ const plugins = (() => {
           button("Назад", () => manage(previous)));
         return;
       }
-      configure(previous ? "update" : "install", result.source, result.source_id, previous);
+      configure(previous ? "update" : "install", result.source, result.source_id, previous, back);
     });
   }
 
@@ -388,7 +408,7 @@ const plugins = (() => {
     return row;
   }
 
-  function configure(operation, source, sourceID, previous) {
+  function configure(operation, source, sourceID, previous, back) {
     const m = source.manifest;
     const settings = new Map();
     const rules = group("plugin-stack");
@@ -428,7 +448,7 @@ const plugins = (() => {
     };
     for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder));
     if (ids.length > 1) reorder();
-    editor.append(rules, actions("Посмотреть план", previous ? () => manage(previous) : close));
+    editor.append(rules, actions("Посмотреть план", previous ? () => manage(previous) : back || close));
     reopen();
   }
 
@@ -451,14 +471,14 @@ const plugins = (() => {
 
   function manage(item) {
     const {source} = item;
-    const {manifest, pin} = source;
+    const {manifest} = source;
     const index = inventory.installed.indexOf(item);
     const op = name => button(operations[name], () => review(name, manifest.id, () => manage(item)), remove(name) ? "quiet error-text" : "");
     const controls = group("actions",
       button("Настройки", () => configure("configure", source, undefined, item), "primary"),
       op(item.enabled ? "disable" : "enable"),
       button("Обновить", () => resolve(source.catalog ? {catalog_id: manifest.id}
-        : {repository: pin.repository, tree: Boolean(pin.commit && !pin.tag)}, item)));
+        : {update_id: manifest.id}, item)));
     const entry = catalogEntry(source);
     if (item.previous) controls.append(op("rollback"));
     if (index > 0) controls.append(op("move_up"));
@@ -570,7 +590,7 @@ const plugins = (() => {
       }));
       const help = note("Код действует " + ticket.expires_in + " с.");
       editor.append(element("strong", "", operations[plan.operation] + " · " + manifest.name + " · " + manifest.version),
-        element("code", "", pin.repository));
+        element("code", "", manifest.id + " · " + pinLabel(pin)));
       if (ticket.local) {
         editor.append(element("p", "", "На устройстве с Bridge выполните команду, указав путь к его конфигурации."),
           element("code", "plugin-sample", "quasar-bridge -config /path/to/config.json -plugin-approval"),
@@ -626,7 +646,7 @@ const plugins = (() => {
   }
 
   function setup() {
-    byId("plugin-add").addEventListener("click", github);
+    byId("plugin-add").addEventListener("click", () => github());
     byId("plugin-refresh").addEventListener("click", () => load(!installedTab));
     byId("plugin-search").addEventListener("input", render);
     for (const id of ["plugin-installed", "plugin-catalog"]) {

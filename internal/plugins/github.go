@@ -27,6 +27,7 @@ type Pin struct {
 	AssetID         int64  `json:"asset_id,omitzero"`
 	ManifestAssetID int64  `json:"manifest_asset_id,omitzero"`
 	Commit          string `json:"commit,omitempty"`
+	Path            string `json:"path,omitempty"` // directory at Commit, empty for the repository root
 	Tag             string `json:"tag,omitempty"`
 	ManifestSHA256  string `json:"manifest_sha256"`
 }
@@ -39,13 +40,48 @@ var (
 func ValidRepository(repo string) bool {
 	return githubRepoRE.MatchString(repo) && !strings.HasSuffix(repo, "/.") && !strings.HasSuffix(repo, "/..")
 }
-func githubTag(tag string) bool {
-	return strings.HasPrefix(tag, "v") && len(tag) <= 33 && versionRE.MatchString(tag[1:])
+
+// A legacy release has no ID in its tag. A monorepo release has exactly
+// one plugin, with a tag such as shopping-list-v1.2.0.
+var releaseTagRE = regexp.MustCompile(`^(?:([a-z][a-z0-9-]{0,37})-)?v([0-9.]{1,32})$`)
+
+func splitTag(tag string) (id, version string, ok bool) {
+	parts := releaseTagRE.FindStringSubmatch(tag)
+	if parts == nil || !versionRE.MatchString(parts[2]) {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
 }
+
+func githubTag(tag string) bool {
+	_, _, ok := splitTag(tag)
+	return ok
+}
+
+func matchesTag(tag, id, version string) bool {
+	name, v, ok := splitTag(tag)
+	return ok && (name == "" || name == id) && v == version
+}
+
+func validPluginDir(dir string) bool {
+	if dir == "" {
+		return true
+	}
+	if len(dir) > 192 || strings.Count(dir, "/") >= 8 {
+		return false
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		if !artifactFileRE.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func coordinates(input string, tree bool) (Pin, error) {
 	invalid := errors.New("expected owner/repo or a GitHub HTTPS repository, release tag or full commit URL")
 	p := Pin{Repository: input}
-	if len(input) > 256 {
+	if len(input) > 512 {
 		return Pin{}, invalid
 	}
 	if path, ok := strings.CutPrefix(input, "https://github.com/"); ok {
@@ -56,8 +92,12 @@ func coordinates(input string, tree bool) (Pin, error) {
 		p.Repository = strings.Join(parts[:2], "/")
 		switch {
 		case len(parts) == 2:
-		case len(parts) == 4 && parts[2] == "tree" && githubCommitRE.MatchString(strings.ToLower(parts[3])):
+		case len(parts) >= 4 && parts[2] == "tree" && githubCommitRE.MatchString(strings.ToLower(parts[3])):
 			p.Commit = strings.ToLower(parts[3])
+			p.Path = strings.Join(parts[4:], "/")
+			if !validPluginDir(p.Path) || len(parts) > 4 && p.Path == "" {
+				return Pin{}, invalid
+			}
 		case len(parts) == 5 && !tree && parts[2] == "releases" && parts[3] == "tag" && githubTag(parts[4]):
 			p.Tag = parts[4]
 		default:
@@ -150,7 +190,7 @@ func (g *GitHub) resolveRelease(ctx context.Context, repository, tag, expected s
 	path := "/releases/latest"
 	if tag != "" {
 		if !githubTag(tag) {
-			return nil, errors.New("expected release tag vX.Y.Z")
+			return nil, errors.New("expected release tag vX.Y.Z or <id>-vX.Y.Z")
 		}
 		path = "/releases/tags/" + tag
 	}
@@ -194,8 +234,8 @@ func (g *GitHub) resolveRelease(ctx context.Context, repository, tag, expected s
 	if err != nil {
 		return nil, err
 	}
-	if release.Tag != "v"+m.Version {
-		return nil, errors.New("release tag and plugin version differ")
+	if !matchesTag(release.Tag, m.ID, m.Version) {
+		return nil, errors.New("release tag does not match plugin ID and version")
 	}
 	p.Tag, p.ReleaseID, p.ManifestAssetID = release.Tag, release.ID, f.ID
 	out := make(map[string]Source, len(m.Artifacts))
@@ -211,36 +251,76 @@ func (g *GitHub) resolveRelease(ctx context.Context, repository, tag, expected s
 }
 
 func contentsPath(p Pin, name string) string {
+	if p.Path != "" {
+		name = p.Path + "/" + name
+	}
 	return p.Repository + "/contents/" + name + "?ref=" + p.Commit
 }
 
+type gitTree struct {
+	Truncated bool `json:"truncated"`
+	Tree      []struct {
+		Path string `json:"path"`
+		Type string `json:"type"`
+		Mode string `json:"mode"`
+		SHA  string `json:"sha"`
+		Size int64  `json:"size"`
+	} `json:"tree"`
+}
+
+func (g *GitHub) commit(ctx context.Context, repository, ref string) (string, error) {
+	raw, err := g.read(ctx, repository+"/commits/"+ref, githubCommit, 64)
+	if err != nil {
+		return "", err
+	}
+	commit := strings.TrimSpace(string(raw))
+	if !githubCommitRE.MatchString(commit) || ref != "HEAD" && commit != ref {
+		return "", errors.New("invalid GitHub commit")
+	}
+	return commit, nil
+}
+
 func (g *GitHub) resolveTree(ctx context.Context, p Pin) (Source, error) {
+	if !validPluginDir(p.Path) {
+		return Source{}, errors.New("invalid plugin directory")
+	}
 	ref := p.Commit
 	if ref == "" {
 		ref = "HEAD"
 	}
-	raw, err := g.read(ctx, p.Repository+"/commits/"+ref, githubCommit, 64)
+	commit, err := g.commit(ctx, p.Repository, ref)
 	if err != nil {
 		return Source{}, err
 	}
-	commit := strings.TrimSpace(string(raw))
-	if !githubCommitRE.MatchString(commit) || p.Commit != "" && commit != p.Commit {
-		return Source{}, errors.New("invalid GitHub commit")
-	}
 	p.Commit = commit
-	// Contents follows symlinks. Verify the root tree modes at this exact
-	// commit before reading the contents of either file.
-	var root struct {
-		Truncated bool `json:"truncated"`
-		Tree      []struct {
-			Path string `json:"path"`
-			Type string `json:"type"`
-			Mode string `json:"mode"`
-			Size int64  `json:"size"`
-		} `json:"tree"`
-	}
-	if err := g.json(ctx, p.Repository+"/git/trees/"+commit, &root); err != nil {
-		return Source{}, err
+	// Contents follows symlinks. Walk only real directories at this commit,
+	// then check the modes of the manifest and the selected program.
+	var root gitTree
+	sha := commit
+	rest := p.Path
+	for {
+		root = gitTree{}
+		if err := g.json(ctx, p.Repository+"/git/trees/"+sha, &root); err != nil {
+			return Source{}, err
+		}
+		if root.Truncated {
+			return Source{}, errors.New("truncated GitHub tree")
+		}
+		if rest == "" {
+			break
+		}
+		part, next, _ := strings.Cut(rest, "/")
+		sha = ""
+		for _, entry := range root.Tree {
+			if entry.Path == part && entry.Type == "tree" && entry.Mode == "040000" {
+				sha = entry.SHA
+				break
+			}
+		}
+		if !githubCommitRE.MatchString(sha) {
+			return Source{}, errors.New("expected regular plugin directory")
+		}
+		rest = next
 	}
 	files := map[string]int64{}
 	for _, entry := range root.Tree {
@@ -249,10 +329,10 @@ func (g *GitHub) resolveTree(ctx context.Context, p Pin) (Source, error) {
 		}
 	}
 	size := files["plugin.json"]
-	if root.Truncated || size < 1 || size > maxManifestBytes {
-		return Source{}, errors.New("expected regular plugin.json at repository root")
+	if size < 1 || size > maxManifestBytes {
+		return Source{}, errors.New("expected regular plugin.json in selected directory")
 	}
-	raw, err = g.read(ctx, contentsPath(p, "plugin.json"), githubRaw, size)
+	raw, err := g.read(ctx, contentsPath(p, "plugin.json"), githubRaw, size)
 	if err != nil {
 		return Source{}, err
 	}
@@ -268,7 +348,7 @@ func (g *GitHub) resolveTree(ctx context.Context, p Pin) (Source, error) {
 		return Source{}, err
 	}
 	if files[a.File] != a.Size {
-		return Source{}, errors.New("expected regular plugin file with declared size at repository root")
+		return Source{}, errors.New("expected regular plugin file with declared size in selected directory")
 	}
 	p.ManifestSHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
 	return Source{Manifest: m, Pin: p, Target: target, Artifact: a, Raw: raw}, nil
@@ -277,15 +357,15 @@ func (g *GitHub) resolveTree(ctx context.Context, p Pin) (Source, error) {
 // Download writes to staging only. The caller must discard the file on error.
 func (g *GitHub) Download(ctx context.Context, s Source, w io.Writer) error {
 	p, a := s.Pin, s.Artifact
-	if p.RepositoryID <= 0 || p.OwnerID <= 0 || !ValidRepository(p.Repository) || !artifactFileRE.MatchString(a.File) ||
+	if p.RepositoryID <= 0 || p.OwnerID <= 0 || !ValidRepository(p.Repository) || !validPluginDir(p.Path) || !artifactFileRE.MatchString(a.File) ||
 		s.Manifest.Artifacts[s.Target] != a || a.Size < 1 || a.Size > maxArtifactBytes {
 		return errors.New("invalid pinned plugin artifact")
 	}
 	var path, accept string
 	switch {
-	case p.AssetID > 0 && p.ReleaseID > 0 && p.Commit == "" && p.Tag == "v"+s.Manifest.Version:
+	case p.AssetID > 0 && p.ReleaseID > 0 && p.Commit == "" && p.Path == "" && matchesTag(p.Tag, s.Manifest.ID, s.Manifest.Version):
 		path, accept = assetPath(p.Repository, p.AssetID), githubAsset
-	case p.AssetID == 0 && p.ReleaseID == 0 && githubCommitRE.MatchString(p.Commit):
+	case p.AssetID == 0 && p.ReleaseID == 0 && p.Tag == "" && githubCommitRE.MatchString(p.Commit):
 		path, accept = contentsPath(p, a.File), githubRaw
 	default:
 		return errors.New("invalid GitHub source pin")
