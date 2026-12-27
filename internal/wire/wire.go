@@ -154,5 +154,9 @@ func (f Frame) Marshal() ([]byte, error) {
 	size := proto.Size(msg)
 	out := make([]byte, len(f.Prefix), len(f.Prefix)+size)
 	copy(out, f.Prefix)
-	return proto.MarshalOptions{}.MarshalAppend(out, msg)
+	out, err := proto.MarshalOptions{UseCachedSize: true}.MarshalAppend(out, msg)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
