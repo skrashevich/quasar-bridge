@@ -485,6 +485,67 @@ func TestNativeCancellationDropsLateApprovalAndLocalReply(t *testing.T) {
 	}
 }
 
+func TestNativeInterruptionDropsLateLocalTTS(t *testing.T) {
+	const requestID = "interrupted"
+	const streamID = 72
+	up, down := make(chan []byte, 8), make(chan []byte, 8)
+	n := NewNative(t.Context(), func(_ context.Context, _ websocket.MessageType, data []byte) error {
+		up <- bytes.Clone(data)
+		return nil
+	}, func(_ context.Context, _ websocket.MessageType, data []byte) error {
+		down <- bytes.Clone(data)
+		return nil
+	}, resolverFunc(func(context.Context, string) (Resolution, error) {
+		return Resolution{Route: "llm", Answer: "Local reply"}, nil
+	}))
+	t.Cleanup(n.Close)
+	if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput(requestID, "question")); err != nil {
+		t.Fatal(err)
+	}
+	nextCloudGate(t, up) // VoiceInput reserved for cloud ASR.
+	nextCloudGate(t, up) // Cancel the original cloud request before local synthesis.
+	synthesis := wire.Decode(nextCloudGate(t, up), wire.ClientToServer).Client.GetEvent()
+	if synthesis.GetTtsGenerate() == nil || synthesis.GetHeader().GetMessageId() == "" {
+		t.Fatal("local synthesis did not start")
+	}
+	nextCloudGate(t, down) // Local AliceResponse.
+
+	interrupt := aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: &client.TClientMessage_TEvent{
+		Header: &header.TEventHeader{MessageId: "interrupt-control"},
+		Event: &client.TClientMessage_TEvent_CancelRequest{CancelRequest: &cancellation.TCancelRequest{
+			RequestMessageId: requestID,
+			Reason:           &cancellation.TCancelRequest_Interruption{Interruption: &cancellation.TCancelRequest_TReasonInterruption{}},
+		}},
+	}}})
+	if err := n.Client(t.Context(), websocket.MessageBinary, interrupt); err != nil {
+		t.Fatal(err)
+	}
+	cancelSynthesis := wire.Decode(nextCloudGate(t, up), wire.ClientToServer).Client.GetEvent().GetCancelRequest()
+	if cancelSynthesis.GetRequestMessageId() != synthesis.GetHeader().GetMessageId() || !bytes.Equal(nextCloudGate(t, up), interrupt) {
+		t.Fatal("interruption did not cancel local synthesis and propagate upstream")
+	}
+
+	lateSpeak := cloudGateSpeak(synthesis.GetHeader().GetMessageId(), streamID)
+	lateAudio := append(binary.BigEndian.AppendUint32(nil, streamID), "OggS"...)
+	sendCloudGate(t, n, lateSpeak, lateAudio, cloudGateClose("", streamID))
+	assertCloudGateQuiet(t, down)
+	n.mu.Lock()
+	blocked := n.blocked[streamID] != nil
+	n.mu.Unlock()
+	if blocked {
+		t.Fatal("closed stream is still blocked")
+	}
+
+	sendCloudGate(t, n, lateSpeak, lateAudio)
+	assertCloudGateQuiet(t, down)
+	newSpeak := cloudGateSpeak("new-cloud-request", streamID)
+	newAudio := append(binary.BigEndian.AppendUint32(nil, streamID), "new audio"...)
+	sendCloudGate(t, n, newSpeak, newAudio)
+	if !bytes.Equal(nextCloudGate(t, down), newSpeak) || !bytes.Equal(nextCloudGate(t, down), newAudio) {
+		t.Fatal("reused stream was blocked by interrupted speech")
+	}
+}
+
 func TestNativeStreamReuseDoesNotKeepCanceledLocalOwner(t *testing.T) {
 	down := make(chan []byte, 4)
 	n := NewNative(t.Context(), func(context.Context, websocket.MessageType, []byte) error { return nil }, func(_ context.Context, _ websocket.MessageType, b []byte) error { down <- b; return nil }, nil)
