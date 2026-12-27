@@ -84,6 +84,7 @@ var voiceSettings = []voiceSetting{
 
 type configurationControl struct {
 	approvals        commandApprovals
+	plugins          *pluginPanel
 	mu               sync.Mutex
 	path             string
 	active           config
@@ -278,12 +279,12 @@ func (c *configurationControl) Apply(ctx context.Context, action string) (any, e
 		}
 		return result, err
 	case "reload":
-		if err := applyReload(next, c.active, c.engine, c.logs); err != nil {
+		if err := applyReload(c.composite(next), c.active, c.engine, c.logs); err != nil {
 			return nil, err
 		}
 		if c.applyDiagnostics != nil && next.Diagnostics.NetworkAccess != c.active.Diagnostics.NetworkAccess {
 			if err := c.applyDiagnostics(next.Diagnostics.NetworkAccess); err != nil {
-				return nil, errors.Join(err, applyReload(c.active, next, c.engine, c.logs))
+				return nil, errors.Join(err, applyReload(c.composite(c.active), next, c.engine, c.logs))
 			}
 		}
 		c.active = next

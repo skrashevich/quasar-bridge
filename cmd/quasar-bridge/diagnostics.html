@@ -9,6 +9,7 @@
   <script src="theme.js"></script>
   <script src="routing.js" defer></script>
   <script src="commands.js" defer></script>
+  <script src="plugins.js" defer></script>
   <script src="account.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -20,6 +21,7 @@
     <nav aria-label="Разделы панели">
       <a href="#overview" class="nav-link active" aria-current="page"><span aria-hidden="true">◉</span> Обзор</a>
       <a href="#routing" class="nav-link"><span aria-hidden="true">⑂</span> Маршрутизация</a>
+      <a href="#plugins" class="nav-link"><span aria-hidden="true">⊞</span> Расширения</a>
       <a href="#account" class="nav-link"><span aria-hidden="true">◎</span> ChatGPT</a>
       <a href="#settings" class="nav-link"><span aria-hidden="true">≡</span> Настройки <span id="nav-dirty" class="nav-count" hidden></span></a>
       <a href="#query" class="nav-link"><span aria-hidden="true">↗</span> Чат</a>
@@ -78,6 +80,10 @@
       <section aria-labelledby="commands-title">
         <div class="section-heading"><div><h2 id="commands-title">Внешние команды</h2><p class="muted small">Программы на устройстве с Bridge, которые можно назначить правилу или классификатору.</p></div><button id="command-new" type="button" disabled>Добавить команду</button></div>
         <ul id="command-list" class="rules"></ul>
+      </section>
+      <section id="plugin-commands" aria-labelledby="plugin-commands-title" hidden>
+        <div class="section-heading"><h2 id="plugin-commands-title">Команды расширений</h2><a href="#plugins" class="text-link">Управление расширениями</a></div>
+        <ul id="plugin-commands-list" class="rules"></ul>
       </section>
       <form id="routing-options" class="surface"><h2>Если правила не подошли</h2><fieldset disabled><label class="switch-label"><input id="classifier-enabled" type="checkbox"> Поручить выбор обработчика модели</label>
         <label>Маршрут при выключенном классификаторе<select id="default-route"></select></label><p id="classifier-help" class="muted small"></p>
@@ -138,6 +144,31 @@
           <div class="dialog-actions"><button id="command-back" type="button" class="quiet">Вернуться к команде</button><button id="command-submit-code" type="submit" class="primary">Подтвердить</button></div>
         </form>
         <p id="command-error" class="notice error" role="alert" hidden></p>
+      </dialog>
+    </section>
+    <section id="plugins" class="page" aria-label="Расширения" hidden>
+      <div class="section-heading plugin-toolbar">
+        <div class="actions" role="group" aria-label="Показать расширения">
+          <button type="button" id="plugin-catalog" class="primary" aria-pressed="true">Каталог</button>
+          <button type="button" id="plugin-installed" aria-pressed="false">Установленные</button>
+        </div>
+        <button type="button" id="plugin-add" class="primary" disabled><span aria-hidden="true">＋</span>Добавить из GitHub</button>
+      </div>
+      <div class="actions plugin-search">
+        <input id="plugin-search" type="search" aria-label="Поиск расширений" placeholder="Название, автор или описание">
+        <button id="plugin-refresh" type="button" class="quiet">Обновить каталог</button>
+      </div>
+      <p id="plugin-status" class="small muted"></p>
+      <p id="plugin-message" class="notice" role="status" hidden></p>
+      <div id="plugin-cards" class="plugin-cards"></div>
+      <dialog id="plugin-dialog" aria-labelledby="plugin-title">
+        <header class="section-heading">
+          <h2 id="plugin-title" tabindex="-1"></h2>
+          <button type="button" class="quiet" id="plugin-close">Закрыть</button>
+        </header>
+        <div id="plugin-content" class="plugin-stack"></div>
+        <p id="plugin-progress" class="notice" role="status" hidden></p>
+        <p id="plugin-error" class="notice error" role="alert" hidden></p>
       </dialog>
     </section>
     <section id="account" class="page" aria-label="Подписка ChatGPT" hidden>

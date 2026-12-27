@@ -1,0 +1,366 @@
+package plugins
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sync"
+	"syscall"
+
+	"github.com/skrashevich/quasar-bridge/internal/localfile"
+)
+
+const registryLimit = 4 << 20
+
+type Package struct {
+	Source
+	Catalog bool `json:"catalog"`
+}
+type Binding struct {
+	Action         string   `json:"action"`
+	Prefixes       []string `json:"prefixes"`
+	ClassifierHint string   `json:"classifier_hint"`
+}
+type Snapshot struct {
+	Package  Package        `json:"source"`
+	Settings map[string]any `json:"settings"`
+	Bindings []Binding      `json:"bindings"`
+	Enabled  bool           `json:"enabled"`
+}
+type Installation struct {
+	Snapshot
+	Instance string    `json:"instance"`
+	Previous *Snapshot `json:"previous,omitempty"`
+}
+type Registry struct {
+	Schema     int            `json:"schema"`
+	Generation uint64         `json:"generation"`
+	Installed  []Installation `json:"installed"`
+}
+
+// The control plane serializes state changes with configuration edits. Runners
+// only take gate, never the configuration lock or a network lock.
+type Store struct {
+	root    string
+	Catalog *Catalog
+	GitHub  *GitHub
+	state   Registry
+	disk    [32]byte
+	Problem string
+	broken  map[string]string
+	gate    sync.Mutex
+	allowed map[string]string
+	running map[string]invocation
+}
+type invocation struct {
+	cancel context.CancelFunc
+	digest string
+}
+
+func Open(configPath string) *Store {
+	dir, err := filepath.Abs(filepath.Dir(configPath))
+	s := &Store{root: filepath.Join(dir, "plugins"), GitHub: NewGitHub(), state: Registry{Schema: 1}, broken: map[string]string{}, running: map[string]invocation{}}
+	s.Catalog = NewCatalog(s.root, s.GitHub)
+	if err != nil {
+		s.Problem = "Не удалось определить каталог состояния."
+	} else if err := s.load(); err != nil {
+		s.Problem = err.Error()
+	}
+	s.activate()
+	return s
+}
+
+func (s *Store) path(name string) string { return filepath.Join(s.root, name) }
+func (s *Store) State() Registry         { return s.state }
+func (s *Store) FreeBytes() int64 {
+	var st syscall.Statfs_t
+	if syscall.Statfs(filepath.Dir(s.root), &st) != nil {
+		return -1
+	}
+	return int64(st.Bavail) * int64(st.Bsize)
+}
+func (s *Store) readRegistry() ([]byte, error) {
+	data, _, err := localfile.Read(s.path("installed.json"), localfile.NoFollow, registryLimit)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+var instanceID = regexp.MustCompile("^[A-Z2-7]{26,64}$")
+
+func (s *Store) load() error {
+	data, err := s.readRegistry()
+	if err != nil {
+		return err
+	}
+	s.disk = sha256.Sum256(data)
+	if data == nil {
+		return nil
+	}
+	var reg Registry
+	invalid := errors.New("Реестр расширений повреждён. Проверьте plugins/installed.json.")
+	if json.Unmarshal(data, &reg, json.RejectUnknownMembers(true)) != nil || reg.Schema != 1 || len(reg.Installed) > 64 {
+		return invalid
+	}
+	seen := map[string]bool{}
+	instances := map[string]bool{}
+	for _, item := range reg.Installed {
+		id := item.Package.Manifest.ID
+		if !instanceID.MatchString(item.Instance) || seen[id] || instances[item.Instance] || !pluginIDRE.MatchString(id) {
+			return invalid
+		}
+		seen[id], instances[item.Instance] = true, true
+		if err := s.verify(item.Snapshot, item.Instance); err != nil {
+			s.broken[id] = err.Error()
+		}
+	}
+	s.state = reg
+	return nil
+}
+
+func digestOf(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
+func settingsBytes(cfg map[string]any) []byte {
+	b, _ := json.Marshal(cfg, json.Deterministic(true))
+	return b
+}
+func (s *Store) configPath(item Installation) string {
+	return filepath.Join(s.root, "settings", item.Instance, digestOf(settingsBytes(item.Settings))+".json")
+}
+func (s *Store) release(p Package) string {
+	return filepath.Join(s.root, "releases", p.Manifest.ID, p.Pin.ManifestSHA256, p.Target)
+}
+func (s *Store) verify(snap Snapshot, instance string) error {
+	p := snap.Package
+	invalid := errors.New("Манифест или файл расширения повреждён либо отсутствует.")
+	raw, err := json.Marshal(p.Manifest)
+	if err != nil || !ValidSHA256(p.Pin.ManifestSHA256) {
+		return invalid
+	}
+	m, err := ParseManifest(raw)
+	if err != nil {
+		return invalid
+	}
+	target, artifact, err := m.SelectArtifact()
+	if err != nil || target != p.Target || artifact != p.Artifact {
+		return invalid
+	}
+	dir := s.release(p)
+	b, _, err := localfile.Read(filepath.Join(dir, "plugin.json"), localfile.NoFollow, 64<<10)
+	if err != nil || digestOf(b) != p.Pin.ManifestSHA256 {
+		return invalid
+	}
+	actual, err := ParseManifest(b)
+	if err != nil {
+		return invalid
+	}
+	a, _ := json.Marshal(actual, json.Deterministic(true))
+	expected, _ := json.Marshal(m, json.Deterministic(true))
+	if !bytes.Equal(a, expected) {
+		return invalid
+	}
+	if err := validateSnapshot(snap); err != nil {
+		return err
+	}
+	cfg, _, err := localfile.Read(s.configPath(Installation{Instance: instance, Snapshot: snap}), localfile.NoFollow, 128<<10)
+	if err != nil || !bytes.Equal(cfg, settingsBytes(snap.Settings)) {
+		return invalid
+	}
+	return checkFile(filepath.Join(dir, "run"), target, artifact)
+}
+
+func checkFile(path, target string, artifact Artifact) error {
+	f, info, err := localfile.Open(path, localfile.NoFollow)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if info.Size() != artifact.Size {
+		return errors.New("Неверный размер программы.")
+	}
+	return artifact.Verify(target, f)
+}
+
+func syncDir(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+func atomicFile(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".pending-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Chmod(mode); err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	// Rename is the commit point. The file is already visible to readers even
+	// if the filesystem cannot flush its directory metadata.
+	if err := syncDir(dir); err != nil {
+		slog.Warn("plugin_directory_sync_failed", "error", err)
+	}
+	return nil
+}
+
+// Stage runs without the configuration lock. No code is executed here.
+func (s *Store) Stage(ctx context.Context, p Package) (string, error) {
+	if s.Catalog.Revoked(p.Artifact.SHA256) {
+		return "", errRevoked
+	}
+	if digestOf(p.Raw) != p.Pin.ManifestSHA256 {
+		return "", errors.New("Хеш манифеста изменился.")
+	}
+	if free := s.FreeBytes(); free >= 0 && free < p.Artifact.Size+(2<<20) {
+		return "", errors.New("Недостаточно свободного места.")
+	}
+	if err := os.MkdirAll(s.path("staging"), 0700); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(s.path("staging"), "install-")
+	if err != nil {
+		return "", err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			os.RemoveAll(stage)
+		}
+	}()
+	path := filepath.Join(stage, "run")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		return "", err
+	}
+	if p.Catalog {
+		err = s.Catalog.Download(ctx, p.Source, f)
+	} else {
+		err = s.GitHub.Download(ctx, p.Source, f)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	if err = atomicFile(filepath.Join(stage, "plugin.json"), p.Raw, 0600); err != nil {
+		return "", err
+	}
+	keep = true
+	return stage, nil
+}
+
+func (s *Store) prepare(item Installation, stage string) error {
+	if stage != "" {
+		dir := s.release(item.Package)
+		if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+			return err
+		}
+		if err := os.Rename(stage, dir); err != nil {
+			// A previous attempt may already have published these immutable bytes.
+			if _, statErr := os.Stat(dir); statErr != nil {
+				return err
+			}
+		} else if err = syncDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(s.root, "data", item.Instance), 0700); err != nil {
+		return err
+	}
+	cfg := s.configPath(item)
+	if err := os.MkdirAll(filepath.Dir(cfg), 0700); err != nil {
+		return err
+	}
+	if err := atomicFile(cfg, settingsBytes(item.Settings), 0600); err != nil {
+		return err
+	}
+	return s.verify(item.Snapshot, item.Instance)
+}
+
+func (s *Store) persist(next Registry) error {
+	raw, err := json.Marshal(next, json.Deterministic(true))
+	if err != nil || len(raw) > registryLimit {
+		return errors.New("Реестр расширений слишком велик.")
+	}
+	prev, err := s.readRegistry()
+	if err != nil || sha256.Sum256(prev) != s.disk {
+		return errors.New("plugin registry changed externally")
+	}
+	if prev != nil {
+		if err = atomicFile(s.path("installed.previous.json"), prev, 0600); err != nil {
+			return err
+		}
+	}
+	if err = atomicFile(s.path("installed.json"), raw, 0600); err != nil {
+		return err
+	}
+	s.state = next
+	s.disk = sha256.Sum256(raw)
+	return nil
+}
+
+func (s *Store) activate() {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.allowed = map[string]string{}
+	for _, i := range s.state.Installed {
+		if i.Enabled && s.broken[i.Package.Manifest.ID] == "" && !s.Catalog.Revoked(i.Package.Artifact.SHA256) {
+			s.allowed[i.Instance] = snapshotKey(i)
+		}
+	}
+	for _, r := range s.running {
+		if s.Catalog.Revoked(r.digest) {
+			r.cancel()
+		}
+	}
+}
+
+func snapshotKey(i Installation) string {
+	data, _ := json.Marshal(i.Snapshot, json.Deterministic(true))
+	return digestOf(data)
+}
+
+func (s *Store) acquire(ctx context.Context, instance, key, digest string) (context.Context, context.CancelFunc, error) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.allowed[instance] != key || s.Catalog.Revoked(digest) {
+		return ctx, nil, errors.New("расширение выключено или изменилось")
+	}
+	if _, ok := s.running[instance]; ok {
+		return ctx, nil, errors.New("расширение занято")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.running[instance] = invocation{cancel: cancel, digest: digest}
+	return ctx, func() { cancel(); s.gate.Lock(); delete(s.running, instance); s.gate.Unlock() }, nil
+}
+
+func (s *Store) RefreshPermissions() { s.activate() }
+func (r Registry) index(id string) int {
+	return slices.IndexFunc(r.Installed, func(i Installation) bool { return i.Package.Manifest.ID == id })
+}
+func newInstance() string                { return rand.Text() }
+func commandID(id, action string) string { return fmt.Sprintf("p.%s.%s", id, action) }

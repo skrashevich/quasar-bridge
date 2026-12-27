@@ -27,6 +27,9 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Test plugin forms and confirmation flows
+        working-directory: scripts/web-screenshots
+        run: node plugins.mjs
       - name: Capture live web panel
         working-directory: scripts/web-screenshots
         run: node capture.mjs "$RUNNER_TEMP/quasar-bridge" "$RUNNER_TEMP/web-panel-screenshots"

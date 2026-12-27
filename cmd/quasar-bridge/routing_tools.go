@@ -45,11 +45,11 @@ func (c *configurationControl) GetRouting(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	active, err := bridge.CompileRouting(c.active.Routing)
+	active, err := bridge.CompileRouting(c.composite(c.active).Routing)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := bridge.CompileRouting(next.Routing)
+	saved, err := bridge.CompileRouting(c.composite(next).Routing)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (c *configurationControl) routingForEdit(ctx context.Context, revision stri
 	if err != nil {
 		return config{}, nil, err
 	}
-	policy, err := bridge.CompileRouting(cfg.Routing)
+	policy, err := bridge.CompileRouting(c.composite(cfg).Routing)
 	if err != nil {
 		return config{}, nil, err
 	}
@@ -174,7 +174,7 @@ func (c *configurationControl) applyRoutingChangesLocked(ctx context.Context, cf
 	if _, err := c.setLocked(ctx, changes, raw); err != nil {
 		return configurationResult{}, err
 	}
-	if err := c.engine.SetRouting(cfg.Routing); err != nil {
+	if err := c.engine.SetRouting(c.composite(cfg).Routing); err != nil {
 		return configurationResult{}, errors.New("routing saved but not applied; reload routing before claiming success")
 	}
 	c.active.Routing = cfg.Routing
@@ -243,11 +243,11 @@ func (c *configurationControl) TestRouting(ctx context.Context, text, wakeWord s
 	if err != nil {
 		return nil, err
 	}
-	active, err := bridge.CompileRouting(c.active.Routing)
+	active, err := bridge.CompileRouting(c.composite(c.active).Routing)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := bridge.CompileRouting(next.Routing)
+	saved, err := bridge.CompileRouting(c.composite(next).Routing)
 	if err != nil {
 		return nil, err
 	}

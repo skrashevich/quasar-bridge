@@ -89,6 +89,7 @@ async function loadRouting() {
   routingView.busy = true;
   showRouting();
   resetRouteTest();
+  plugins.showCommands();
   try {
     routingView.data = await request("api/routing");
     message("routing-message");

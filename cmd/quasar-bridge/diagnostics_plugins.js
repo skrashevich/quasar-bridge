@@ -1,0 +1,644 @@
+"use strict";
+
+const plugins = (() => {
+  const operations = {
+    install: "Установить", configure: "Сохранить настройки", update: "Обновить", rollback: "Откатить",
+    enable: "Включить", disable: "Выключить", remove: "Удалить", purge: "Удалить с данными",
+    move_up: "Поднять в списке", move_down: "Опустить в списке"
+  };
+  let inventory, catalog, planID = "", expiryTimer = 0, busy = false, installedTab = false;
+  let loadNumber = 0, commandLoad = 0;
+
+  function api(path, body) {
+    const options = { mode: "same-origin" };
+    if (body) {
+      options.method = "POST";
+      options.headers = { "Content-Type": "application/json", "X-Quasar-CSRF": inventory.csrf_token };
+      options.body = JSON.stringify(body);
+    }
+    return request("api/plugins/" + path, options, body ? 45000 : 15000);
+  }
+
+  function button(title, action, style = "") {
+    const node = element("button", style, title);
+    node.type = "button";
+    node.addEventListener("click", action);
+    return node;
+  }
+
+  function group(style, ...children) {
+    const node = element("div", style);
+    node.append(...children);
+    return node;
+  }
+
+  const note = text => element("p", "small muted", text);
+  const bytes = n => n < 1024 ? n + " Б" :
+    (n / (n < 1048576 ? 1024 : 1048576)).toLocaleString("ru-RU", {maximumFractionDigits: 2}) + (n < 1048576 ? " КиБ" : " МиБ");
+  const isBuiltin = pin => pin.repository === "builtin/bridge-hello" && !pin.repository_id;
+  const remove = op => op === "remove" || op === "purge";
+
+  // Versions have three unsigned components. Avoid losing precision on long version numbers.
+  function newerVersion(next, previous) {
+    const before = previous.split(".");
+    for (const [i, part] of next.split(".").entries()) {
+      if (part !== before[i]) return part.length === before[i].length ? part > before[i] : part.length > before[i].length;
+    }
+    return false;
+  }
+
+  function catalogEntry(source) {
+    if (!source.catalog) return;
+    return catalog?.entries?.find(card => card.id === source.manifest.id &&
+      card.repository === source.pin.repository && card.repository_id === source.pin.repository_id &&
+      card.owner_id === source.pin.owner_id);
+  }
+
+  function reviewNote(card) {
+    return note([card.review && "Проверка в каталоге — " + card.review, card.pr && "PR №" + card.pr].filter(Boolean).join(" · "));
+  }
+
+  function sourceLabel(source) {
+    if (source.catalog && isBuiltin(source.pin)) return "В комплекте с Bridge";
+    return source.catalog ? "Из каталога" : "Напрямую из GitHub";
+  }
+
+  function network(manifest) {
+    return manifest.uses.network?.length ? "Сеть — " + manifest.uses.network.join(", ") : "Без сети";
+  }
+
+  function sourceDetails(source) {
+    const {manifest, pin, target, artifact} = source;
+    const info = group("plugin-stack",
+      group("plugin-row", element("strong", "", sourceLabel(source)), note([manifest.id, manifest.version, manifest.license].join(" · "))),
+      element("code", "", [pin.repository, pin.tag, pin.commit].filter(Boolean).join(" · ")),
+      element("p", "plugin-value", manifest.summary),
+      note([target, artifact.file, bytes(artifact.size)].join(" · ")),
+      note("По заявлению автора. " + network(manifest) + ". " +
+        (manifest.uses.storage ? "Сохраняет данные на устройстве." : "Не сохраняет данные.")));
+    const card = catalogEntry(source);
+    if (card && card.manifest_sha256 === pin.manifest_sha256 && (card.review || card.pr)) info.append(reviewNote(card));
+    if (!source.catalog) {
+      info.append(element("p", "plugin-warning", "Сторонняя программа вне каталога. Проверьте автора и выбранную версию перед установкой."));
+    }
+    return info;
+  }
+
+  function risk() {
+    const who = inventory.uid === 0 ? "root (UID 0)" : "UID " + inventory.uid;
+    return group("plugin-warning", element("strong", "", "Без изоляции · " + who),
+      "Программа запускается с теми же правами, что и Bridge. Она может читать и менять доступные ему файлы, включая настройки и ключи, и передавать данные по сети. " +
+      "После включения для запуска по фразе или через модель новый код не требуется.");
+  }
+
+  function render() {
+    const cards = byId("plugin-cards");
+    cards.replaceChildren();
+    const installed = inventory?.installed || [];
+    byId("plugin-installed").textContent = "Установленные · " + installed.length;
+    for (const [id, active] of [["plugin-catalog", !installedTab], ["plugin-installed", installedTab]]) {
+      byId(id).setAttribute("aria-pressed", String(active));
+      byId(id).classList.toggle("primary", active);
+    }
+    byId("plugin-refresh").textContent = installedTab ? "Обновить список" : "Обновить каталог";
+    if (!inventory) return;
+    byId("plugin-status").textContent = [
+      !installedTab && catalog?.status, inventory.free_bytes >= 0 && "Свободно на устройстве " + bytes(inventory.free_bytes),
+      installedTab && installed.length > 1 && "При совпадении фраз первым сработает расширение выше в списке."
+    ].filter(Boolean).join(" · ");
+    const query = byId("plugin-search").value.trim().toLocaleLowerCase("ru-RU");
+    const rows = installedTab ? installed : catalog?.entries || [];
+    rows.forEach((item, index) => {
+      const m = installedTab ? item.source.manifest : item;
+      const repo = installedTab ? item.source.pin.repository : item.repository;
+      const current = installed.find(p => p.source.manifest.id === m.id);
+      const example = installedTab && item.bindings?.find(b => b.prefixes?.length)?.prefixes[0];
+      if (![m.name, m.id, repo, m.summary, example].join(" ").toLocaleLowerCase("ru-RU").includes(query)) return;
+      const card = element("article", "surface plugin-card");
+      const badge = current ? (current.problem ? "Недоступно" : current.enabled ? "Включено" : "Выключено") : isBuiltin(item) ? "В комплекте" : "Каталог";
+      const title = group("", element("h3", "plugin-value", m.name), note(repo));
+      card.append(group("plugin-row", title, element("span", current?.enabled && !current.problem ? "badge pending" : "badge", badge)),
+        element("p", "plugin-value", m.summary));
+      if (!installedTab && (item.review || item.pr)) card.append(reviewNote(item));
+      if (current) {
+        const entry = catalogEntry(current.source);
+        if (entry && newerVersion(entry.version, current.source.manifest.version)) {
+          card.append(element("p", "plugin-sample", "Доступно обновление " + current.source.manifest.version + " → " + entry.version));
+        } else if (!installedTab && !entry) {
+          card.append(note("Этот ID уже занят расширением из другого источника."));
+        }
+      }
+      if (example) card.append(element("p", "plugin-sample", "«" + example + "…»"));
+      if (installedTab && item.problem) card.append(element("p", "small error-text", item.problem));
+      const info = installedTab ? [m.version, item.source.target, bytes(item.source.artifact.size)] : [m.version, ...(item.targets || [])];
+      if (installedTab && installed.length > 1) info.unshift("№ " + (index + 1));
+      card.append(group("plugin-row", note(info.join(" · ")), current
+        ? button("Управление", () => manage(current))
+        : button("Подробнее", () => resolve({catalog_id: m.id}))));
+      cards.append(card);
+    });
+    if (!cards.childElementCount) cards.append(element("p", "empty-state", query ? "Ничего не нашли. Измените запрос."
+      : installedTab ? "Выберите расширение в каталоге или добавьте его из GitHub."
+      : "В каталоге пока нет расширений. Обновите каталог или добавьте программу из GitHub."));
+  }
+
+  async function load(refresh = false) {
+    const number = ++loadNumber;
+    byId("plugin-add").disabled = byId("plugin-refresh").disabled = true;
+    byId("plugin-cards").inert = true;
+    message("plugin-message", refresh ? "Обновляем каталог…" : "Загружаем расширения…");
+    try {
+      const data = await api("installed");
+      if (number !== loadNumber) return;
+      inventory = data;
+      const entries = await api(refresh ? "refresh" : "catalog", refresh ? {} : undefined);
+      if (number !== loadNumber) return;
+      catalog = entries;
+      // A refresh can revoke installed packages and change the routing revision.
+      if (refresh) {
+        const latest = await api("installed");
+        if (number !== loadNumber) return;
+        inventory = latest;
+      }
+      message("plugin-message", inventory.problem, Boolean(inventory.problem));
+    } catch (error) {
+      if (number === loadNumber) message("plugin-message", error.message, true);
+    } finally {
+      if (number === loadNumber) {
+        byId("plugin-add").disabled = !inventory;
+        byId("plugin-refresh").disabled = false;
+        byId("plugin-cards").inert = false;
+        render();
+      }
+    }
+  }
+
+  async function showCommands() {
+    const number = ++commandLoad;
+    const list = byId("plugin-commands-list");
+    const section = byId("plugin-commands");
+    section.hidden = true;
+    try {
+      const data = await api("installed");
+      if (number !== commandLoad) return;
+      list.replaceChildren();
+      for (const item of data.installed || []) {
+        if (!item.enabled || item.problem) continue;
+        const manifest = item.source.manifest;
+        for (const binding of item.bindings || []) {
+          const row = element("li", "command-row");
+          const description = ["p." + manifest.id + "." + binding.action, ...(binding.prefixes || []), binding.classifier_hint].filter(Boolean).join(" · ");
+          row.append(group("rule-copy", element("strong", "", manifest.name + " · " + manifest.actions[binding.action].title),
+            element("span", "", description)), button("Настройки", () => {
+            installedTab = true;
+            byId("plugin-search").value = manifest.id;
+            location.hash = "#plugins";
+          }, "quiet"));
+          list.append(row);
+        }
+      }
+      section.hidden = !list.childElementCount;
+    } catch (_) {
+      // Manual routing remains usable on a host without the plugin service.
+    }
+  }
+
+  function show(title, ...nodes) {
+    const dialog = byId("plugin-dialog");
+    clearTimeout(expiryTimer);
+    message("plugin-error");
+    message("plugin-progress");
+    byId("plugin-title").textContent = title;
+    byId("plugin-content").replaceChildren(...nodes);
+    if (!dialog.open) dialog.showModal();
+    byId("plugin-title").focus();
+    dialog.scrollTop = 0;
+  }
+
+  async function run(label, operation) {
+    if (busy) return;
+    busy = true;
+    byId("plugin-content").inert = byId("plugin-close").disabled = true;
+    message("plugin-error");
+    message("plugin-progress", label);
+    try {
+      await operation();
+    } catch (error) {
+      const advice = [409, 410].includes(error.status) ? " Закройте окно, обновите список и составьте план заново." : "";
+      message("plugin-error", error.message + advice, true);
+      byId("plugin-error").scrollIntoView({block: "nearest"});
+    } finally {
+      busy = false;
+      message("plugin-progress");
+      byId("plugin-content").inert = byId("plugin-close").disabled = false;
+      if (state.page !== "plugins") close();
+      else byId("plugin-code")?.focus();
+    }
+  }
+
+  async function cancel() {
+    clearTimeout(expiryTimer);
+    if (!planID) return;
+    const id = planID;
+    planID = "";
+    try { await api("cancel", {plan_id: id}); }
+    catch (error) { if (error.status !== 410) throw error; }
+  }
+
+  function close() {
+    if (busy || !byId("plugin-dialog").open) return;
+    byId("plugin-dialog").close();
+    byId("plugin-content").replaceChildren();
+    cancel().catch(error => message("plugin-message", error.message, true));
+  }
+
+  function form(submit) {
+    const node = element("form", "plugin-stack");
+    node.addEventListener("submit", event => { event.preventDefault(); submit(); });
+    return node;
+  }
+
+  function field(title, input) {
+    const label = element("label", input.type === "checkbox" ? "switch-label" : "");
+    if (input.type === "checkbox") label.append(input, title);
+    else label.append(title, input);
+    return label;
+  }
+
+  function actions(title, back) {
+    const row = group("dialog-actions");
+    if (back) row.append(button("Назад", back, "quiet"));
+    const submit = element("button", "primary", title);
+    submit.type = "submit";
+    row.append(submit);
+    return row;
+  }
+
+  function github() {
+    const repository = element("input");
+    repository.required = true;
+    repository.autocapitalize = "none";
+    repository.spellcheck = false;
+    repository.placeholder = "owner/repo";
+    const mode = element("select");
+    mode.append(new Option("Последний стабильный релиз", "release"), new Option("Текущий коммит основной ветки", "tree"));
+    repository.addEventListener("input", () => { mode.disabled = /\/(releases\/tag|tree)\//.test(repository.value); });
+    const editor = form(() => resolve({repository: repository.value.trim(), tree: !mode.disabled && mode.value === "tree"}));
+    editor.append(field("Публичный репозиторий GitHub", repository),
+      note("Укажите owner/repo или HTTPS-ссылку на репозиторий, релиз или точный коммит (/tree/ и полный SHA)."),
+      field("Если версия не указана", mode), risk(), actions("Разобрать ссылку"));
+    show("Установка из GitHub", editor);
+    repository.focus();
+  }
+
+  function resolve(body, previous) {
+    if (!byId("plugin-dialog").open) show("Выбор расширения", note("Получаем сведения о версии из каталога."));
+    run("Проверяем манифест и платформу…", async () => {
+      const result = await api("resolve", body);
+      if (previous && result.source.manifest.id !== previous.source.manifest.id) {
+        throw new Error("В новой версии изменился ID расширения.");
+      }
+      if (previous && !newerVersion(result.source.manifest.version, previous.source.manifest.version)) {
+        const warning = result.source.manifest.version === previous.source.manifest.version &&
+          result.source.artifact.sha256 !== previous.source.artifact.sha256;
+        if (warning) throw new Error("Содержимое файла изменилось без изменения версии. Обновление остановлено.");
+        show("Нет новой версии", note("Установлена версия " + previous.source.manifest.version + "."),
+          button("Назад", () => manage(previous)));
+        return;
+      }
+      configure(previous ? "update" : "install", result.source, result.source_id, previous);
+    });
+  }
+
+  function setting(spec, value = spec.default) {
+    const node = element(spec.type === "choice" ? "select" : "input");
+    switch (spec.type) {
+      case "choice":
+        for (const option of spec.options) node.append(new Option(option, option));
+        node.value = value;
+        node.required = true;
+        break;
+      case "integer":
+        node.type = "number";
+        node.min = "-2147483648";
+        node.max = "2147483647";
+        node.required = true;
+        node.value = value;
+        break;
+      case "boolean":
+        node.type = "checkbox";
+        node.checked = value;
+        break;
+      default:
+        node.value = value;
+        node.autocomplete = "off";
+    }
+    return node;
+  }
+
+  function actionEditor(id, spec, binding, install, reorder) {
+    const active = element("input");
+    active.type = "checkbox";
+    active.checked = Boolean(binding || install && spec.prefixes?.length);
+    const row = group("plugin-stack plugin-rule");
+    const heading = group("plugin-row", field(element("strong", "", spec.title), active));
+    if (reorder) {
+      const up = button("↑", () => {
+        row.previousElementSibling.before(row);
+        reorder();
+        active.focus();
+      }, "plugin-up");
+      const down = button("↓", () => {
+        row.nextElementSibling.after(row);
+        reorder();
+        active.focus();
+      }, "plugin-down");
+      up.setAttribute("aria-label", "Выше — " + spec.title);
+      down.setAttribute("aria-label", "Ниже — " + spec.title);
+      heading.append(group("actions", up, down));
+    }
+    const prefixes = element("textarea");
+    prefixes.rows = 2;
+    prefixes.value = (binding?.prefixes || spec.prefixes || []).join("\n");
+    const ai = element("input");
+    ai.type = "checkbox";
+    ai.checked = Boolean(binding?.classifier_hint);
+    const hint = element("textarea");
+    hint.rows = 2;
+    hint.value = binding?.classifier_hint || spec.classifier_hint || "";
+    const hintLabel = field("Подсказка для классификатора", hint);
+    const update = () => {
+      hintLabel.hidden = !ai.checked;
+      prefixes.disabled = ai.disabled = !active.checked;
+      hint.disabled = !active.checked || !ai.checked;
+      hint.required = ai.checked;
+    };
+    active.addEventListener("change", update);
+    ai.addEventListener("change", update);
+    update();
+    row.append(heading, note("Пример — «" + spec.example + "»"));
+    if (spec.effect === "write") row.append(element("p", "small error-text", "Это действие может изменить данные или состояние устройства."));
+    row.append(field("Начало фразы, по одному варианту на строку", prefixes));
+    if (spec.classifier_hint) row.append(element("p", "small plugin-value", "Подсказка автора — " + spec.classifier_hint));
+    row.append(field("Разрешить выбор моделью", ai), hintLabel);
+    row.readBinding = () => active.checked ? [{
+      action: id, prefixes: prefixes.value.split("\n").map(s => s.trim()).filter(Boolean),
+      classifier_hint: ai.checked ? hint.value.trim() : ""
+    }] : [];
+    return row;
+  }
+
+  function configure(operation, source, sourceID, previous) {
+    const m = source.manifest;
+    const settings = new Map();
+    const rules = group("plugin-stack");
+    const editor = form(() => {
+      const values = Array.from(settings, ([id, input]) => [id,
+        input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]);
+      const bindings = Array.from(rules.children).flatMap(row => row.readBinding());
+      review(operation, m.id, reopen, {source_id: sourceID, settings: Object.fromEntries(values), bindings});
+    });
+    const reopen = () => show(m.name, editor);
+    editor.append(sourceDetails(source));
+    if (operation === "update") {
+      const old = previous.source.manifest;
+      const lost = previous.bindings.filter(b => !Object.hasOwn(m.actions, b.action)).map(b => old.actions[b.action].title);
+      editor.append(element("p", "notice", "Обновление с версии " + old.version + " до " + m.version + ". " +
+        "Новые действия выключены." + (lost.length ? " Больше недоступны — " + lost.join(", ") + "." : "")));
+    }
+    if (Object.keys(m.settings || {}).length) {
+      editor.append(element("h3", "", "Настройки"), note("Значения хранятся открыто. Не вводите пароли и ключи доступа."));
+      for (const [id, spec] of Object.entries(m.settings)) {
+        const value = Object.hasOwn(previous?.settings || {}, id) ? previous.settings[id] : spec.default;
+        const input = setting(spec, value);
+        settings.set(id, input);
+        editor.append(field(spec.label, input));
+      }
+    }
+    editor.append(element("h3", "", "Действия и фразы"),
+      note("Порядок действий важен при совпадении фраз. " + (inventory.classifier_enabled
+        ? "Классификатор включён." : "Выбор моделью будет работать только после включения классификатора в разделе «Маршрутизация».")));
+    const saved = new Map((previous?.bindings || []).map(b => [b.action, b]));
+    const ids = [...new Set([...saved.keys(), ...Object.keys(m.actions)])].filter(id => Object.hasOwn(m.actions, id));
+    const reorder = () => {
+      for (const row of rules.children) {
+        row.querySelector(".plugin-up").disabled = row === rules.firstElementChild;
+        row.querySelector(".plugin-down").disabled = row === rules.lastElementChild;
+      }
+    };
+    for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder));
+    if (ids.length > 1) reorder();
+    editor.append(rules, actions("Посмотреть план", previous ? () => manage(previous) : close));
+    reopen();
+  }
+
+  function summary(item) {
+    const m = item.source.manifest;
+    const info = group("plugin-stack");
+    const settings = Object.entries(item.settings || {}).map(([id, value]) =>
+      (Object.hasOwn(m.settings || {}, id) ? m.settings[id].label : id) + " — " + (typeof value === "boolean" ? value ? "да" : "нет" : JSON.stringify(value)));
+    if (settings.length) info.append(element("p", "plugin-value", settings.join("\n")));
+    for (const b of item.bindings || []) {
+      const action = Object.hasOwn(m.actions || {}, b.action) ? m.actions[b.action] : {title: b.action};
+      const details = [...(b.prefixes || []).map(s => "«" + s + "»"), b.classifier_hint ? "Модель — " + b.classifier_hint : "Выбор моделью выключен"];
+      const row = group("plugin-sample", element("strong", "", action.title + (action.effect === "write" ? " · Изменяет данные" : "")),
+        element("div", "small plugin-value", details.join(" · ")));
+      info.append(row);
+    }
+    if (!item.bindings?.length) info.append(note("Нет выбранных действий."));
+    return info;
+  }
+
+  function manage(item) {
+    const {source} = item;
+    const {manifest, pin} = source;
+    const index = inventory.installed.indexOf(item);
+    const op = name => button(operations[name], () => review(name, manifest.id, () => manage(item)), remove(name) ? "quiet error-text" : "");
+    const controls = group("actions",
+      button("Настройки", () => configure("configure", source, undefined, item), "primary"),
+      op(item.enabled ? "disable" : "enable"),
+      button("Обновить", () => resolve(source.catalog ? {catalog_id: manifest.id}
+        : {repository: pin.repository, tree: Boolean(pin.commit && !pin.tag)}, item)));
+    const entry = catalogEntry(source);
+    if (item.previous) controls.append(op("rollback"));
+    if (index > 0) controls.append(op("move_up"));
+    if (index < inventory.installed.length - 1) controls.append(op("move_down"));
+    const info = group("plugin-stack", sourceDetails(source));
+    if (item.problem) info.append(element("p", "notice error", item.problem));
+    if (entry && newerVersion(entry.version, manifest.version)) info.append(element("p", "plugin-sample", "Доступно обновление до " + entry.version));
+    info.append(note([item.enabled ? "Включено" : "Выключено", item.previous && "Можно вернуть версию " + item.previous.source.manifest.version].filter(Boolean).join(" · ")),
+      controls, summary(item));
+    if (item.enabled && !item.problem) info.append(preview(item));
+    info.append(group("dialog-actions", op("remove"), op("purge")));
+    show(manifest.name, info);
+  }
+
+  function preview(item, id) {
+    const phrase = element("input");
+    phrase.required = true;
+    phrase.maxLength = 8000;
+    phrase.value = item.bindings?.find(b => b.prefixes?.length)?.prefixes[0] || "";
+    const result = element("p", "notice");
+    result.hidden = true;
+    result.setAttribute("role", "status");
+    phrase.addEventListener("input", () => { result.hidden = true; });
+    const test = form(() => run("Проверяем совпадение…", async () => {
+      result.hidden = true;
+      const text = phrase.value.trim();
+      const decision = id ? await api("preview", {plan_id: id, text}) : (await post("api/route", {text})).active;
+      result.textContent = [routeName(decision.route, decision.command), decision.rule && decision.rule !== decision.command && ruleLabel(decision.rule),
+        sourceNames[decision.source] || decision.source].filter(Boolean).join(" · ");
+      result.hidden = false;
+    }));
+    test.classList.add("plugin-preview");
+    const submit = element("button", "", "Проверить маршрут");
+    submit.type = "submit";
+    test.append(group("actions", field("Пробная фраза", phrase), submit), note("Проверка не запускает программу и не вызывает модель."), result);
+    return test;
+  }
+
+  function review(operation, id, back, fields = {}) {
+    const edit = {operation, id, generation: inventory.generation, routing_revision: inventory.routing_revision, ...fields};
+    const returnToEditor = () => run("Отменяем план…", async () => { await cancel(); back(); });
+    run("Проверяем план…", async () => {
+      const plan = await api("plan", edit);
+      planID = plan.plan_id;
+      const item = plan.installation;
+      const {source} = item;
+      const old = inventory.installed.find(p => p.source.manifest.id === id);
+      const info = group("plugin-stack", sourceDetails(source));
+      if (remove(operation)) {
+        info.append(element("p", "notice error", operation === "purge"
+          ? "Программа, настройки и все её данные будут удалены без возможности восстановления."
+          : "Программа и настройки будут удалены. Данные останутся на устройстве. Новая установка получит отдельный каталог данных."));
+      } else if (operation === "disable") {
+        info.append(element("p", "notice", "Фразы и выбор моделью перестанут вызывать это расширение. Настройки и данные сохранятся."));
+      } else {
+        if (operation === "rollback") info.append(note("Вернутся прежние настройки и фразы. Изменения в данных сохранятся."));
+        if (operation === "move_up" || operation === "move_down") {
+          const index = inventory.installed.indexOf(old);
+          const other = index + (operation === "move_up" ? -1 : 1);
+          info.append(note("Новое место в списке — " + (other + 1) + ". Поменяется местами с «" + inventory.installed[other].source.manifest.name + "»."));
+        }
+        if (old && ["configure", "update", "rollback"].includes(operation)) {
+          const details = element("details", "raw-state");
+          details.append(element("summary", "", "До изменения · " + old.source.manifest.version), sourceDetails(old.source), summary(old));
+          info.append(details);
+        }
+        info.append(note(plan.free_bytes >= 0 ? "Свободно " + bytes(plan.free_bytes) : "Свободное место неизвестно"),
+          group("small", "SHA-256 программы", element("code", "", source.artifact.sha256)),
+          group("small", "SHA-256 манифеста", element("code", "", source.pin.manifest_sha256)),
+          element("h3", "", item.enabled ? "Расширение будет включено" : "Расширение будет выключено"), summary(item));
+        if (item.enabled) info.append(preview(item, planID));
+      }
+      for (const text of new Set(plan.warnings)) info.append(element("p", "notice", text));
+      const trust = element("input");
+      trust.type = "checkbox";
+      const accept = form(() => challenge(plan, trust.checked, false, returnToEditor));
+      if (!remove(operation) && operation !== "disable") {
+        trust.required = true;
+        accept.append(risk(), field(source.catalog ? "Я доверяю этой версии и разрешаю запуск с правами Bridge"
+          : "Я доверяю автору этой версии вне каталога и разрешаю запуск с правами Bridge", trust));
+      }
+      const controls = actions("Получить код", returnToEditor);
+      controls.lastElementChild.before(button("Получить код на устройстве", () => {
+        if (accept.reportValidity()) challenge(plan, trust.checked, true, returnToEditor);
+      }));
+      accept.append(note("Колонка произнесёт код вслух. Если колонка недоступна, получите код на устройстве через терминал."), controls);
+      show(operations[operation] + " · " + source.manifest.name, info, accept);
+    });
+  }
+
+  function challenge(plan, trust, local, back) {
+    run("Запрашиваем код…", async () => {
+      const ticket = await api("challenge", {plan_id: plan.plan_id, trust, local});
+      const {manifest, pin} = plan.installation.source;
+      const code = element("input");
+      code.id = "plugin-code";
+      code.type = "text";
+      code.inputMode = "numeric";
+      code.pattern = "[0-9]{3}";
+      code.maxLength = 3;
+      code.required = true;
+      code.autocomplete = "off";
+      const editor = form(() => run("Подтверждаем план…", async () => {
+        const value = code.value;
+        code.value = "";
+        const job = await api("confirm", {challenge_id: ticket.challenge_id, code: value});
+        planID = "";
+        await watch(job.job_id, plan);
+      }));
+      const help = note("Код действует " + ticket.expires_in + " с.");
+      editor.append(element("strong", "", operations[plan.operation] + " · " + manifest.name + " · " + manifest.version),
+        element("code", "", pin.repository));
+      if (ticket.local) {
+        editor.append(element("p", "", "На устройстве с Bridge выполните команду, указав путь к его конфигурации."),
+          element("code", "plugin-sample", "quasar-bridge -config /path/to/config.json -plugin-approval"),
+          note("На колонке из каталога $QUASAR_DATA_DIR"),
+          element("code", "plugin-sample", "./app/bin/quasar-bridge -plugin-approval"),
+          note("Сверьте номер плана и SHA-256 с выводом команды."),
+          element("code", "", plan.plan_id + "\n" + plan.installation.source.artifact.sha256));
+      } else editor.append(element("p", "", "Введите три цифры, которые произнесла колонка."));
+      const controls = actions("Подтвердить", back);
+      editor.append(field("Код подтверждения", code), help, controls);
+      show(ticket.local ? "Код на устройстве" : "Код с колонки", editor);
+      expiryTimer = setTimeout(() => {
+        controls.lastElementChild.disabled = true;
+        help.textContent = "Код истёк. Вернитесь назад и запросите новый.";
+      }, ticket.expires_in * 1000);
+    });
+  }
+
+  async function watch(id, plan) {
+    const retry = button("Проверить состояние", () => run("Проверяем состояние…", () => watch(id, plan)));
+    show("Применение изменений", note("План подтверждён. Проверить состояние можно без повторного ввода кода."), retry);
+    message("plugin-progress", "Применяем изменения…");
+    for (let i = 0; i < 120; i++) {
+      const job = await api("jobs/" + encodeURIComponent(id));
+      if (job.status === "running") {
+        await new Promise(resolve => setTimeout(resolve, 750));
+        continue;
+      }
+      if (job.status === "failed") {
+        show("Не удалось применить изменения", element("p", "notice error", job.error || "Проверьте журнал событий."));
+        await load();
+        return;
+      }
+      if (job.status !== "done") throw new Error("Неизвестное состояние операции.");
+      installedTab = true;
+      byId("plugin-search").value = "";
+      const item = plan.installation;
+      const content = group("plugin-stack", element("strong", "", item.source.manifest.name + " · " + item.source.manifest.version));
+      if (remove(plan.operation)) content.append(note(plan.operation === "purge" ? "Расширение и данные удалены." : "Расширение удалено. Данные сохранены."));
+      else {
+        content.append(note(item.enabled ? "Расширение включено." : "Расширение выключено."), summary(item));
+        if (item.enabled) content.append(preview(item));
+      }
+      if (job.error) content.append(element("p", "notice error", job.error));
+      const logs = element("a", "text-link", "Журнал событий");
+      logs.href = "#logs";
+      content.append(group("dialog-actions", logs, button("Готово", close, "primary")));
+      show("Изменения применены", content);
+      await load();
+      return;
+    }
+    throw new Error("Задача ещё выполняется. Проверьте её состояние позже.");
+  }
+
+  function setup() {
+    byId("plugin-add").addEventListener("click", github);
+    byId("plugin-refresh").addEventListener("click", () => load(!installedTab));
+    byId("plugin-search").addEventListener("input", render);
+    for (const id of ["plugin-installed", "plugin-catalog"]) {
+      byId(id).addEventListener("click", () => {
+        installedTab = id === "plugin-installed";
+        byId("plugin-search").value = "";
+        render();
+      });
+    }
+    byId("plugin-close").addEventListener("click", close);
+    byId("plugin-dialog").addEventListener("cancel", event => { event.preventDefault(); close(); });
+  }
+
+  return {setup, close, load, showCommands};
+})();

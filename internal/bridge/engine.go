@@ -276,8 +276,13 @@ func (e *Engine) SetRouting(cfg RoutingConfig) error {
 	if err != nil {
 		return err
 	}
-	e.routing.Store(p)
+	e.PublishRouting(p)
 	return nil
+}
+
+// PublishRouting commits an already validated policy without fallible work.
+func (e *Engine) PublishRouting(p *RoutingPolicy) {
+	e.routing.Store(p)
 }
 func (e *Engine) policy() *RoutingPolicy {
 	if p := e.routing.Load(); p != nil {

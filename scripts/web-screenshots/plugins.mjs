@@ -1,0 +1,140 @@
+// Run with "node plugins.mjs" after npm ci. All requests are handled locally.
+// No Bridge, network access, speaker or real executable is needed for this test.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
+
+const assets = new URL("../../cmd/quasar-bridge/", import.meta.url);
+const manifest = JSON.parse(await readFile(new URL("../../plugins/template/sh/plugin.json", import.meta.url)));
+manifest.settings = {
+  constructor: {type:"string", label:"Метка", default:"Без метки"},
+  enabled: {type:"boolean", label:"Показывать имя", default:true},
+  who: {type:"string", label:"Имя", default:"Гость"},
+  count: {type:"integer", label:"Повторов", default:2},
+  mode: {type:"choice", label:"Стиль", options:["Коротко", "Подробно"], default:"Коротко"}
+};
+manifest.summary = '<img src="x" onerror="alert(1)">';
+manifest.actions.hello.classifier_hint = "Поздороваться по просьбе пользователя";
+const source = {manifest, target:"linux-sh", artifact:manifest.artifacts["linux-sh"], catalog:true,
+  pin:{repository:"builtin/bridge-hello", tag:"v1.0.0", manifest_sha256:"a".repeat(64)}};
+const catalog = {entries:[{...manifest, repository:source.pin.repository, targets:["linux-sh"], review:"Сборка проверена", pr:77}], status:"Встроенный пример"};
+const inventory = {csrf_token:"session", uid:0, installed:[], generation:1, routing_revision:"v1", free_bytes:1048576};
+let plan, challenge, polls = 0, cancels = 0;
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({viewport:{width:375, height:720}, colorScheme:"dark"});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error));
+  page.setDefaultTimeout(4500);
+  await page.route("**/*", async route => {
+    const req = route.request();
+    const file = new URL(req.url()).pathname.slice("/diagnostics/".length);
+    if (!file || /\.(css|js)$/.test(file)) {
+      const name = !file ? "diagnostics.html" : file.startsWith("app.") ? file.replace("app.", "diagnostics.") : "diagnostics_" + file;
+      return route.fulfill({path:new URL(name, assets).pathname});
+    }
+    const body = req.postDataJSON();
+    if (req.method() === "POST") assert.equal(req.headers()["x-quasar-csrf"], inventory.csrf_token);
+    const reply = json => route.fulfill({json});
+    switch (file) {
+      case "api/status": return reply({});
+      case "api/config": return reply({settings:[]});
+      case "api/plugins/installed": return reply(inventory);
+      case "api/plugins/catalog": return reply(catalog);
+      case "api/plugins/resolve":
+        source.catalog = Boolean(body.catalog_id);
+        source.pin.repository = body.repository || "builtin/bridge-hello";
+        return reply({source, source_id:"source"});
+      case "api/plugins/plan":
+        assert.equal(body.routing_revision, inventory.routing_revision);
+        assert.equal(body.generation, inventory.generation);
+        plan = {plan_id:"plan", operation:body.operation, installation:{source, enabled:true,
+          bindings:body.bindings, settings:body.settings}, free_bytes:inventory.free_bytes, warnings:[]};
+        return reply(plan);
+      case "api/plugins/preview":
+        assert.equal(body.plan_id, plan.plan_id);
+        return reply({route:"command", command:"p.bridge-hello.hello", source:"rule"});
+      case "api/plugins/challenge":
+        challenge = body;
+        return reply({challenge_id:"ticket", expires_in:90, local:body.local});
+      case "api/plugins/cancel":
+        cancels++;
+        return reply({status:"cancelled"});
+      case "api/plugins/confirm":
+        assert.deepEqual(body, {challenge_id:"ticket", code:"123"});
+        return reply({job_id:"job"});
+      case "api/plugins/jobs/job":
+        if (!polls++) return reply({status:"running"});
+        inventory.installed = [structuredClone(plan.installation)];
+        catalog.entries[0].version = "1.1.0";
+        source.manifest.version = "1.1.0";
+        source.manifest.actions.next = {title:"Новое действие", prefixes:["новая фраза"], effect:"write", example:"Новая фраза"};
+        return reply({status:"done"});
+      default: throw Error("Unexpected request " + file);
+    }
+  });
+  const click = name => page.getByRole("button", {name, exact:true}).click();
+  const dialog = page.getByRole("dialog");
+  const fits = async () => assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.goto("http://localhost:18443/diagnostics/#plugins");
+  await page.getByText(/Сборка проверена .* PR №77/).waitFor();
+  await click("Добавить из GitHub");
+  await dialog.getByLabel("Публичный репозиторий").fill("builtin/bridge-hello");
+  await click("Разобрать ссылку");
+  await dialog.getByText(/Сторонняя программа/).waitFor();
+  await dialog.getByText("Напрямую из GitHub").waitFor();
+  await click("Посмотреть план");
+  await click("Получить код");
+  assert.equal(challenge, undefined);
+  await dialog.getByLabel(/Я доверяю автору/).check();
+  await click("Получить код");
+  await dialog.getByLabel("Код подтверждения").waitFor();
+  assert.equal(challenge.local, false);
+  await click("Закрыть");
+  await click("Подробнее");
+  await dialog.getByLabel("Имя", {exact:true}).fill("Алиса");
+  await dialog.getByLabel("Показывать имя").uncheck();
+  await dialog.getByLabel("Стиль").selectOption("Подробно");
+  await dialog.getByLabel("Повторов").fill("3");
+  await dialog.getByLabel(/Разрешить выбор моделью/).first().check();
+  await click("Ниже — Поздороваться");
+  await fits();
+  await click("Посмотреть план");
+  await click("Проверить маршрут");
+  await dialog.getByText(/p.bridge-hello.hello/).waitFor();
+  assert.equal(cancels, 1);
+  assert.equal(plan.installation.bindings[0].action, "bye");
+  assert.equal(plan.installation.bindings[1].classifier_hint, manifest.actions.hello.classifier_hint);
+  assert.deepEqual(plan.installation.settings, {constructor:"Без метки", enabled:false, who:"Алиса", count:3, mode:"Подробно"});
+  assert.equal(await dialog.locator("img").count(), 0);
+  await dialog.getByText(/Без изоляции · root/).waitFor();
+  await fits();
+  await dialog.getByLabel(/Я доверяю этой версии/).check();
+  await click("Получить код на устройстве");
+  await dialog.getByText(/-config .* -plugin-approval/).waitFor();
+  assert.deepEqual(challenge, {trust:true, plan_id:"plan", local:true});
+  await dialog.getByLabel("Код подтверждения").fill("123");
+  await fits();
+  await click("Подтвердить");
+  await click("Готово");
+  await page.getByText("Доступно обновление 1.0.0 → 1.1.0").waitFor();
+  await click("Управление");
+  await fits();
+  await click("Обновить");
+  assert.equal(await dialog.getByLabel("Новое действие", {exact:true}).isChecked(), false);
+  assert.equal(await dialog.getByLabel("Метка").inputValue(), "Без метки");
+  await click("Посмотреть план");
+  await dialog.getByLabel(/Я доверяю этой версии/).waitFor();
+  assert.equal(plan.operation, "update");
+  assert.deepEqual(plan.installation.bindings, inventory.installed[0].bindings);
+  assert.deepEqual(plan.installation.settings, inventory.installed[0].settings);
+  await click("Закрыть");
+  await click("Управление");
+  await click("Удалить с данными");
+  await dialog.getByText(/без возможности восстановления/).waitFor();
+  await click("Закрыть");
+  assert.deepEqual(errors, []);
+  console.log("Extensions panel checks passed");
+} finally {
+  await browser.close();
+}

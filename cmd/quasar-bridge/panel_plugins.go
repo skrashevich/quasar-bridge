@@ -1,0 +1,386 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/skrashevich/quasar-bridge/internal/plugins"
+)
+
+var errPluginCleanup = errors.New("Изменения применены, но часть файлов не удалось удалить. Проверьте журнал.")
+
+const pluginPrefix = "/diagnostics/api/plugins"
+const pluginTTL = 10 * time.Minute
+
+type pluginPanel struct {
+	c        *configurationControl
+	store    *plugins.Store
+	secret   []byte
+	fetch    chan struct{}
+	mu       sync.Mutex
+	sessions map[string]*pluginSession
+	working  bool
+}
+type pluginSession struct {
+	until     time.Time
+	sourceID  string
+	source    plugins.Package
+	plan      *pendingInstall
+	challenge string
+	job       *pluginJob
+}
+
+type pendingInstall struct {
+	*plugins.Plan
+	ID       string `json:"plan_id"`
+	revision string
+	expires  time.Time
+}
+type pluginJob struct {
+	ID     string `json:"job_id"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+func newPluginPanel(c *configurationControl) *pluginPanel {
+	p := &pluginPanel{c: c, store: plugins.Open(c.path), secret: []byte(rand.Text()), fetch: make(chan struct{}, 2), sessions: map[string]*pluginSession{}}
+	if p.store.Problem != "" {
+		slog.Warn("plugins_registry_unavailable", "error", p.store.Problem)
+	}
+	for _, item := range p.store.State().Installed {
+		if problem := p.store.ProblemFor(c.active.Routing, item); problem != "" {
+			slog.Warn("plugin_unavailable", "plugin", item.Package.Manifest.ID, "error", problem)
+		}
+	}
+	return p
+}
+func (c *configurationControl) composite(cfg config) config {
+	if c.plugins != nil {
+		cfg.Routing = c.plugins.store.Compose(cfg.Routing)
+	}
+	return cfg
+}
+
+func (p *pluginPanel) register(register func(string, http.HandlerFunc)) {
+	for _, method := range []string{"GET", "POST"} {
+		register(method+" "+pluginPrefix+"/{action}", p.handle)
+	}
+	register("GET "+pluginPrefix+"/jobs/{job}", p.handle)
+}
+
+func (p *pluginPanel) inventory(token string) any {
+	p.c.mu.Lock()
+	defer p.c.mu.Unlock()
+	type entry struct {
+		plugins.Installation
+		Problem string `json:"problem,omitempty"`
+	}
+	reg := p.store.State()
+	list := make([]entry, 0, len(reg.Installed))
+	for _, i := range reg.Installed {
+		list = append(list, entry{Installation: i, Problem: p.store.ProblemFor(p.c.active.Routing, i)})
+	}
+	return map[string]any{"csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
+}
+func (p *pluginPanel) catalog() any {
+	return map[string]any{"entries": p.store.Catalog.List(), "status": p.store.Catalog.Status()}
+}
+
+func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	sites := r.Header.Values("Sec-Fetch-Site")
+	if len(sites) > 1 || len(sites) == 1 && sites[0] != "same-origin" {
+		writeDiagnosticError(w, 403, "Откройте раздел расширений из панели Bridge.")
+		return
+	}
+	token := panelFormToken(w, r, p.secret, "quasar_plugin_session", pluginPrefix)
+	action := r.PathValue("action")
+	if r.Method == http.MethodGet {
+		switch action {
+		case "installed":
+			writeDiagnosticJSON(w, 200, p.inventory(token))
+		case "catalog":
+			writeDiagnosticJSON(w, 200, p.catalog())
+		default:
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			s := p.sessions[token]
+			if s == nil || s.job == nil || s.job.ID != r.PathValue("job") || time.Now().After(s.until) {
+				writeDiagnosticError(w, 404, "Задача не найдена.")
+				return
+			}
+			writeDiagnosticJSON(w, 200, *s.job)
+		}
+		return
+	}
+	headers := r.Header.Values("X-Quasar-CSRF")
+	if token == "" || r.Header.Get("Origin") != diagnosticOrigin(r) || len(headers) != 1 || !hmac.Equal([]byte(token), []byte(headers[0])) {
+		writeDiagnosticError(w, 403, "Обновите страницу расширений.")
+		return
+	}
+	if action == "resolve" || action == "refresh" {
+		select {
+		case p.fetch <- struct{}{}:
+			defer func() { <-p.fetch }()
+		default:
+			writeDiagnosticError(w, 429, "Уже идёт загрузка.")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		defer cancel()
+		if action == "refresh" {
+			if !readDiagnosticJSON(w, r, &struct{}{}) {
+				return
+			}
+			if err := p.store.Catalog.Refresh(ctx); err != nil {
+				writeDiagnosticResult(w, nil, err)
+				return
+			}
+			p.c.mu.Lock()
+			p.store.RefreshPermissions()
+			err := p.c.engine.SetRouting(p.c.composite(p.c.active).Routing)
+			p.c.mu.Unlock()
+			writeDiagnosticResult(w, p.catalog(), err)
+			return
+		}
+		var body struct {
+			Repository string `json:"repository"`
+			Tree       bool   `json:"tree"`
+			CatalogID  string `json:"catalog_id"`
+		}
+		if !readDiagnosticJSON(w, r, &body) {
+			return
+		}
+		if (body.Repository == "") == (body.CatalogID == "") || body.Tree && body.CatalogID != "" {
+			writeDiagnosticError(w, 400, "Выберите один источник.")
+			return
+		}
+		pkg := plugins.Package{Catalog: body.CatalogID != ""}
+		var err error
+		if pkg.Catalog {
+			pkg.Source, err = p.store.Catalog.Resolve(ctx, body.CatalogID)
+		} else {
+			pkg.Source, err = p.store.GitHub.Resolve(ctx, body.Repository, body.Tree)
+		}
+		if err != nil {
+			writeDiagnosticResult(w, nil, err)
+			return
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		s := p.session(token)
+		if s == nil {
+			writeDiagnosticError(w, 429, "Слишком много открытых планов.")
+			return
+		}
+		s.sourceID = rand.Text()
+		s.source = pkg
+		writeDiagnosticJSON(w, 200, map[string]any{"source_id": s.sourceID, "source": pkg})
+		return
+	}
+	// Decode first so a stalled client never holds a session or config lock.
+	var edit plugins.Edit
+	var request struct {
+		PlanID string `json:"plan_id"`
+		Text   string `json:"text,omitempty"`
+		Trust  bool   `json:"trust,omitzero"`
+		Local  bool   `json:"local,omitzero"`
+	}
+	var confirm struct {
+		ChallengeID string `json:"challenge_id"`
+		Code        string `json:"code"`
+	}
+	var target any = &request
+	if action == "plan" {
+		target = &edit
+	} else if action == "confirm" {
+		target = &confirm
+	}
+	if !readDiagnosticJSON(w, r, target) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.session(token)
+	if s == nil {
+		writeDiagnosticError(w, 429, "Слишком много открытых планов.")
+		return
+	}
+	if action == "plan" {
+		var pkg plugins.Package
+		if edit.Operation == "install" || edit.Operation == "update" {
+			if edit.SourceID == "" || s.sourceID != edit.SourceID {
+				writeDiagnosticError(w, 410, "Выберите пакет заново.")
+				return
+			}
+			pkg = s.source
+		}
+		plan, err := p.makePlan(r.Context(), edit, pkg)
+		if err != nil {
+			pluginError(w, err)
+			return
+		}
+		s.plan = plan
+		writeDiagnosticJSON(w, 200, plan)
+		return
+	}
+	if action == "confirm" && s.job != nil && s.challenge == confirm.ChallengeID {
+		writeDiagnosticJSON(w, 200, *s.job)
+		return
+	}
+	plan := s.plan
+	if plan == nil || time.Now().After(plan.expires) || action != "confirm" && request.PlanID != plan.ID {
+		writeDiagnosticError(w, 410, "Откройте план установки заново.")
+		return
+	}
+	switch action {
+	case "preview":
+		if validDiagnosticText(w, request.Text) {
+			writeDiagnosticJSON(w, 200, plan.Policy.Preview(request.Text, ""))
+		}
+	case "challenge":
+		if !request.Trust && !plan.Removes() && plan.Operation != "disable" {
+			writeDiagnosticError(w, 400, "Подтвердите доверие к автору программы.")
+			return
+		}
+		if p.working {
+			writeDiagnosticError(w, 409, "Дождитесь завершения текущей операции.")
+			return
+		}
+		// Audio playback can take seconds. Other sessions can still view inventory.
+		p.mu.Unlock()
+		ticket, err := p.challenge(r.Context(), token, plan, request.Local)
+		p.mu.Lock()
+		if err != nil {
+			writeApprovalError(w, err)
+			return
+		}
+		writeDiagnosticJSON(w, 200, struct {
+			commandTicket
+			Local bool `json:"local"`
+		}{commandTicket: ticket, Local: request.Local})
+	case "cancel":
+		p.cancelChallenge(token, plan.ID)
+		s.plan = nil
+		writeDiagnosticJSON(w, 200, map[string]string{"status": "cancelled"})
+	case "confirm":
+		if p.working {
+			writeDiagnosticError(w, 409, "Дождитесь завершения текущей операции.")
+			return
+		}
+		approved, err := p.c.approvals.finish(p.c.path, token, confirm.ChallengeID, confirm.Code, false)
+		if err != nil {
+			writeApprovalError(w, err)
+			return
+		}
+		if approved.ID != plan.ID || approved.Action != "plugin" && approved.Action != "plugin-local" {
+			writeApprovalError(w, errExpiredChallenge)
+			return
+		}
+		if approved.Action == "plugin-local" {
+			os.Remove(p.c.path + ".plugin-approval")
+		}
+		job := &pluginJob{ID: rand.Text(), Status: "running"}
+		s.plan = nil
+		s.job = job
+		s.challenge = confirm.ChallengeID
+		p.working = true
+		go p.execute(job, plan)
+		writeDiagnosticJSON(w, 202, *job)
+	default:
+		writeDiagnosticError(w, 404, "Неизвестное действие.")
+	}
+}
+
+func (p *pluginPanel) session(token string) *pluginSession {
+	now := time.Now()
+	for k, s := range p.sessions {
+		if now.After(s.until) {
+			delete(p.sessions, k)
+		}
+	}
+	s := p.sessions[token]
+	if s == nil {
+		if len(p.sessions) >= 16 {
+			return nil
+		}
+		s = &pluginSession{}
+		p.sessions[token] = s
+	}
+	s.until = now.Add(pluginTTL)
+	return s
+}
+
+func pluginError(w http.ResponseWriter, err error) {
+	if errors.Is(err, plugins.ErrChanged) {
+		writeDiagnosticError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDiagnosticResult(w, nil, err)
+}
+
+func (p *pluginPanel) makePlan(ctx context.Context, e plugins.Edit, pkg plugins.Package) (*pendingInstall, error) {
+	p.c.mu.Lock()
+	defer p.c.mu.Unlock()
+	cfg, _, err := p.c.routingForEdit(ctx, e.RoutingRevision)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := p.store.Plan(cfg.Routing, e, pkg)
+	if err != nil {
+		return nil, err
+	}
+	return &pendingInstall{ID: rand.Text(), Plan: plan, revision: e.RoutingRevision, expires: time.Now().Add(pluginTTL)}, nil
+}
+
+func (p *pluginPanel) execute(job *pluginJob, plan *pendingInstall) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	err := p.apply(ctx, plan)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.working = false
+	job.Status = "done"
+	if err != nil {
+		if !errors.Is(err, errPluginCleanup) {
+			job.Status = "failed"
+		}
+		job.Error = err.Error()
+	}
+	slog.Info("plugin_operation", "operation", plan.Operation, "plugin", plan.Item.Package.Manifest.ID, "version", plan.Item.Package.Manifest.Version, "status", job.Status)
+}
+func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall) error {
+	var stage string
+	if plan.Downloads() {
+		var err error
+		stage, err = p.store.Stage(ctx, plan.Item.Package)
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(stage)
+	}
+	p.c.mu.Lock()
+	defer p.c.mu.Unlock()
+	if _, _, err := p.c.routingForEdit(ctx, plan.revision); err != nil {
+		return err
+	}
+	if time.Now().After(plan.expires) {
+		return errExpiredChallenge
+	}
+	if err := p.store.Commit(plan.Plan, stage); err != nil {
+		return err
+	}
+	p.c.engine.PublishRouting(plan.Policy)
+	if err := p.store.Cleanup(plan.Plan); err != nil {
+		slog.Warn("plugin_cleanup_failed", "plugin", plan.Item.Package.Manifest.ID, "error", err)
+		return errPluginCleanup
+	}
+	return nil
+}

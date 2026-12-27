@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -179,6 +179,38 @@ async function captureCommandEditor(page, output) {
   await dialog.screenshot({ path: path.join(output, "web-panel-command-confirm.png"), animations: "disabled" });
   await dialog.getByRole("button", { name: "Закрыть редактор команды" }).click();
   await page.setViewportSize(viewport);
+}
+
+async function checkPlugins(page, output, binary, config) {
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const dialog = page.locator("#plugin-dialog");
+  const cli = (...args) => execFileSync(binary, ["-config", config, ...args], {encoding:"utf8", stdio:["ignore", "pipe", "pipe"]});
+  const approve = async trust => {
+    if (trust) await dialog.getByRole("checkbox", {name: /Я доверяю/}).check();
+    await click("Получить код на устройстве");
+    await dialog.locator("#plugin-code").waitFor();
+    const code = cli("-plugin-approval").match(/Код подтверждения (\d{3})/);
+    assert.ok(code, "local approval missing");
+    await dialog.locator("#plugin-code").fill(code[1]);
+    await click("Подтвердить");
+    await click("Готово");
+  };
+  await page.getByRole("link", { name: "Расширения", exact:true }).click();
+  await click("Подробнее");
+  await click("Посмотреть план");
+  await click("Проверить маршрут");
+  await dialog.getByText(/Вызов команды.*p\.bridge-hello\./).waitFor();
+  const oldViewport = page.viewportSize();
+  await page.setViewportSize({width: 1040, height: 1570});
+  await dialog.screenshot({path: path.join(output, "web-panel-plugin-plan.png"), animations: "disabled"});
+  await page.setViewportSize(oldViewport);
+  await approve(true);
+  const result = JSON.parse(cli("-query", "Поздоровайся со мной"));
+  assert.equal(result.Route, "command");
+  assert.equal(result.Answer, "Привет! Рад тебя слышать.");
+  await click("Управление");
+  await click("Удалить с данными");
+  await approve(false);
 }
 
 async function checkAccount(page, output) {
@@ -378,7 +410,7 @@ async function capture(binary, output) {
       conversation_log: { enabled: true, path: journal },
       routing: { default_route: "llm" },
     }), { mode: 0o600 });
-    bridge = spawn(binary, ["-config", config, "-speaker-config", speakerConfig], { cwd: temp, env: { ...process.env, QUASAR_LLM_CHATGPT_AUTH_FILE: credentials }, stdio: ["ignore", "inherit", "inherit"] });
+    bridge = spawn(binary, ["-config", config, "-speaker-config", speakerConfig], { cwd: temp, env: { ...process.env, QUASAR_LLM_CHATGPT_AUTH_FILE: credentials, QUASAR_PLUGIN_CATALOG_URL: '', QUASAR_PLUGIN_CATALOG_KEY: '' }, stdio: ["ignore", "inherit", "inherit"] });
     const spawned = once(bridge, "spawn");
     await spawned;
 
@@ -422,10 +454,11 @@ async function capture(binary, output) {
     await page.screenshot({ path: path.join(output, "web-panel-settings.png"), animations: "disabled" });
     await checkRouting(page, output);
     await captureCommandEditor(page, output);
+    await checkPlugins(page, output, binary, config);
     await checkAccount(page, output);
     await checkModelPicker(page, output);
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const section of ["overview", "routing", "account", "history"]) {
+    for (const section of ["overview", "routing", "plugins", "account", "history"]) {
       await page.goto(url + "#" + section);
       await page.locator("#" + section).waitFor();
       if (section === "history") {

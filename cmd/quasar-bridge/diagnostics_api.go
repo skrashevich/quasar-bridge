@@ -152,6 +152,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		value, err := control.Configuration.MutateRouting(r.Context(), mutation)
 		writeDiagnosticResult(w, value, err)
 	})
+	if c := control.Configuration; c != nil && c.plugins != nil {
+		c.plugins.register(register)
+	}
 	editor := control.Configuration.commandEditor()
 	register("GET /diagnostics/api/routing/command", editor)
 	register("POST /diagnostics/api/routing/command", editor)

@@ -1,0 +1,403 @@
+package plugins
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
+)
+
+var errRevoked = errors.New("Эта версия расширения отозвана.")
+var ErrChanged = errors.New("Состояние расширений изменилось. Откройте план заново.")
+
+type Edit struct {
+	Operation       string         `json:"operation"`
+	ID              string         `json:"id"`
+	SourceID        string         `json:"source_id,omitempty"`
+	Settings        map[string]any `json:"settings,omitempty"`
+	Bindings        []Binding      `json:"bindings,omitempty"`
+	Generation      uint64         `json:"generation"`
+	RoutingRevision string         `json:"routing_revision"`
+}
+type Plan struct {
+	Operation string                `json:"operation"`
+	Item      Installation          `json:"installation"`
+	Warnings  []string              `json:"warnings"`
+	FreeBytes int64                 `json:"free_bytes"`
+	Policy    *bridge.RoutingPolicy `json:"-"`
+	next      Registry
+}
+
+func (p *Plan) Downloads() bool { return p.Operation == "install" || p.Operation == "update" }
+func (p *Plan) Removes() bool   { return p.Operation == "remove" || p.Operation == "purge" }
+
+func validateSnapshot(s Snapshot) error {
+	if _, err := s.Package.Manifest.ValidateSettings(s.Settings); err != nil {
+		return err
+	}
+	used := map[string]bool{}
+	for _, b := range s.Bindings {
+		if _, ok := s.Package.Manifest.Actions[b.Action]; !ok || used[b.Action] {
+			return errors.New("Неизвестное или повторное действие.")
+		}
+		used[b.Action] = true
+		if len(b.Prefixes) > 8 || len(b.Prefixes) == 0 && b.ClassifierHint == "" {
+			return errors.New("Укажите до восьми фраз или описание для классификатора.")
+		}
+		if b.ClassifierHint != "" && !label(b.ClassifierHint, 240) {
+			return errors.New("Проверьте подсказку классификатора.")
+		}
+		for _, p := range b.Prefixes {
+			if !label(p, 80) || p != strings.TrimSpace(p) {
+				return errors.New("Проверьте начало фразы.")
+			}
+		}
+	}
+	if s.Enabled && len(s.Bindings) == 0 {
+		return errors.New("Сначала выберите действия.")
+	}
+	return nil
+}
+
+func conflict(base bridge.RoutingConfig, item Installation) error {
+	for action := range item.Package.Manifest.Actions {
+		id := commandID(item.Package.Manifest.ID, action)
+		if _, exists := base.Commands[id]; exists || slices.ContainsFunc(base.Rules, func(r bridge.RoutingRule) bool { return r.Name == id }) {
+			return fmt.Errorf("Имя %s занято ручной командой или правилом.", id)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ProblemFor(base bridge.RoutingConfig, i Installation) string {
+	if reason := s.broken[i.Package.Manifest.ID]; reason != "" {
+		return reason
+	}
+	if reason := s.Catalog.RevocationReason(i.Package.Artifact.SHA256); reason != "" {
+		return "Запуск заблокирован. " + reason
+	}
+	if err := conflict(base, i); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// Compose only appends to a detached copy. Never write this composite back to config.json.
+func (s *Store) Compose(base bridge.RoutingConfig) bridge.RoutingConfig {
+	if s == nil {
+		return base
+	}
+	return s.compose(base, s.state, "")
+}
+func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing string) bridge.RoutingConfig {
+	if len(reg.Installed) == 0 {
+		return base
+	}
+	cfg := base
+	cfg.PluginGeneration = reg.Generation
+	cfg.Commands = maps.Clone(base.Commands)
+	cfg.Rules = slices.Clip(base.Rules)
+	cfg.Classifier.Commands = maps.Clone(base.Classifier.Commands)
+	if cfg.Commands == nil {
+		cfg.Commands = map[string]bridge.RoutingCommand{}
+	}
+	if cfg.Classifier.Commands == nil {
+		cfg.Classifier.Commands = map[string]string{}
+	}
+	for _, i := range reg.Installed {
+		p := i.Package
+		if !i.Enabled || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
+			continue
+		}
+		exe := filepath.Join(s.release(p), "run")
+		key := snapshotKey(i)
+		run := &bridge.PluginRun{
+			Directory: filepath.Join(s.root, "data", i.Instance),
+			Settings:  s.configPath(i), Version: p.Manifest.Version,
+			Acquire: func(ctx context.Context) (context.Context, context.CancelFunc, error) {
+				return s.acquire(ctx, i.Instance, key, p.Artifact.SHA256)
+			},
+		}
+		for _, b := range i.Bindings {
+			id := commandID(p.Manifest.ID, b.Action)
+			cmd := bridge.RoutingCommand{Path: exe, Args: []string{b.Action}, TimeoutMS: p.Manifest.Actions[b.Action].TimeoutMS, Plugin: run}
+			if p.Target == "linux-sh" {
+				cmd.Path = "/bin/sh"
+				cmd.Args = []string{exe, b.Action}
+			}
+			cfg.Commands[id] = cmd
+			if len(b.Prefixes) > 0 {
+				cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: id, Route: "command", Command: id, Match: bridge.RoutingMatch{StartsWithAny: b.Prefixes}})
+			}
+			if b.ClassifierHint != "" {
+				cfg.Classifier.Commands[id] = b.ClassifierHint
+			}
+		}
+	}
+	return cfg
+}
+
+func newer(version, old string) bool {
+	if !versionRE.MatchString(old) || !versionRE.MatchString(version) {
+		return false
+	}
+	b := strings.Split(old, ".")
+	for i, n := range strings.Split(version, ".") {
+		if n != b[i] {
+			return len(n) > len(b[i]) || len(n) == len(b[i]) && n > b[i]
+		}
+	}
+	return false
+}
+
+func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, error) {
+	if s.Problem != "" {
+		return nil, errors.New(s.Problem)
+	}
+	if e.Generation != s.state.Generation {
+		return nil, ErrChanged
+	}
+	p := &Plan{Operation: e.Operation, FreeBytes: s.FreeBytes(), next: Registry{Schema: 1, Generation: s.state.Generation + 1, Installed: slices.Clone(s.state.Installed)}}
+	idx := s.state.index(e.ID)
+	if (idx < 0) != (e.Operation == "install") {
+		return nil, errors.New("Расширение уже установлено либо отсутствует.")
+	}
+	var i Installation
+	if idx >= 0 {
+		i = s.state.Installed[idx]
+	}
+	if p.Downloads() {
+		if pkg.Manifest.ID != e.ID || pkg.Manifest.ID == "" {
+			return nil, errors.New("Источник не соответствует ID расширения.")
+		}
+		if pkg.Catalog {
+			if err := s.Catalog.Check(pkg.Source); err != nil {
+				return nil, err
+			}
+		}
+		if s.Catalog.Revoked(pkg.Artifact.SHA256) {
+			return nil, errRevoked
+		}
+		if p.FreeBytes >= 0 && p.FreeBytes < pkg.Artifact.Size+(2<<20) {
+			return nil, errors.New("Недостаточно свободного места.")
+		}
+	}
+	switch e.Operation {
+	case "install":
+		if len(s.state.Installed) >= 64 {
+			return nil, errors.New("Достигнут лимит установленных расширений.")
+		}
+		i.Instance = newInstance()
+		i.Package = pkg
+		i.Enabled = len(e.Bindings) > 0
+		idx = len(p.next.Installed)
+		p.next.Installed = append(p.next.Installed, i)
+	case "update":
+		old := i.Package
+		if old.Catalog != pkg.Catalog || old.Pin.OwnerID != pkg.Pin.OwnerID || old.Pin.RepositoryID != pkg.Pin.RepositoryID ||
+			!strings.EqualFold(old.Pin.Repository, pkg.Pin.Repository) || (old.Pin.Tag == "") != (pkg.Pin.Tag == "") {
+			return nil, errors.New("Изменился источник или владелец расширения.")
+		}
+		if !newer(pkg.Manifest.Version, old.Manifest.Version) {
+			return nil, errors.New("Для обновления нужна более новая версия.")
+		}
+		if old.Manifest.DataVersion != pkg.Manifest.DataVersion {
+			return nil, errors.New("Новая версия использует несовместимый формат данных.")
+		}
+		previous := i.Snapshot
+		i.Previous = &previous
+		i.Package = pkg
+	case "configure":
+	case "enable":
+		i.Enabled = true
+	case "disable":
+		i.Enabled = false
+	case "remove", "purge":
+		p.next.Installed = slices.Delete(p.next.Installed, idx, idx+1)
+	case "rollback":
+		if i.Previous == nil {
+			return nil, errors.New("Нет предыдущей версии.")
+		}
+		prev := *i.Previous
+		if prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
+			return nil, errors.New("Предыдущая версия несовместима.")
+		}
+		prev.Enabled = i.Enabled
+		i.Snapshot = prev
+		i.Previous = nil
+		if err := s.verify(prev, i.Instance); err != nil {
+			return nil, err
+		}
+	case "move_up", "move_down":
+		other := idx - 1
+		if e.Operation == "move_down" {
+			other = idx + 1
+		}
+		if other < 0 || other >= len(p.next.Installed) {
+			return nil, errors.New("Нельзя переместить расширение дальше.")
+		}
+		p.next.Installed[idx], p.next.Installed[other] = p.next.Installed[other], i
+		idx = other
+	default:
+		return nil, errors.New("Неизвестная операция с расширением.")
+	}
+	if p.Downloads() || e.Operation == "configure" {
+		settings, err := i.Package.Manifest.ValidateSettings(e.Settings)
+		if err != nil {
+			return nil, err
+		}
+		i.Settings = settings
+		i.Bindings = e.Bindings
+		if len(i.Bindings) == 0 {
+			i.Enabled = false
+		}
+	}
+	replace := ""
+	if !p.Removes() {
+		if e.Operation != "disable" {
+			if err := conflict(base, i); err != nil {
+				return nil, err
+			}
+			if s.Catalog.Revoked(i.Package.Artifact.SHA256) {
+				return nil, errRevoked
+			}
+			if err := validateSnapshot(i.Snapshot); err != nil {
+				return nil, err
+			}
+			if !p.Downloads() && e.Operation != "rollback" && s.broken[e.ID] != "" {
+				return nil, errors.New(s.broken[e.ID])
+			}
+			replace = e.ID
+		}
+		p.next.Installed[idx] = i
+	}
+	p.Item = i
+	policy, err := bridge.CompileRouting(s.compose(base, p.next, replace))
+	if err != nil {
+		return nil, err
+	}
+	p.Policy = policy
+	if i.Enabled && !p.Removes() {
+		for _, b := range i.Bindings {
+			if b.ClassifierHint != "" && !base.ClassifierEnabled() {
+				p.Warnings = append(p.Warnings, "Классификатор выключен в настройках маршрутизации.")
+			}
+			for _, prefix := range b.Prefixes {
+				d := policy.Preview(prefix, "")
+				if d.Rule != "" && d.Command != commandID(e.ID, b.Action) {
+					p.Warnings = append(p.Warnings, fmt.Sprintf("Фразу «%s» перехватит правило «%s».", prefix, d.Rule))
+				}
+			}
+		}
+	}
+	return p, nil
+}
+
+// Commit is called under the same lock as config edits after rechecking the
+// routing revision. Stage must already be on the registry filesystem.
+func (s *Store) Commit(p *Plan, stage string) error {
+	if p.next.Generation != s.state.Generation+1 {
+		return ErrChanged
+	}
+	i := p.Item
+	if !p.Removes() && p.Operation != "disable" {
+		if s.Catalog.Revoked(i.Package.Artifact.SHA256) {
+			return errRevoked
+		}
+		if p.Downloads() && i.Package.Catalog {
+			if err := s.Catalog.Check(i.Package.Source); err != nil {
+				return err
+			}
+		}
+		if err := s.prepare(i, stage); err != nil {
+			return err
+		}
+	}
+	if p.Removes() {
+		s.gate.Lock()
+		defer s.gate.Unlock()
+		if _, busy := s.running[i.Instance]; busy {
+			return errors.New("Расширение занято. Повторите удаление после завершения запроса.")
+		}
+	}
+	if err := s.persist(p.next); err != nil {
+		return err
+	}
+	if p.Operation != "disable" {
+		delete(s.broken, i.Package.Manifest.ID)
+	}
+	if p.Removes() {
+		delete(s.allowed, i.Instance)
+	} else {
+		s.activate()
+	}
+	return nil
+}
+
+// Cleanup is deliberately separate. A failure to remove old files must never
+// roll back a committed registry or prevent publication of the new policy.
+func (s *Store) Cleanup(p *Plan) error {
+	i := p.Item
+	if !p.Removes() {
+		if p.Operation == "disable" {
+			return nil
+		}
+		return s.prune(i)
+	}
+	var err error
+	if p.Operation == "purge" {
+		err = os.RemoveAll(filepath.Join(s.root, "data", i.Instance))
+	}
+	if !pluginIDRE.MatchString(i.Package.Manifest.ID) {
+		return errors.Join(err, errors.New("Некорректный ID."))
+	}
+	return errors.Join(err, os.RemoveAll(filepath.Join(s.root, "settings", i.Instance)), os.RemoveAll(filepath.Join(s.root, "releases", i.Package.Manifest.ID)))
+}
+
+// Retain only the installed and rollback snapshots. An in-flight invocation
+// may still use older files. In that case defer GC to the next edit.
+func (s *Store) prune(item Installation) error {
+	s.gate.Lock()
+	_, busy := s.running[item.Instance]
+	s.gate.Unlock()
+	if busy {
+		return nil
+	}
+	releases := filepath.Join(s.root, "releases", item.Package.Manifest.ID)
+	configs := filepath.Dir(s.configPath(item))
+	keep := map[string]bool{item.Package.Pin.ManifestSHA256: true, filepath.Base(s.configPath(item)): true}
+	if prev := item.Previous; prev != nil {
+		keep[prev.Package.Pin.ManifestSHA256] = true
+		keep[filepath.Base(s.configPath(Installation{Instance: item.Instance, Snapshot: *prev}))] = true
+	}
+	for _, dir := range []string{releases, configs} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if keep[name] {
+				continue
+			}
+			if dir == configs {
+				stem, ok := strings.CutSuffix(name, ".json")
+				if !ok || !ValidSHA256(stem) || e.IsDir() {
+					continue
+				}
+			} else if !ValidSHA256(name) || !e.IsDir() {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

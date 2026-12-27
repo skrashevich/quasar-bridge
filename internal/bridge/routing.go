@@ -17,11 +17,12 @@ import (
 )
 
 type RoutingConfig struct {
-	Commands     map[string]RoutingCommand `json:"commands,omitempty"`
-	Rules        []RoutingRule             `json:"rules"`
-	DefaultRoute string                    `json:"default_route"`
-	Classifier   ClassifierConfig          `json:"classifier"`
-	Refusal      RefusalConfig             `json:"refusal"`
+	PluginGeneration uint64                    `json:"-"`
+	Commands         map[string]RoutingCommand `json:"commands,omitempty"`
+	Rules            []RoutingRule             `json:"rules"`
+	DefaultRoute     string                    `json:"default_route"`
+	Classifier       ClassifierConfig          `json:"classifier"`
+	Refusal          RefusalConfig             `json:"refusal"`
 }
 type RoutingRule struct {
 	Name     string       `json:"name"`
@@ -276,6 +277,9 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	data, err := json.Marshal(cfg, json.Deterministic(true))
 	if err != nil {
 		return nil, errors.New("cannot encode routing configuration")
+	}
+	if cfg.PluginGeneration != 0 {
+		data = fmt.Appendf(data, "/plugins/%d", cfg.PluginGeneration)
 	}
 	hash := sha256.Sum256(data)
 	p.revision = fmt.Sprintf("%x", hash[:8])
