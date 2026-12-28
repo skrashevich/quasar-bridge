@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
-import { examplesRoot } from "./examples.mjs";
+import { pluginsRoot } from "./plugins-root.mjs";
 
 const assets = new URL("../../cmd/quasar-bridge/", import.meta.url);
-const manifest = JSON.parse(await readFile(new URL("template/sh/plugin.json", examplesRoot)));
-const ytMusic = JSON.parse(await readFile(new URL("examples/yt-music/plugin.base.json", examplesRoot)));
+const manifest = JSON.parse(await readFile(new URL("template/sh/plugin.json", pluginsRoot)));
+const ytMusic = JSON.parse(await readFile(new URL("yt-music/plugin.base.json", pluginsRoot)));
 manifest.context = true;
 manifest.settings = {
   token: {type:"secret", label:"Ключ сервиса"},

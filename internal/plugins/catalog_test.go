@@ -263,13 +263,17 @@ func TestCatalogStrictJSON(t *testing.T) {
 
 func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
 	const key = "QUASAR_PLUGIN_CATALOG_URL"
-	t.Setenv(key, "")
+	const wantURL = "https://raw.githubusercontent.com/skrashevich/quasar-bridge-plugins/plugin-catalog/catalog.json"
+	t.Setenv(key, "https://raw.githubusercontent.com/skrashevich/quasar-bridge/plugin-catalog/catalog.json")
+	if old := NewCatalog(t.TempDir(), nil); old.url != wantURL || !old.IsDefault() {
+		t.Fatalf("old catalog URL resolved to %q", old.url)
+	}
 	if err := os.Unsetenv(key); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
 	c := NewCatalog(root, nil)
-	if c.url != DefaultCatalogURL || !c.RefreshDue() || len(c.List()) != 3 {
+	if c.url != wantURL || !c.IsDefault() || !c.RefreshDue() || len(c.List()) != 3 {
 		t.Fatal("missing default catalog or offline fallback", c.Status())
 	}
 	local, err := c.Resolve(t.Context(), "bridge-hello")
@@ -284,7 +288,7 @@ func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
 	idx := CatalogIndex{Schema: 1, Sequence: 1, Expires: time.Now().Add(time.Hour),
 		Entries: []Card{card, extra}, Revocations: []Revocation{}}
 	c.client.Transport = pluginTransport(func(r *http.Request) *http.Response {
-		if r.URL.String() != DefaultCatalogURL || r.Method != http.MethodGet {
+		if r.URL.String() != wantURL || r.Method != http.MethodGet {
 			t.Fatal("unexpected request", r.URL)
 		}
 		data, err := json.Marshal(idx)

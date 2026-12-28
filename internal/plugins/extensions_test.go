@@ -200,7 +200,7 @@ func TestMediaFocusAndCapabilities(t *testing.T) {
 	install := func(id, state string, volume bool) {
 		script := strings.Replace(receiverScript, `"playing":false`, `"playback_state":"`+state+`"`, 1)
 		script = strings.Replace(script, `{"status":{"state":"running"`, `{"message":"`+id+`","status":{"state":"running"`, 1)
-		pkg := serviceFixture(t, "examples/yt-music/plugin.base.json", script, func(m *Manifest) {
+		pkg := serviceFixture(t, "yt-music/plugin.base.json", script, func(m *Manifest) {
 			m.ID = id
 			if volume {
 				m.Actions["volume"] = Action{Title: "Громкость", Example: "громкость", Effect: "write", Parameters: map[string]Parameter{"volume": {Label: "Уровень", Type: "integer"}}}

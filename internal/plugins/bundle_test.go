@@ -143,7 +143,7 @@ func TestBundleService(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			data, err := bundled.Examples.ReadFile("examples/yt-music/plugin.base.json")
+			data, err := bundled.Fixtures.ReadFile("yt-music/plugin.base.json")
 			if err != nil {
 				t.Fatal(err)
 			}

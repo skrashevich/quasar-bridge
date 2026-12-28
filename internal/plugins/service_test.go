@@ -16,7 +16,7 @@ import (
 
 func receiverManifest(t *testing.T, binary []byte) []byte {
 	t.Helper()
-	raw, err := bundled.Examples.ReadFile("airplay/plugin.base.json")
+	raw, err := bundled.Fixtures.ReadFile("airplay/plugin.base.json")
 	if err != nil {
 		t.Fatal(err)
 	}

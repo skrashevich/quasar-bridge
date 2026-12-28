@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
-import { examplesRoot } from "./examples.mjs";
+import { pluginsRoot } from "./plugins-root.mjs";
 import { declineAccountLogin } from "./account.mjs";
 
 const HOST = "127.0.0.1";
@@ -247,7 +247,7 @@ async function checkPlugins(page, output, binary, config) {
   if (process.getuid?.() !== 0) {
     await click("Установить из файлов");
     const files = ["plugin.json", "hello.sh"].map(name =>
-      fileURLToPath(new URL("template/sh/" + name, examplesRoot)));
+      fileURLToPath(new URL("template/sh/" + name, pluginsRoot)));
     await dialog.locator("input[type=file]").setInputFiles(files);
     await click("Проверить расширение");
     await click("Проверить перед установкой");
@@ -259,7 +259,7 @@ async function checkPlugins(page, output, binary, config) {
 
     await click("Установить из файлов");
     const stopwatch = ["plugin.json", "stopwatch.sh"].map(name =>
-      fileURLToPath(new URL("examples/stopwatch/" + name, examplesRoot)));
+      fileURLToPath(new URL("examples/stopwatch/" + name, pluginsRoot)));
     await dialog.locator("input[type=file]").setInputFiles(stopwatch);
     await click("Проверить расширение");
     await dialog.getByRole("heading", {name:"Инструменты модели"}).waitFor();
@@ -298,11 +298,11 @@ async function checkPlugins(page, output, binary, config) {
     await approve("Удалить с данными", false);
 
     // Exercise the real service binaries on the desktop host via a sh launcher.
-    async function uploadExample(id) {
-      const source = new URL("examples/" + id + "/", examplesRoot);
+    async function uploadService(id) {
+      const source = new URL(id + "/", pluginsRoot);
       const manifest = JSON.parse(await readFile(new URL("plugin.base.json", source)));
       const executable = path.join(path.dirname(config), id);
-      execFileSync("go", ["build", "-o", executable, "github.com/skrashevich/quasar-bridge-plugins/plugins/examples/" + id]);
+      execFileSync("go", ["build", "-o", executable, "github.com/skrashevich/quasar-bridge-plugins/plugins/" + id]);
       const launcher = Buffer.from("#!/bin/sh\nexec '" + executable.replaceAll("'", "'\\''") + "'\n");
       manifest.artifacts = {"linux-sh":{file:"launch.sh", size:launcher.length, sha256:createHash("sha256").update(launcher).digest("hex")}};
       await click("Установить из файлов");
@@ -313,7 +313,7 @@ async function checkPlugins(page, output, binary, config) {
       await click("Проверить расширение");
     }
 
-    await uploadExample("soundcloud");
+    await uploadService("soundcloud");
     const tokenField = dialog.getByLabel("Токен личной веб-сессии SoundCloud", {exact:true});
     assert.equal(await tokenField.getAttribute("type"), "password");
     await click("Проверить перед установкой");
@@ -358,7 +358,7 @@ async function checkPlugins(page, output, binary, config) {
     });
     try {
       const port = await listen(ytm);
-      await uploadExample("yt-music");
+      await uploadService("yt-music");
       assert.equal(await dialog.getByLabel("Запускать вместе с Bridge").isChecked(), true);
       await dialog.getByLabel("Порт локальной панели ytm-alice").fill(String(port));
       await dialog.getByLabel(/Передавать контекст/).check();
@@ -391,7 +391,7 @@ async function checkPlugins(page, output, binary, config) {
     }
 
     // Exercise the real AirPlay manifest without opening a receiver on the test host.
-    const manifest = JSON.parse(await readFile(new URL("airplay/plugin.base.json", examplesRoot)));
+    const manifest = JSON.parse(await readFile(new URL("airplay/plugin.base.json", pluginsRoot)));
     const program = Buffer.from(`#!/bin/sh
 while IFS= read -r input; do
   case "$input" in

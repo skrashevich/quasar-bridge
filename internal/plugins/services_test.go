@@ -43,7 +43,7 @@ func serviceEdit(t *testing.T, s *Store, e Edit, pkg Package, body string) *Plan
 
 func serviceFixture(t *testing.T, template, program string, modify func(*Manifest)) Package {
 	t.Helper()
-	data, err := bundled.Examples.ReadFile(template)
+	data, err := bundled.Fixtures.ReadFile(template)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +80,11 @@ echo EOF >>requests
 func TestServicesShareProcessAcrossVoiceToolsAndPanel(t *testing.T) {
 	s := testStore(t)
 	defer s.CloseServices()
-	script, err := bundled.Examples.ReadFile("examples/stopwatch/stopwatch.sh")
+	script, err := bundled.Fixtures.ReadFile("examples/stopwatch/stopwatch.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := bundled.Examples.ReadFile("examples/stopwatch/plugin.json")
+	raw, err := bundled.Fixtures.ReadFile("examples/stopwatch/plugin.json")
 	if err != nil {
 		t.Fatal(err)
 	}

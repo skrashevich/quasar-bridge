@@ -44,7 +44,7 @@ func TestPlaybackFailedAndRetried(t *testing.T) {
 	// Behave like an older service that reports "playing" on dispatch.
 	script := strings.Replace(playerScript, `*'"method":"playback.event"'*)`, `*'"event":"started"'*) echo '{"status":{"state":"running","connected":true}}';;
 	*'"method":"playback.event"'*)`, 1)
-	pkg := serviceFixture(t, "examples/soundcloud/plugin.base.json", script, nil)
+	pkg := serviceFixture(t, "soundcloud/plugin.base.json", script, nil)
 	id := pkg.Manifest.ID
 	serviceEdit(t, s, Edit{Operation: "install", ID: id}, pkg, script)
 	done := make(chan struct{})
@@ -94,7 +94,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	pkg := serviceFixture(t, "examples/soundcloud/plugin.base.json", script, nil)
+	pkg := serviceFixture(t, "soundcloud/plugin.base.json", script, nil)
 	id := pkg.Manifest.ID
 	serviceEdit(t, s, Edit{Operation: "install", ID: id}, pkg, script)
 	r := s.service(id)
@@ -152,7 +152,7 @@ func TestMediaTransportDeadline(t *testing.T) {
 	s := testStore(t)
 	defer s.CloseServices()
 	script := "#!/bin/sh\nread line\nexec sleep 10\n"
-	pkg := serviceFixture(t, "examples/soundcloud/plugin.base.json", script, func(m *Manifest) {
+	pkg := serviceFixture(t, "soundcloud/plugin.base.json", script, func(m *Manifest) {
 		a := m.Actions["start"]
 		a.TimeoutMS = 250
 		m.Actions["start"] = a

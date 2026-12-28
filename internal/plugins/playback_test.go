@@ -24,7 +24,7 @@ done
 func TestManagedPlayback(t *testing.T) {
 	s := testStore(t)
 	defer s.CloseServices()
-	pkg := serviceFixture(t, "examples/soundcloud/plugin.base.json", playerScript, nil)
+	pkg := serviceFixture(t, "soundcloud/plugin.base.json", playerScript, nil)
 	id := pkg.Manifest.ID
 	item := serviceEdit(t, s, Edit{Operation: "install", ID: id}, pkg, playerScript).Item
 	var got []sound.Request
