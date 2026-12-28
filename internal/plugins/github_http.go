@@ -24,6 +24,8 @@ const (
 )
 
 type GitHub struct {
+	// Set only by the publisher. Bridge always uses anonymous GitHub access.
+	apiToken string
 	client   *http.Client
 	mu       sync.Mutex
 	metadata map[string]githubMetadata
@@ -56,6 +58,14 @@ func NewGitHub() *GitHub {
 		client:   &http.Client{Transport: tr, Timeout: 90 * time.Second, CheckRedirect: githubRedirect},
 		metadata: make(map[string]githubMetadata),
 	}
+}
+
+// NewCatalogGitHub is used by the catalog builder to avoid anonymous API
+// rate limits when it verifies every target in multiple releases.
+func NewCatalogGitHub(token string) *GitHub {
+	g := NewGitHub()
+	g.apiToken = token
+	return g
 }
 
 // Also reject shared, benchmarking, documentation and transition networks
@@ -102,6 +112,10 @@ func (g *GitHub) get(ctx context.Context, path, accept, etag string) (*http.Resp
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+path, nil)
 	if err != nil {
 		return nil, errors.New("invalid GitHub path")
+	}
+	if g.apiToken != "" {
+		// githubRedirect drops the entire header set on release CDN redirects.
+		req.Header.Set("Authorization", "Bearer "+g.apiToken)
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "Quasar-Bridge-Plugins")

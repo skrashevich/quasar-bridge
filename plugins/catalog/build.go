@@ -119,7 +119,12 @@ func build(dir string, gh releases, now time.Time) ([]byte, error) {
 }
 
 func main() {
-	data, err := build("plugins/catalog", plugins.NewGitHub(), time.Now())
+	dir := "plugins/catalog"
+	if len(os.Args) == 2 {
+		dir = os.Args[1]
+	}
+	gh := plugins.NewCatalogGitHub(os.Getenv("GH_TOKEN"))
+	data, err := build(dir, gh, time.Now())
 	if err == nil {
 		_, err = os.Stdout.Write(data)
 	}
