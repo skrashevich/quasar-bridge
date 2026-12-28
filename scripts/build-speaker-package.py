@@ -25,8 +25,8 @@ def check_elf(path, arch):
 
 
 def build(arch="arm64", output=None, binary=None, tag=None, upx=False, airplay_package=None):
-    if tag is not None and not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag):
-        raise ValueError("release tag must be vMAJOR.MINOR.PATCH")
+    if tag is not None and not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-beta[1-9][0-9]*)?", tag):
+        raise ValueError("release tag must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-betaN")
     version = tag[1:] if tag else "dev"
     output = Path(output or ROOT / f"dist/quasar-bridge-linux-{arch}.tar.gz").resolve()
     with tempfile.TemporaryDirectory(prefix="quasar-speaker-") as tmp:
@@ -86,7 +86,7 @@ if __name__ == "__main__":
     parser.add_argument("--arch", choices=("arm64", "armv7"), default="arm64")
     parser.add_argument("--output")
     parser.add_argument("--binary", help="prebuilt static Linux executable for the selected architecture")
-    parser.add_argument("--tag", help="stable release tag; otherwise build a dev archive")
+    parser.add_argument("--tag", help="stable or beta release tag (defaults to a dev archive)")
     parser.add_argument("--airplay-package", help="optional verified files for offline migration of an existing receiver")
     parser.add_argument("--upx", action="store_true",
                         help="compress with UPX -6 --no-lzma and verify before packaging")

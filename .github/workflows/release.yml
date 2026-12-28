@@ -21,7 +21,9 @@ jobs:
       upload-speaker: true
 
   publish:
-    if: github.event_name == 'push'
+    # Beta tags produce verified artifacts for a manual GitHub Pre-release.
+    # Only stable tags may enter the automatic publication path.
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
