@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -23,7 +24,7 @@ def check_elf(path, arch):
         raise ValueError(f"package requires a Linux {arch} ELF binary: {path.name}")
 
 
-def build(arch="arm64", output=None, binary=None, tag=None, upx=False):
+def build(arch="arm64", output=None, binary=None, tag=None, upx=False, airplay_package=None):
     if tag is not None and not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag):
         raise ValueError("release tag must be vMAJOR.MINOR.PATCH")
     version = tag[1:] if tag else "dev"
@@ -47,6 +48,25 @@ def build(arch="arm64", output=None, binary=None, tag=None, upx=False):
                   for path in sorted((ROOT / "docs/licenses").glob("*.txt"))]
         files += [("bin/quasar-bridge", executable.read_bytes()),
                   ("ARCH", (arch + "\n").encode()), ("VERSION", (version + "\n").encode())]
+        if airplay_package:
+            # Optional offline upgrade media only. install.sh never copies
+            # this directory into app/ or app.previous/.
+            directory = Path(airplay_package)
+            raw = (directory / "plugin.json").read_bytes()
+            manifest = json.loads(raw)
+            if (manifest.get("service") != "airplay" or manifest.get("id") != "airplay"
+                    or tag and manifest["version"] != version):
+                raise ValueError("expected the matching AirPlay plugin")
+            target = "linux-" + arch
+            artifact = manifest["artifacts"][target]
+            if artifact["file"] != "airplay-" + target:
+                raise ValueError("unexpected AirPlay artifact name")
+            path = directory / artifact["file"]
+            check_elf(path, arch)
+            data = path.read_bytes()
+            if len(data) != artifact["size"] or hashlib.sha256(data).hexdigest() != artifact["sha256"]:
+                raise ValueError("AirPlay artifact does not match the manifest")
+            files += [("airplay-migration/plugin.json", raw), ("airplay-migration/" + path.name, data)]
         output.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(output, "w:gz") as archive:
             for name, data in files:
@@ -66,7 +86,8 @@ if __name__ == "__main__":
     parser.add_argument("--output")
     parser.add_argument("--binary", help="prebuilt static Linux executable for the selected architecture")
     parser.add_argument("--tag", help="stable release tag; otherwise build a dev archive")
+    parser.add_argument("--airplay-package", help="optional verified files for offline migration of an existing receiver")
     parser.add_argument("--upx", action="store_true",
                         help="compress with UPX -6 --no-lzma and verify before packaging")
     args = parser.parse_args()
-    build(args.arch, args.output, args.binary, args.tag, args.upx)
+    build(args.arch, args.output, args.binary, args.tag, args.upx, args.airplay_package)

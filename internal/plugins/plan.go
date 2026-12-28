@@ -174,7 +174,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 	if e.Generation != s.state.Generation {
 		return nil, ErrChanged
 	}
-	p := &Plan{Operation: e.Operation, FreeBytes: s.FreeBytes(), next: Registry{Schema: 1, Generation: s.state.Generation + 1, Installed: slices.Clone(s.state.Installed)}}
+	p := &Plan{Operation: e.Operation, FreeBytes: s.FreeBytes(), next: s.state}
+	p.next.Generation++
+	p.next.Installed = slices.Clone(s.state.Installed)
 	idx := s.state.index(e.ID)
 	if (idx < 0) != (e.Operation == "install") {
 		return nil, errors.New("Расширение уже установлено либо отсутствует.")
@@ -286,6 +288,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 			replace = e.ID
 		}
 		p.next.Installed[idx] = i
+	}
+	if i.Package.Manifest.Service == "airplay" {
+		p.next.AirPlayManaged = true
 	}
 	p.Item = i
 	policy, err := bridge.CompileRouting(s.compose(base, p.next, replace))

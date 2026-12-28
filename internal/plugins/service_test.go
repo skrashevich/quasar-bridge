@@ -131,6 +131,9 @@ func TestInstalledReceiver(t *testing.T) {
 		t.Fatal("broken receiver available")
 	}
 	edit("remove")
+	if !Open(config).State().AirPlayManaged {
+		t.Fatal("removal would reinstall AirPlay on restart")
+	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("receiver binary not removed")
 	}

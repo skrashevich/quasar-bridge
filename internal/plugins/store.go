@@ -61,9 +61,11 @@ type Installation struct {
 	Previous *Snapshot `json:"previous,omitempty"`
 }
 type Registry struct {
-	Schema     int            `json:"schema"`
-	Generation uint64         `json:"generation"`
-	Installed  []Installation `json:"installed"`
+	// Persist the choice even after removal. AirPlay identity outlives the plugin.
+	AirPlayManaged bool           `json:"airplay_managed,omitzero"`
+	Schema         int            `json:"schema"`
+	Generation     uint64         `json:"generation"`
+	Installed      []Installation `json:"installed"`
 }
 
 // The control plane serializes state changes with configuration edits. Runners

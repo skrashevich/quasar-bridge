@@ -41,6 +41,7 @@ func main() {
 	check := flag.Bool("check-backends", false, "check LLM and configured Home Assistant connectivity")
 	checkMCP := flag.Bool("check-mcp", false, "connect to configured MCP servers and list tools without executing them")
 	route := flag.String("route", "", "explain a route without executing its handler")
+	migrate := flag.String("migrate-airplay", "", "installer: preserve previously used AirPlay from the matching release or a local package directory")
 	validate := flag.Bool("check-config", false, "validate configuration without contacting backends")
 	listModels := flag.Bool("list-models", false, "list available LLM models as ID and quoted label (tab-separated); no model selection required")
 	probeCompat := flag.Bool("probe-llm-compat", false, "probe Chat Completions parameter compatibility and print a JSON override object without changing configuration")
@@ -86,6 +87,9 @@ func main() {
 	if *checkMCP {
 		diagnostics++
 	}
+	if *migrate != "" {
+		diagnostics++
+	}
 	if *validate {
 		diagnostics++
 	}
@@ -101,6 +105,14 @@ func main() {
 	if diagnostics > 1 {
 		slog.Error("diagnostic flags are mutually exclusive")
 		os.Exit(2)
+	}
+	if *migrate != "" {
+		c := &configurationControl{path: *path, active: cfg}
+		if err := newPluginPanel(c).restoreAirPlay(context.Background(), *migrate); err != nil {
+			slog.Error("airplay_migration_failed", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *validate {
 		fmt.Println("configuration is valid")
@@ -351,6 +363,15 @@ func main() {
 		data, _ := json.Marshal(r)
 		fmt.Println(string(data))
 		return
+	}
+	// Also cover manual binary replacements. Packaged upgrades have already
+	// migrated before stopping the old service. Never block readiness on GitHub.
+	if airPlay != nil {
+		go func() {
+			if err := configuration.plugins.restoreAirPlay(ctx, "release"); err != nil && ctx.Err() == nil {
+				slog.Warn("airplay_migration_failed", "error", err)
+			}
+		}()
 	}
 	if err := logs.Configure(cfg.ConversationLog); err != nil {
 		slog.Error("conversation log rejected", "error", err)

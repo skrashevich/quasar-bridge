@@ -76,6 +76,35 @@ def browser_case(name, url, out, arch, *files):
         raise RuntimeError(log.read_text(errors="replace")[-4000:] or f"Browser exited {result.returncode}")
 
 
+def check_airplay_migration(arch, build, out, config):
+    # An isolated pre-plugin state. Leave the main browser fixture unmodified.
+    parent = f"{GUEST}/legacy-{arch}"
+    state = f"{parent}/receiver"
+    package = f"{parent}/offline"
+    shell(f"mkdir -p {state} {package}")
+    path = out / f"{arch}-legacy.json"
+    path.write_text(json.dumps({**config, "airplay": {"data_dir": state}}))
+    push(path, f"{parent}/config.json")
+    command = f"{GUEST}/quasar-bridge -config {parent}/config.json"
+    migrate = f"{command} -migrate-airplay {package}"
+    shell(f"{migrate} && test ! -e {parent}/plugins/installed.json")
+    identity = out / f"{arch}-identity.json"
+    identity.write_text(json.dumps({"uuid": "84352e22-7d78-4a41-92d8-8f860947b178",
+                                    "device_id": "fixture-device"}))
+    push(identity, state + "/identity.json")
+    for name in ["plugin.json", "airplay-linux-" + arch]:
+        push(build / "airplay" / name, package + "/" + name)
+    shell(migrate)
+    # Repeating migration must not create a second version or a new instance.
+    shell(f"{command} -migrate-airplay {parent}/missing")
+    reg = json.loads(shell(f"cat {parent}/plugins/installed.json"))
+    if reg["generation"] != 1 or len(reg["installed"]) != 1 or not reg["installed"][0]["enabled"]:
+        raise RuntimeError("legacy receiver was not migrated exactly once")
+    route = json.loads(shell(f"{command} -route 'включи эйрплей' 2>/dev/null"))
+    if route.get("route") != "airplay" or shell(f"cat {state}/identity.json").strip() != identity.read_text():
+        raise RuntimeError("migration lost voice commands or receiver identity")
+
+
 def check_lan_command_editor(panel):
     interface = shell("ip -4 addr show dev eth0")
     match = re.search(r"\binet (\S+?)/", interface)
@@ -286,6 +315,7 @@ def main():
                 shell(f"kill $(cat {GUEST}/mock.pid)")
                 mock.wait(timeout=15)
                 continue
+            report.check(arch, "airplay-migration", lambda: check_airplay_migration(arch, build, out, config))
             command = ("export GOMAXPROCS=2 QUASAR_HOME_MCP_URL=http://127.0.0.1:18444/mcp; "
                        f"echo $$ >{GUEST}/bridge.pid; exec {GUEST}/quasar-bridge "
                        f"-config {GUEST}/config.json -speaker-config {speaker}/speaker.cfg >{GUEST}/bridge.log 2>&1")

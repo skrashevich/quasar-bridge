@@ -61,6 +61,11 @@ if [ -f "$state/runtime.env" ]; then chmod 0600 "$state/runtime.env"; fi
 # Validate the candidate against existing state before stopping the working version.
 sh "$stage/start.sh" -check-config
 if [ -d "$state/app" ]; then
+ # The old updater also calls this installer. Keep the running version if
+ # its previously used receiver cannot be migrated to a verified package.
+ airplay_source=release
+ if [ -d "$package/airplay-migration" ]; then airplay_source=$package/airplay-migration; fi
+ sh "$stage/start.sh" -migrate-airplay "$airplay_source" || fail 'Не удалось перенести AirPlay. Прежняя версия Bridge продолжает работать.'
  sh "$state/app/control.sh" stop
  had_old=true
 fi
