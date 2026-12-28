@@ -159,8 +159,14 @@ func (r *service) Remember(ctx context.Context, text, answer string) {
 }
 
 func (s *Store) Synthesize(ctx context.Context, text string) ([]byte, error) {
+	return s.synthesize(ctx, text, false)
+}
+func (s *Store) SynthesizeLocal(ctx context.Context, text string) ([]byte, error) {
+	return s.synthesize(ctx, text, true)
+}
+func (s *Store) synthesize(ctx context.Context, text string, offline bool) ([]byte, error) {
 	r := s.provider("tts")
-	if r == nil {
+	if r == nil || offline && len(r.item.Package.Manifest.Uses.Network) > 0 {
 		return nil, nil
 	}
 	res, err := r.call(ctx, Request{Method: "tts.synthesize", Text: text})

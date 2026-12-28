@@ -49,7 +49,7 @@ func (spec STTSpec) valid() bool {
 }
 
 func (s *Store) SpeechRecognizer() bridge.Recognizer {
-	if r := s.provider("stt"); r != nil {
+	if r := s.provider("stt"); r != nil && len(r.item.Package.Manifest.Uses.Network) == 0 {
 		return r.recognize
 	}
 	return nil

@@ -399,6 +399,7 @@ func main() {
 			}()
 		}
 
+		proxy.Voice = configuration.plugins.store.VoicePolicy
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
 			n.GateText = false

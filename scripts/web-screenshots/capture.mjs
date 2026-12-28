@@ -339,6 +339,24 @@ done
     await dialog.getByLabel("Аудиофайл до 30 секунд").setInputFiles({name:"test.wav", mimeType:"audio/wav",buffer:wav});
     await click("Распознать запись");
     await dialog.getByText("Тестовая запись", {exact:true}).waitFor();
+    await click("Закрыть");
+    await click("Распознавание речи");
+    const mode = dialog.getByLabel("По умолчанию");
+    assert.equal(await mode.inputValue(), "yandex");
+    await mode.selectOption("local");
+    await click("Добавить правило");
+    await dialog.getByLabel("Слово активации или ID источника").fill("lab");
+    await dialog.getByLabel(/^Режим/).selectOption("offline");
+    await click("Сохранить настройки");
+    await click("Готово");
+    await click("Распознавание речи");
+    assert.equal(await mode.inputValue(), "local");
+    assert.equal(await dialog.getByLabel(/^Режим/).inputValue(), "offline");
+    await click("Удалить правило");
+    await mode.selectOption("yandex");
+    await click("Сохранить настройки");
+    await click("Готово");
+    await click("Управление");
     await click("Удалить с данными");
     await approve("Удалить с данными", false);
 

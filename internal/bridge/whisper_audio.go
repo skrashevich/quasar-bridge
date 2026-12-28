@@ -44,27 +44,34 @@ func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
 	if len(b) > 192*1024 {
 		return nil, errors.New("audio limit")
 	}
-	d, err := opus.NewDecoderWithOutput(16000, 1)
-	if err != nil {
-		return nil, err
-	}
-	var packet []byte
-	headers := 0
-	scratch := make([]float32, 1920)
+	var decoder inputOpus
+	return decoder.feed(b, true, 16000*10)
+}
+
+// One decoder per utterance. WebSocket frames may split a page or packet.
+type inputOpus struct {
+	d               opus.Decoder
+	pending, packet []byte
+	headers         int
+	scratch         [1920]float32
+}
+
+func (o *inputOpus) feed(chunk []byte, final bool, limit int) (pcm []float32, err error) {
+	b := append(o.pending, chunk...)
 	for len(b) >= 27 {
 		if string(b[:4]) != "OggS" || b[4] != 0 {
 			return nil, errors.New("invalid ogg")
 		}
 		count := int(b[26])
 		if len(b) < 27+count {
-			return nil, errors.New("truncated ogg lacing")
+			break
 		}
 		size := 27 + count
 		for _, v := range b[27 : 27+count] {
 			size += int(v)
 		}
 		if len(b) < size {
-			return nil, errors.New("truncated ogg page")
+			break
 		}
 		page := b[:size]
 		b = b[size:]
@@ -73,57 +80,61 @@ func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
 		}
 		pos := 27 + count
 		for _, v := range page[27 : 27+count] {
-			packet = append(packet, page[pos:pos+int(v)]...)
+			o.packet = append(o.packet, page[pos:pos+int(v)]...)
 			pos += int(v)
-			if len(packet) > 65536 {
+			if len(o.packet) > 65536 {
 				return nil, errors.New("packet limit")
 			}
 			if v == 255 {
 				continue
 			}
-			if bytes.HasPrefix(packet, []byte("OpusHead")) {
-				if len(packet) < 19 || packet[9] != 1 || packet[18] != 0 {
+			if bytes.HasPrefix(o.packet, []byte("OpusHead")) {
+				if len(o.packet) < 19 || o.packet[9] != 1 || o.packet[18] != 0 {
 					return nil, errors.New("unsupported audio")
 				}
 				// Station pre-roll may begin a new logical Opus stream. Its
 				// headers are metadata, not compressed sound packets.
-				d, err = opus.NewDecoderWithOutput(16000, 1)
+				o.d, err = opus.NewDecoderWithOutput(16000, 1)
 				if err != nil {
 					return nil, err
 				}
-				headers = 0
-			} else if bytes.HasPrefix(packet, []byte("OpusTags")) {
-				if headers == 0 {
+				o.headers = 0
+			} else if bytes.HasPrefix(o.packet, []byte("OpusTags")) {
+				if o.headers == 0 {
 					return nil, errors.New("tags before head")
 				}
-				if headers > 1 {
-					packet = nil
+				if o.headers > 1 {
+					o.packet = nil
 					continue
 				}
 			} else {
-				if headers < 2 {
+				if o.headers < 2 {
 					return nil, errors.New("missing audio headers")
 				}
-				count, err := d.DecodeToFloat32(packet, scratch)
+				count, err := o.d.DecodeToFloat32(o.packet, o.scratch[:])
 				if err != nil {
 					return nil, err
 				}
-				if count < 0 || count > len(scratch) {
+				if count < 0 || count > len(o.scratch) {
 					return nil, errors.New("sample limit")
 				}
-				if len(pcm)+count > 16000*10 {
+				if len(pcm)+count > limit {
 					return pcm, nil
 				}
-				pcm = append(pcm, scratch[:count]...)
+				pcm = append(pcm, o.scratch[:count]...)
 			}
-			headers++
-			packet = nil
+			o.headers++
+			o.packet = nil
 		}
 	}
-	if len(b) != 0 || len(packet) != 0 {
+	o.pending = b
+	if !final {
+		return pcm, nil
+	}
+	if len(b) != 0 || len(o.packet) != 0 {
 		return nil, errors.New("truncated ogg stream")
 	}
-	if headers < 3 {
+	if o.headers < 3 {
 		return nil, errors.New("no audio")
 	}
 	return pcm, nil

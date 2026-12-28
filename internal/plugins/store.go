@@ -84,17 +84,18 @@ type Registry struct {
 // The control plane serializes state changes with configuration edits. Runners
 // only take gate, never the configuration lock or a network lock.
 type Store struct {
-	services servicePool
-	root     string
-	Catalog  *Catalog
-	GitHub   *GitHub
-	state    Registry
-	disk     [32]byte
-	Problem  string
-	broken   map[string]string
-	gate     sync.Mutex
-	allowed  map[string]string
-	running  map[string]invocation
+	voicePrefs voicePreferences
+	services   servicePool
+	root       string
+	Catalog    *Catalog
+	GitHub     *GitHub
+	state      Registry
+	disk       [32]byte
+	Problem    string
+	broken     map[string]string
+	gate       sync.Mutex
+	allowed    map[string]string
+	running    map[string]invocation
 }
 type invocation struct {
 	cancel context.CancelFunc
@@ -110,6 +111,7 @@ func Open(configPath string) *Store {
 	} else if err := s.load(); err != nil {
 		s.Problem = err.Error()
 	}
+	s.loadVoice()
 	s.activate()
 	return s
 }

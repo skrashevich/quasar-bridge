@@ -154,6 +154,7 @@ const plugins = (() => {
       byId(id).classList.toggle("primary", active);
     }
     byId("plugin-refresh").textContent = installedTab ? "Обновить список" : "Обновить каталог";
+    byId("plugin-voice").disabled = !inventory?.voice;
     if (!inventory) return;
     byId("plugin-status").textContent = [
       !installedTab && catalog?.status, inventory.free_bytes >= 0 && "Свободно на устройстве " + bytes(inventory.free_bytes),
@@ -350,6 +351,74 @@ const plugins = (() => {
     submit.type = "submit";
     row.append(submit);
     return row;
+  }
+
+  function voiceSettings() {
+    const current = inventory.voice;
+    const provider = inventory.installed.find(i => i.enabled && !i.problem && i.service_key &&
+      i.providers?.includes("stt") && !i.source.manifest.uses.network.length);
+    const manifest = provider?.source.manifest;
+    const words = element("datalist");
+    words.id = "voice-word-options";
+    for (const word of Object.keys(inventory.wake_words || {})) words.append(new Option(word, word));
+    const rows = element("div", "plugin-stack");
+    const choices = new Map();
+    function controls(rule, custom) {
+      const row = element("div", "plugin-stack");
+      const mode = element("select"), language = element("select");
+      const word = element("input");
+      if (custom) {
+        word.required = true;
+        word.maxLength = 128;
+        word.setAttribute("list", words.id);
+        word.value = rule.word || "";
+        row.append(field("Слово активации или ID источника", word));
+      }
+      for (const [id, label] of [["yandex", "Яндекс — штатное распознавание"],
+        ["local", "На колонке — текст можно отправлять"],
+        ["offline", "Автономно — только локальные команды"]]) mode.add(new Option(label, id));
+      mode.value = rule.mode;
+      for (const lang of new Set([...(manifest?.stt.languages || []), rule.language]))
+        language.add(new Option(({ru: "Русский", en: "Английский", uk: "Украинский"})[lang] || lang, lang));
+      language.value = rule.language;
+      const info = note("");
+      const update = () => {
+        language.disabled = mode.value === "yandex";
+        info.textContent = {
+          yandex: "Звук запроса передаётся Яндексу.",
+          local: "Звук остаётся на колонке. Текст запроса, контекст и ответ могут попасть в облачные сервисы.",
+          offline: "Доступны только действия плагинов без заявленного доступа к сети. Без локального синтеза ответа вслух не будет."
+        }[mode.value];
+      };
+      mode.addEventListener("change", update);
+      update();
+      row.append(field(custom ? "Режим" : "По умолчанию", mode), field("Язык", language), info);
+      const read = () => ({mode: mode.value, language: language.value, ...(custom ? {word: word.value.trim()} : {})});
+      if (custom) {
+        choices.set(row, read);
+        row.append(button("Удалить правило", () => { choices.delete(row); row.remove(); }, "quiet"));
+      }
+      return {row, read};
+    }
+    const base = controls(current, false);
+    const add = rule => rows.append(controls(rule, true).row);
+    (current.rules || []).forEach(add);
+    const editor = form(() => run("Сохраняем настройки…", async () => {
+      const policy = {...base.read(), rules: [...choices.values()].map(read => read())};
+      for (const rule of [policy, ...policy.rules]) {
+        if (rule.mode !== "yandex" && !manifest?.stt.languages.includes(rule.language))
+          throw new Error("Выберите язык доступного локального плагина или верните штатное распознавание.");
+      }
+      inventory.voice = await api("voice", policy);
+      show("Настройки распознавания сохранены", note("Голосовое подключение откроется заново при следующем запросе."), button("Готово", close, "primary"));
+    }));
+    editor.append(element("strong", "", manifest ? "Локальное распознавание · " + manifest.name : "Нет активного локального распознавателя"),
+      note(manifest ? "Если плагин недоступен, Bridge не передаст звук в облако." : "Установите плагин без сетевых доступов и разрешите ему распознавать речь."),
+      base.row, element("strong", "", "Отдельные правила"), note("Сначала проверяется ID источника, затем слово активации, если прошивка передаёт его. Для остальных запросов действует режим по умолчанию."),
+      words, rows, button("Добавить правило", () => add({...base.read(), mode: "local"}), "quiet"),
+      note("Чтобы полностью отключить голосовое соединение с Яндексом, выберите автономный режим для всех слов. Сохранение прервёт текущий диалог."),
+      actions("Сохранить настройки"));
+    show("Распознавание речи", editor);
   }
 
   function localFiles(previous) {
@@ -640,7 +709,7 @@ const plugins = (() => {
     if (m.providers?.length) {
       editor.append(element("h3", "", "Участие в диалоге"), note("Для каждой роли можно включить одно расширение. Разрешайте доступ только доверенным разработчикам."));
       for (const id of m.providers) grants.providers.push([id, option(providerLabels[id], previous?.providers?.includes(id))]);
-      if (m.stt) editor.append(note("Языки распознавания — " + m.stt.languages.join(", ") + ". Роль позволяет проверить запись в панели. Штатная обработка голосовых запросов Станции останется прежней."));
+      if (m.stt) editor.append(note("Языки распознавания — " + m.stt.languages.join(", ") + ". После установки проверьте запись и выберите режим в разделе «Распознавание речи»."));
     }
     if (operation === "update") {
       const old = previous.source.manifest;
@@ -927,7 +996,7 @@ const plugins = (() => {
     const retry = button("Проверить состояние", () => run("Проверяем состояние…", () => watch(id, plan)));
     show("Применение изменений", note("Bridge принял запрос. Можно проверить состояние операции."), retry);
     message("plugin-progress", "Применяем изменения…");
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 480; i++) {
       const job = await api("jobs/" + encodeURIComponent(id));
       if (job.status === "running") {
         await new Promise(resolve => setTimeout(resolve, 750));
@@ -1155,6 +1224,7 @@ const plugins = (() => {
 
 
   function setup() {
+    byId("plugin-voice").addEventListener("click", voiceSettings);
     byId("plugin-files").addEventListener("click", () => localFiles());
     byId("plugin-add").addEventListener("click", () => github());
     byId("plugin-refresh").addEventListener("click", () => load(!installedTab));

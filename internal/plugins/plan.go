@@ -166,6 +166,7 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 		exe := filepath.Join(s.release(p), "run")
 		key := snapshotKey(i)
 		run := bridge.PluginRun{
+			Offline: len(p.Manifest.Uses.Network) == 0,
 			Context: i.Context, Secrets: i.secretValues(),
 			Directory: filepath.Join(s.root, "data", i.Instance),
 			Settings:  s.configPath(i), Version: p.Manifest.Version,

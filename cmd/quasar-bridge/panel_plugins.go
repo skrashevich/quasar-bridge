@@ -131,7 +131,8 @@ func (p *pluginPanel) inventory(token string) any {
 		}
 		list = append(list, e)
 	}
-	return map[string]any{"wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
+	voice, _ := p.store.VoicePolicy()
+	return map[string]any{"voice": voice, "wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
 }
 func (p *pluginPanel) catalog() any {
 	c := p.store.Catalog
@@ -171,6 +172,18 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 	headers := r.Header.Values("X-Quasar-CSRF")
 	if token == "" || r.Header.Get("Origin") != diagnosticOrigin(r) || len(headers) != 1 || !hmac.Equal([]byte(token), []byte(headers[0])) {
 		writeDiagnosticError(w, 403, "Обновите страницу расширений.")
+		return
+	}
+	if action == "voice" {
+		var policy bridge.VoicePolicy
+		if !readDiagnosticJSON(w, r, &policy) {
+			return
+		}
+		if err := p.store.SaveVoicePolicy(policy); err != nil {
+			writeDiagnosticError(w, 400, err.Error())
+			return
+		}
+		writeDiagnosticJSON(w, 200, policy)
 		return
 	}
 	if action == "recognize" {

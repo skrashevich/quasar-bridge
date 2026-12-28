@@ -51,6 +51,7 @@ type FallbackResolver interface {
 }
 
 type nativeRequest struct {
+	speech                          *localSpeech
 	private, afterSpeech            bool
 	listening                       bool
 	audioInput                      []byte
@@ -94,6 +95,8 @@ type nativeRequest struct {
 	expires                         *time.Timer
 }
 type Native struct {
+	voice            VoicePolicy
+	voiceStreams     map[uint32]*localSpeech
 	extensions       ExtensionHost
 	connectionScope  string
 	ctx              context.Context
@@ -112,6 +115,7 @@ type Native struct {
 	cloudBytes       int
 	wg               sync.WaitGroup
 	OnRoute          func(id, route string)
+	onLocalText      func(id, text string)
 	GateText         bool
 	ShouldListen     bool
 	DecisionDelay    time.Duration
@@ -147,10 +151,23 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	if err := n.ctx.Err(); err != nil {
 		return err
 	}
+	if n.voice.privateInput() && k == websocket.MessageBinary {
+		if known, cloud := n.inputBytes(data); known {
+			if cloud {
+				return n.up(ctx, k, data)
+			}
+			return nil
+		}
+	}
 	if k == websocket.MessageBinary {
 		n.collectWhisperAudio(data)
 	}
 	f := wire.Decode(data, wire.ClientToServer)
+	if n.voice.privateInput() {
+		if handled, err := n.voiceControl(ctx, f); handled {
+			return err
+		}
+	}
 	if f.Client == nil || f.Client.GetEvent() == nil {
 		return n.up(ctx, k, data)
 	}
@@ -190,6 +207,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	if req != nil {
 		id := e.GetHeader().GetMessageId()
 		if id == "" {
+			if n.voice.privateInput() {
+				return nil
+			}
 			return n.up(ctx, k, data)
 		}
 		scope := "connection:" + n.connectionScope
@@ -265,6 +285,29 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 				}
 			}
 		})
+		var speechCtx context.Context
+		if !p.isText && n.voice.privateInput() {
+			rule := n.voice.selectInput(req.GetEventSource().GetId(), req.GetSpotterPhrase())
+			key := uint32(p.header.GetStreamId())
+			if n.voiceStreams == nil {
+				n.voiceStreams = map[uint32]*localSpeech{}
+			}
+			if old := n.voiceStreams[key]; old != nil {
+				old.cancel()
+				old.end()
+			}
+			if len(n.voiceStreams) >= 128 {
+				n.mu.Unlock()
+				cancel()
+				return errors.New("too many voice streams")
+			}
+			if rule.Mode != VoiceCloud {
+				s := &localSpeech{rule: rule, waitUntil: time.Now().Add(750 * time.Millisecond), pcm: make(chan []byte, 96)}
+				speechCtx, s.cancel = context.WithTimeout(p.ctx, 35*time.Second)
+				p.gated, p.audioInputDone, p.speech, p.input, p.text = false, true, s, nil, ""
+			}
+			n.voiceStreams[key] = p.speech
+		}
 		n.requests[id] = p
 		n.disarmListenLocked()
 		n.listenTurn = p
@@ -273,6 +316,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			n.notify(p, "listening.started")
 		}
 		n.mu.Unlock()
+		if p.speech != nil {
+			return n.startRecognition(p, speechCtx)
+		}
 		if p.gated {
 			gated, err := wire.EnableApproval(f)
 			if err != nil {
@@ -289,7 +335,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 	if c := e.GetContinueRequest(); c != nil {
 		n.mu.Lock()
 		p := n.requests[c.GetRequestMessageId()]
-		if p != nil && (p.canceled || p.local) {
+		if p != nil && (p.canceled || p.local || p.speech != nil) {
 			n.mu.Unlock()
 			return nil
 		}
@@ -318,8 +364,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			ttsID = p.ttsID
 		}
 		n.mu.Unlock()
-		if ttsID != "" {
+		if ttsID != "" && (p.speech == nil || p.speech.rule.Mode != VoiceOffline) {
 			_ = n.sendCancel(ctx, ttsID)
+		}
+		if p != nil && p.speech != nil {
+			return nil
 		}
 	}
 	return n.up(ctx, k, data)
@@ -494,6 +543,10 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 		n.mu.Unlock()
 		return n.down(ctx, k, data)
 	}
+	if p.speech != nil && !isTTS && e.GetInputStartAck() != nil {
+		n.mu.Unlock()
+		return nil
+	}
 	if isTTS {
 		if p.canceled {
 			if e.GetTtsSpeak() != nil {
@@ -608,6 +661,20 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			})
 			return nil
 		}
+		// A text-only cloud answer has no audio stream for the speaker.
+		// Use the normal reply path only for a bare text card without actions.
+		if p.speech != nil && !r.GetVoiceResponse().GetHasVoiceResponse() && len(r.GetResponse().GetDirectives()) == 0 && strings.TrimSpace(text) != "" {
+			p.local = true
+			p.ttsID = newID()
+			n.tts[p.ttsID] = p
+			n.mu.Unlock()
+			n.wg.Go(func() {
+				if err := n.reply(p, Resolution{Route: "yandex", Answer: strings.TrimSpace(text)}); err != nil {
+					p.cancel()
+				}
+			})
+			return nil
+		}
 	}
 	emptyFinal := false
 	switch f.Kind() {
@@ -689,12 +756,19 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		}
 		result := Resolution{Route: "yandex"}
 		var err error
-		if n.resolver != nil && strings.TrimSpace(text) != "" {
+		if p.speech != nil && text == "" {
+			result = Resolution{Route: "stt_failed", Answer: "Не удалось распознать речь."}
+		} else if p.offline() || n.voice.Offline() {
+			result = Resolution{Route: "offline"}
+			if engine, ok := n.resolver.(*Engine); ok {
+				result, err = engine.resolveOffline(p.ctx, text)
+			}
+		} else if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
 				stop := func() {}
-				if decision.Route != "yandex" && n.ProgressAfter > 0 {
+				if p.speech == nil && decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true
 					stop = n.progress(p)
 				}
@@ -773,7 +847,13 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 					err = n.up(p.ctx, websocket.MessageBinary, control)
 				}
 			} else {
-				err = n.up(p.ctx, websocket.MessageBinary, p.input)
+				input := p.input
+				if p.speech != nil {
+					input, err = p.textInput()
+				}
+				if err == nil {
+					err = n.up(p.ctx, websocket.MessageBinary, input)
+				}
 				if err == nil && p.continuation != nil {
 					err = n.up(p.ctx, websocket.MessageBinary, p.continuation)
 				}
@@ -852,8 +932,20 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	}
 	answer := &response.TAliceResponseProto{Header: &response.TAliceResponseProto_THeader{RequestId: new(requestID), ResponseId: new(newID()), DialogId: new(p.request.GetHeader().GetDialogId()), SequenceNumber: new(p.request.GetHeader().GetSequenceNumber())}, VoiceResponse: &response.TAliceResponseProto_TVoiceResponse{OutputSpeech: &response.TAliceResponseProto_TVoiceResponse_TOutputSpeech{Text: new(voice)}, HasVoiceResponse: true}, Response: &response.TAliceResponseProto_TResponse{Cards: []*response.TAliceResponseProto_TResponse_TCard{{Type: "simple_text", Text: new(text), CardId: new(newID())}}}}
 	silentPlayback := n.hasSilentPlayback(p)
+	var localAudio []byte
+	offline := p.offline() || n.voice.Offline() || result.Route == "stt_failed"
+	if offline && !silentPlayback && !p.private {
+		if synth, ok := n.extensions.(interface {
+			SynthesizeLocal(context.Context, string) ([]byte, error)
+		}); ok {
+			localAudio, _ = synth.SynthesizeLocal(p.ctx, speech)
+		}
+	}
 	answer.VoiceResponse.ShouldListen = n.ShouldListen && !silentPlayback && reply.ListeningAllowed(p.ctx)
-	if silentPlayback {
+	if offline || p.speech != nil && n.voice.Mode == VoiceCloud {
+		answer.VoiceResponse.ShouldListen = false
+	}
+	if silentPlayback || offline && len(localAudio) == 0 {
 		answer.VoiceResponse.HasVoiceResponse = false
 		answer.VoiceResponse.OutputSpeech.Text = new("")
 	}
@@ -863,7 +955,7 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	if err != nil {
 		return err
 	}
-	if !p.gated && !p.cloud {
+	if !p.gated && !p.cloud && p.speech == nil {
 		if err := n.ack(p); err != nil {
 			return err
 		}
@@ -878,9 +970,20 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	if silentPlayback {
 		return nil
 	}
+	if offline {
+		if len(localAudio) > 0 {
+			_, err := n.pluginSpeech(p, localAudio)
+			return err
+		}
+		return nil
+	}
 	return n.synthesize(p, speech)
 }
+func (p *nativeRequest) offline() bool { return p.speech != nil && p.speech.rule.Mode == VoiceOffline }
 func (n *Native) synthesize(p *nativeRequest, text string) error {
+	if p.offline() || n.voice.Offline() {
+		return nil
+	}
 	if n.extensions != nil && p.ttsID != p.progressTTS && !p.private {
 		audio, err := n.extensions.Synthesize(p.ctx, text)
 		if p.ctx.Err() != nil {
