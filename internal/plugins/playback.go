@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/skrashevich/quasar-bridge/internal/sound"
 )
@@ -21,6 +23,7 @@ func (r *service) clearTrack() {
 		r.output.Current.CompareAndSwap(r.track, nil)
 	}
 	r.track, r.output, r.paused = nil, nil, false
+	r.progress = playbackProgress{}
 }
 
 // No foreign stream ID or playback position is sent across the plugin boundary.
@@ -33,6 +36,7 @@ func (r *service) player(ctx context.Context) *Player {
 	select {
 	case <-r.output.Done:
 		p.Replaced = true
+		r.playbackError = "Соединение с колонкой прервано. Попробуйте включить трек снова."
 	default:
 		p.Replaced = r.output.Current.Load() != r.track
 	}
@@ -42,7 +46,15 @@ func (r *service) player(ctx context.Context) *Player {
 			p.Replaced = true
 		} else if state.OffsetKnown && !r.paused {
 			p.OffsetMS = new(state.OffsetMS)
+			if state.PlayerState == "Playing" && r.progress.started.IsZero() {
+				r.progress.confirm(time.Now(), p.OffsetMS)
+				r.playbackError = ""
+			}
 		}
+	}
+	if !p.Replaced && !r.paused && p.Available && p.OffsetMS == nil && r.progress.started.IsZero() {
+		// Do not let a plugin seek past audio the speaker has yet to start.
+		p.OffsetMS = new(r.progress.offset)
 	}
 	if p.Replaced {
 		r.clearTrack()
@@ -68,9 +80,15 @@ func (r *service) play(ctx context.Context, req Request, p Playback) error {
 		if err := sound.Play(ctx, sound.Request{Command: p.Command}); err != nil {
 			return err
 		}
+		r.playbackError = ""
 		if p.Command == "stop" {
 			r.clearTrack()
 		} else {
+			r.progress.offset = r.progress.position(time.Now())
+			if req.Player.OffsetMS != nil {
+				r.progress.offset = *req.Player.OffsetMS
+			}
+			r.progress.started = time.Time{}
 			r.paused = true
 		}
 		return nil
@@ -111,5 +129,94 @@ func (r *service) play(ctx context.Context, req Request, p Playback) error {
 		return err
 	}
 	r.track, r.output, r.paused = t, out, false
+	r.progress = playbackProgress{sent: time.Now(), offset: p.OffsetMS, duration: p.DurationMS}
+	r.playbackError = ""
 	return nil
+}
+
+// A plugin can return "playing" before the speaker has even opened the
+// stream. Track time belongs to this output and starts on acknowledgement.
+const playbackStartTimeout = 45 * time.Second
+
+type playbackProgress struct {
+	sent, started    time.Time
+	duration, offset int64
+}
+
+func (p *playbackProgress) confirm(now time.Time, offset *int64) {
+	if !p.started.IsZero() {
+		return
+	}
+	p.started = now
+	if offset != nil && *offset >= p.offset && *offset < p.duration {
+		p.offset = *offset
+	}
+}
+
+func (p playbackProgress) position(now time.Time) int64 {
+	pos := p.offset
+	if !p.started.IsZero() {
+		pos += max(0, now.Sub(p.started).Milliseconds())
+	}
+	return min(pos, p.duration)
+}
+
+func playbackTime(ms int64) string {
+	return fmt.Sprintf("%d:%02d", ms/60000, ms/1000%60)
+}
+
+// Invoked under the service lock. The callback identity was checked before
+// dispatch. A failed track may already have been replaced by the next one.
+func (r *service) updatePlayback(req Request, res *Response, err error, now time.Time) {
+	if req.Method == "start" || req.Method == "stop" {
+		r.playbackError = ""
+	}
+	if req.callback != nil {
+		if req.Event == "failed" {
+			r.playbackError = "Колонка не смогла воспроизвести трек."
+			if r.track != nil && req.callback != r.track {
+				r.playbackError += " Загружается следующий трек."
+			}
+		}
+		if req.callback == r.track {
+			if req.Event == "started" {
+				r.progress.confirm(now, req.Player.OffsetMS)
+				r.playbackError = ""
+			} else {
+				if req.Event == "stopped" && r.progress.started.IsZero() {
+					r.playbackError = "Загрузка прервалась до начала воспроизведения."
+				}
+				r.clearTrack()
+			}
+		}
+	}
+	if err != nil || res.Status == nil {
+		return
+	}
+	st := res.Status
+	if r.playbackError != "" {
+		st["playback_error"] = r.playbackError
+		if r.track == nil {
+			// A plugin may still claim "playing" after the push itself failed.
+			st["connected"], st["playing"], st["playback_state"] = false, false, "stopped"
+			delete(st, "time")
+		}
+	}
+	if r.track == nil {
+		return
+	}
+	p := r.progress
+	state := "playing"
+	switch {
+	case r.paused:
+		state = "paused"
+	case p.started.IsZero():
+		state = "buffering"
+		if now.Sub(p.sent) >= playbackStartTimeout {
+			st["playback_error"] = "Колонка не подтвердила начало воспроизведения за 45 секунд. Остановите загрузку или выберите другой трек."
+		}
+	}
+	st["playback_state"] = state
+	st["playing"] = state == "playing"
+	st["time"] = playbackTime(p.position(now)) + " / " + playbackTime(p.duration)
 }

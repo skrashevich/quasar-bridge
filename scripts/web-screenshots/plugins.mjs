@@ -28,6 +28,7 @@ const collection = "acme/collection";
 const base = "https://github.com/" + collection;
 const commit = "b".repeat(40);
 let selected, updated, refreshes = 0;
+let speaker;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({viewport:{width:375, height:720}, colorScheme:"dark"});
@@ -48,6 +49,9 @@ try {
       case "api/status": return reply({});
       case "api/config": return reply({settings:[]});
       case "api/plugins/installed": return reply(inventory);
+      case "api/plugins/service":
+        assert.equal(body.id, "test-player");
+        return reply({status: speaker});
       case "api/plugins/catalog": return reply({...catalog, refresh_due: refreshes === 0});
       case "api/plugins/refresh": {
         refreshes++;
@@ -257,6 +261,27 @@ try {
   await click("Установить");
   await click("Готово");
   assert.deepEqual(confirmed, {challenge_id:"ticket", code:"123"});
+  // A previously installed plugin need not know the new buffering label.
+  const player = { ...manifest, id: "test-player", name: "Test player", service: "stdio",
+    media: true, playback: true, panel: { title: "Test player", controls: [],
+      fields: [{key:"playback_state", label:"Плеер", values:{playing:"Играет"}}] }};
+  inventory.installed = [{source:{...source, manifest:player}, enabled:true, service_key:"test"}];
+  speaker = {state:"running", playback_state:"buffering", time:"0:05 / 2:10"};
+  await page.goto("http://localhost/diagnostics/#service-test-player");
+  await page.reload();
+  const service = page.locator("#service-test-player");
+  const state = service.locator('[data-field="playback_state"]');
+  await state.getByText("Загрузка…", {exact:true}).waitFor();
+  assert.equal(await service.locator('[data-field="time"]').innerText(), "0:05 / 2:10");
+  speaker.playback_error = "Колонка не подтвердила запуск <img src=x>";
+  const warning = service.getByRole("alert");
+  await warning.waitFor();
+  assert.equal(await warning.innerText(), speaker.playback_error);
+  assert.equal(await warning.locator("img").count(), 0);
+  speaker = {state:"running", playback_state:"playing", time:"0:06 / 2:10"};
+  await state.getByText("Играет", {exact:true}).waitFor();
+  assert.equal(await warning.count(), 0);
+  assert.equal(await service.locator('[data-field="time"]').innerText(), "0:06 / 2:10");
   assert.deepEqual(errors, []);
   console.log("Extensions panel checks passed");
 } finally {

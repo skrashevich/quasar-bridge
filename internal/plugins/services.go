@@ -40,6 +40,8 @@ type service struct {
 	output             *sound.Output
 	track              *sound.Track
 	paused             bool
+	progress           playbackProgress
+	playbackError      string
 	activity           atomic.Uint64
 	item               Installation
 	key                string
@@ -166,7 +168,33 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 	case <-ctx.Done():
 		return Response{}, ctx.Err()
 	}
+	// The media process owns the stream, even when a browser or a voice
+	// request goes away. Finish reading its one outstanding reply under
+	// the service lock. Callers can still leave immediately.
+	if m.Media {
+		type result struct {
+			response Response
+			err      error
+		}
+		done := make(chan result, 1)
+		go func() {
+			defer func() { <-r.lock }()
+			res, err := r.callLocked(ctx, req)
+			done <- result{res, err}
+		}()
+		select {
+		case out := <-done:
+			return out.response, out.err
+		case <-ctx.Done():
+			return Response{}, ctx.Err()
+		}
+	}
 	defer func() { <-r.lock }()
+	return r.callLocked(ctx, req)
+}
+
+func (r *service) callLocked(ctx context.Context, req Request) (Response, error) {
+	m := r.item.Package.Manifest
 	if r.lifetime.Err() != nil || ctx.Err() != nil {
 		return Response{}, errUnavailable
 	}
@@ -229,12 +257,30 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 			req.Player.OffsetMS = nil
 		}
 	}
-	res, err := r.child.exchange(ctx, m.serviceRequest(req))
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
+	transport := ctx
+	if m.Media {
+		// A cancelled caller must not close shared pipes. Keep a separate
+		// hard limit for a genuinely unresponsive plugin and honour shutdown.
+		action, ok := m.Actions[req.Method]
+		if !ok {
+			action, _ = r.extensionMethod(req)
+		}
+		var cancel context.CancelFunc
+		transport, cancel = context.WithTimeout(r.lifetime, time.Duration(action.TimeoutMS)*time.Millisecond)
+		defer cancel()
+	}
+	res, err := r.child.exchange(transport, m.serviceRequest(req))
 	if err != nil {
 		r.clearTrack()
 		r.child.close(true)
 		r.child = nil
 		r.failure = "Служба не ответила или вернула неверные данные."
+		if errors.Is(transport.Err(), context.DeadlineExceeded) {
+			r.failure = "Служба не ответила вовремя. Запустите её снова."
+		}
 		if ctx.Err() != nil {
 			return Response{}, ctx.Err()
 		}
@@ -264,10 +310,13 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 		res.Playback = nil // playback URLs can contain credentials
 		if err == nil {
 			err = r.play(ctx, req, *p)
+			if err != nil && m.Media && m.Playback {
+				r.playbackError = "Не удалось передать команду плееру. Проверьте подключение колонки."
+			}
 		}
 	}
-	if req.callback != nil && req.Event != "started" && req.callback == r.track {
-		r.clearTrack()
+	if m.Playback && m.Media {
+		r.updatePlayback(req, &res, err, time.Now())
 	}
 	if err == nil {
 		if m.Media && (req.Method == "status" || req.Method == "stop" || res.Status["connected"] != nil) {

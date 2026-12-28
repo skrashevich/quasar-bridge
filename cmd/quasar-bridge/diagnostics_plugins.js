@@ -918,6 +918,9 @@ const plugins = (() => {
     const fields = element("dl", "facts");
     const controls = group("actions");
     const forms = group("plugin-stack");
+    const playbackAlert = element("p", "notice error");
+    playbackAlert.setAttribute("role", "alert");
+    playbackAlert.hidden = true;
     const notice = element("p", "notice");
     notice.setAttribute("role", "status");
     notice.hidden = true;
@@ -928,9 +931,17 @@ const plugins = (() => {
       location.hash = "#plugins";
     });
     const heading = group("section-heading", element("h3", "plugin-value", item.source.manifest.name), settings);
-    root.replaceChildren(element("p", "intro", panel.description || ""), fields, notice,
+    root.replaceChildren(element("p", "intro", panel.description || ""), fields, playbackAlert, notice,
       group("surface plugin-stack", heading, controls, forms));
-    const values = panel.fields.map(f => {
+    const managed = item.source.manifest.media && item.source.manifest.playback;
+    const panelFields = [...panel.fields];
+    if (managed) {
+      for (const [key, label] of [["playback_state", "Плеер"], ["time", "Время"]]) {
+        if (!panelFields.some(f => f.key === key)) panelFields.push({key, label});
+      }
+    }
+    const states = {buffering: "Загрузка…", playing: "Играет", paused: "На паузе", stopped: "Остановлен"};
+    const values = panelFields.map(f => {
       const value = element("dd", "plugin-value", "—");
       value.dataset.field = f.key;
       fields.append(group("", element("dt", "", f.label), value));
@@ -960,15 +971,21 @@ const plugins = (() => {
     });
     let working = false;
     let status = {};
+    let commandFailed = false;
     function render() {
-      panel.fields.forEach((f, index) => {
+      const problem = status.playback_error || status.error || "";
+      if (playbackAlert.textContent !== problem) playbackAlert.textContent = problem;
+      playbackAlert.hidden = !problem;
+      panelFields.forEach((f, index) => {
         const value = Object.hasOwn(status, f.key) ? status[f.key] : undefined;
         const mapped = f.values && Object.hasOwn(f.values, String(value)) ? f.values[value] : undefined;
         const node = values[index];
         node.parentElement.hidden = !!f.when && status[f.when] !== true;
         node.textContent = "—";
         if (node.parentElement.hidden || value == null || typeof value === "object") return;
-        if (f.type === "link") {
+        if (managed && f.key === "playback_state" && Object.hasOwn(states, value)) {
+          node.textContent = value === "buffering" ? states.buffering : mapped ?? states[value];
+        } else if (f.type === "link") {
           try {
             const url = new URL(String(value));
             if (url.protocol !== "https:" || url.username || url.password || url.port || !f.hosts.includes(url.hostname)) return;
@@ -996,31 +1013,40 @@ const plugins = (() => {
       if (working || currentPanel !== view || !fields.isConnected) return;
       if (control !== undefined && buttons[control].disabled) return;
       working = true;
+      if (control !== undefined) {
+        commandFailed = false;
+        notice.textContent = "Выполняется…";
+        notice.classList.remove("error");
+        notice.hidden = false;
+      }
       render();
       try {
         const res = await api("service", {id, service_key: item.service_key, control, arguments: args});
         status = res.status;
-        if (control !== undefined || status.error || notice.classList.contains("error")) {
-          notice.textContent = status.error || (control !== undefined ? res.message : "");
-          notice.classList.toggle("error", Boolean(status.error));
+        if (control !== undefined || status.playback_error || status.error || (!commandFailed && notice.classList.contains("error"))) {
+          notice.textContent = control !== undefined && !status.playback_error && !status.error ? res.message : "";
+          notice.classList.remove("error");
           notice.hidden = !notice.textContent;
         }
       } catch (error) {
+        commandFailed = control !== undefined;
         notice.textContent = error.message;
         notice.hidden = false;
         notice.classList.add("error");
       } finally {
         working = false;
+        view.nextRefresh = performance.now() + (managed && ["buffering", "playing"].includes(status.playback_state) ? 750 : 3500);
         render();
       }
     }
+    view.nextRefresh = 0;
     view.refresh = () => invoke();
     view.refresh();
   }
 
   window.setInterval(() => {
-    if (!document.hidden && currentPanel) currentPanel.refresh();
-  }, 4000);
+    if (!document.hidden && currentPanel && performance.now() >= currentPanel.nextRefresh) currentPanel.refresh();
+  }, 1000);
 
 
   function setup() {
