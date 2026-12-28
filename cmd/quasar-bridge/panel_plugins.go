@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ const pluginPrefix = "/diagnostics/api/plugins"
 const pluginTTL = 10 * time.Minute
 
 type pluginPanel struct {
+	airplay  *airPlayProcess
 	c        *configurationControl
 	store    *plugins.Store
 	secret   []byte
@@ -35,6 +37,7 @@ type pluginSession struct {
 	plan        *pendingInstall
 	submittedID string
 	job         *pluginJob
+	upload      *pendingInstall
 }
 
 type pendingInstall struct {
@@ -126,6 +129,10 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		writeDiagnosticError(w, 403, "Обновите страницу расширений.")
 		return
 	}
+	if action == "upload" {
+		p.uploadFile(w, r, token)
+		return
+	}
 	if action == "resolve" || action == "refresh" {
 		select {
 		case p.fetch <- struct{}{}:
@@ -146,12 +153,14 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			p.c.mu.Lock()
 			p.store.RefreshPermissions()
+			p.syncServices()
 			err := p.c.engine.SetRouting(p.c.composite(p.c.active).Routing)
 			p.c.mu.Unlock()
 			writeDiagnosticResult(w, p.catalog(), err)
 			return
 		}
 		var body struct {
+			Manifest   string `json:"manifest"`
 			Repository string `json:"repository"`
 			Tree       bool   `json:"tree"`
 			CatalogID  string `json:"catalog_id"`
@@ -160,18 +169,21 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		if !readDiagnosticJSON(w, r, &body) {
 			return
 		}
-		if body.UpdateID != "" {
-			if body.Repository != "" || body.Tree || body.CatalogID != "" {
-				writeDiagnosticError(w, 400, "Для обновления укажите только ID расширения.")
-				return
+		count := 0
+		for _, value := range []string{body.Manifest, body.Repository, body.CatalogID, body.UpdateID} {
+			if value != "" {
+				count++
 			}
-		} else if (body.Repository == "") == (body.CatalogID == "") || body.Tree && body.CatalogID != "" {
+		}
+		if count != 1 || body.Tree && body.Repository == "" {
 			writeDiagnosticError(w, 400, "Выберите один источник.")
 			return
 		}
 		pkg := plugins.Package{Catalog: body.CatalogID != ""}
 		var err error
 		switch {
+		case body.Manifest != "":
+			pkg, err = plugins.FilePackage([]byte(body.Manifest))
 		case pkg.Catalog:
 			pkg.Source, err = p.store.Catalog.Resolve(ctx, body.CatalogID)
 		case body.UpdateID != "":
@@ -184,7 +196,7 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			p.c.mu.Unlock()
-			if installed.Manifest.ID == "" || installed.Catalog {
+			if installed.Manifest.ID == "" || installed.Catalog || installed.File {
 				writeDiagnosticError(w, 400, "Выберите расширение, установленное напрямую из GitHub.")
 				return
 			}
@@ -370,9 +382,42 @@ func (p *pluginPanel) startJob(w http.ResponseWriter, s *pluginSession, plan *pe
 	s.plan = nil
 	s.job = job
 	s.submittedID = submittedID
-	p.working = true
-	go p.execute(job, plan)
+	s.upload = nil
+	if plan.Downloads() && plan.Item.Package.File {
+		job.Status = "upload"
+		s.upload = plan
+	} else {
+		p.working = true
+		go p.execute(job, plan, nil)
+	}
 	writeDiagnosticJSON(w, 202, *job)
+}
+
+// Accept bytes only for the approved, unexpired plan in this browser session.
+// Stream directly into staging without holding either session or config locks.
+func (p *pluginPanel) uploadFile(w http.ResponseWriter, r *http.Request, token string) {
+	p.mu.Lock()
+	s := p.sessions[token]
+	if s == nil || s.upload == nil || s.job.ID != r.Header.Get("X-Quasar-Job") || time.Now().After(s.upload.expires) {
+		p.mu.Unlock()
+		writeDiagnosticError(w, 410, "Подтвердите установку заново.")
+		return
+	}
+	if p.working {
+		p.mu.Unlock()
+		writeDiagnosticError(w, 409, "Дождитесь завершения текущей операции.")
+		return
+	}
+	plan, job := s.upload, s.job
+	s.upload = nil
+	job.Status = "running"
+	p.working = true
+	p.mu.Unlock()
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(90 * time.Second))
+	defer controller.SetReadDeadline(time.Time{})
+	p.execute(job, plan, http.MaxBytesReader(w, r.Body, plan.Item.Package.Artifact.Size+1))
+	writeDiagnosticJSON(w, 200, *job)
 }
 
 func (p *pluginPanel) session(token string) *pluginSession {
@@ -416,10 +461,10 @@ func (p *pluginPanel) makePlan(ctx context.Context, e plugins.Edit, pkg plugins.
 	return &pendingInstall{ID: rand.Text(), Plan: plan, revision: e.RoutingRevision, expires: time.Now().Add(pluginTTL)}, nil
 }
 
-func (p *pluginPanel) execute(job *pluginJob, plan *pendingInstall) {
+func (p *pluginPanel) execute(job *pluginJob, plan *pendingInstall, upload io.Reader) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	err := p.apply(ctx, plan)
+	err := p.apply(ctx, plan, upload)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.working = false
@@ -432,11 +477,11 @@ func (p *pluginPanel) execute(job *pluginJob, plan *pendingInstall) {
 	}
 	slog.Info("plugin_operation", "operation", plan.Operation, "plugin", plan.Item.Package.Manifest.ID, "version", plan.Item.Package.Manifest.Version, "status", job.Status)
 }
-func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall) error {
+func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall, upload io.Reader) error {
 	var stage string
 	if plan.Downloads() {
 		var err error
-		stage, err = p.store.Stage(ctx, plan.Item.Package)
+		stage, err = p.store.StageWithReader(ctx, plan.Item.Package, upload)
 		if err != nil {
 			return err
 		}
@@ -453,10 +498,23 @@ func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall) error {
 	if err := p.store.Commit(plan.Plan, stage); err != nil {
 		return err
 	}
+	p.syncServices()
 	p.c.engine.PublishRouting(plan.Policy)
-	if err := p.store.Cleanup(plan.Plan); err != nil {
+	err := p.store.Cleanup(plan.Plan)
+	if plan.Removes() && plan.Item.Package.Manifest.Service == "airplay" {
+		err = errors.Join(err, cleanAirPlayCache(p.c.active.AirPlay.DataDir))
+	}
+	if err != nil {
 		slog.Warn("plugin_cleanup_failed", "plugin", plan.Item.Package.Manifest.ID, "error", err)
 		return errPluginCleanup
 	}
 	return nil
+}
+
+// Called at startup and under the configuration lock after a registry change.
+// Stop the previous executable before its release can be pruned.
+func (p *pluginPanel) syncServices() {
+	if p.airplay != nil {
+		p.airplay.setPath(p.store.ServicePath("airplay"))
+	}
 }

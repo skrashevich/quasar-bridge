@@ -71,6 +71,7 @@ jobs:
           for arch in arm64 armv7; do
             python3 scripts/build-speaker-package.py --arch "$arch"
           done
+          python3 scripts/build-airplay-plugin.py
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o dist/kuyase-control ./scripts/kuyase/control
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -78,6 +79,7 @@ jobs:
           path: |
             dist/quasar-bridge-linux-*.tar.gz
             dist/kuyase-control
+            dist/airplay/*
           if-no-files-found: error
           retention-days: 3
 

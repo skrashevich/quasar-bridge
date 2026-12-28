@@ -236,7 +236,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	cfg.AirPlay.defaults()
-	if _, err := cfg.AirPlay.receiverConfig(); err != nil {
+	if err := cfg.AirPlay.validate(); err != nil {
 		return cfg, err
 	}
 	if _, err := bridge.CompileRouting(cfg.Routing); err != nil {

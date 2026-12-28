@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
+	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/yandex"
-	airplay "github.com/skrashevich/station-airplay"
 )
 
 type diagnosticCompleter func(context.Context, []llm.Message, bool) (string, error)

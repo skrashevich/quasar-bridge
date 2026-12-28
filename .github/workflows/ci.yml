@@ -61,7 +61,12 @@ jobs:
           ./bin/pluginctl check "$dir/dist/counter"
           ./bin/pluginctl check "$dir/dist/yt-music"
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge
-      - run: CGO_ENABLED=0 go build -trimpath -o /tmp/station-pcm-package github.com/skrashevich/station-airplay/cmd/station-pcm-package
+      - name: Keep receiver and codecs out of Bridge
+        run: |
+          deps=$(go list -deps ./cmd/quasar-bridge)
+          if grep -E '/(station-airplay|go-aac|saprobe-alac)(/|$)' <<< "$deps"; then
+            exit 1
+          fi
       - name: Check shell syntax
         run: |
           for script in install.sh packaging/speaker/*.sh packaging/speaker/S96quasar-bridge; do
@@ -70,8 +75,7 @@ jobs:
       - name: Test standalone installation with BusyBox
         run: |
           docker run --rm -v "$PWD:/src:ro" -v /tmp/quasar-bridge:/test-binary:ro \
-            -v /tmp/station-pcm-package:/pcm-package-tool:ro \
-            -e QUASAR_TEST_BINARY=/test-binary -e STATION_PCM_PACKAGE_TOOL=/pcm-package-tool \
+            -e QUASAR_TEST_BINARY=/test-binary \
             -w /src python:3.13-alpine \
             python3 scripts/test-speaker-package.py
       - name: Build source archive
@@ -130,6 +134,22 @@ jobs:
           else
             python3 scripts/build-speaker-package.py --arch "$PACKAGE_ARCH" --upx
           fi
+      - name: Build and check the standalone AirPlay plugin
+        if: matrix.arch == 'arm64'
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            python3 scripts/build-airplay-plugin.py --upx --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/build-airplay-plugin.py --upx
+          fi
+      - name: Keep the optional receiver separate from the speaker archives
+        if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speaker-release-airplay
+          path: dist/airplay/*
+          if-no-files-found: error
+          retention-days: 7
       - name: Keep speaker release assets
         if: inputs.upload-speaker
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

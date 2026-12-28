@@ -23,6 +23,7 @@ const (
 )
 
 type Manifest struct {
+	Service             string              `json:"service,omitempty"`
 	Schema              int                 `json:"schema"`
 	ID                  string              `json:"id"`
 	Name                string              `json:"name"`
@@ -112,6 +113,9 @@ func checkManifestJSON(raw []byte) error {
 				storage = true
 			}
 		case '"':
+			if dec.StackPointer() == "/service" && tok.String() == "" {
+				return errors.New("empty plugin service")
+			}
 			// Instructions may span lines. Keep the original text for display.
 			if dec.StackPointer() == "/install_instructions" && !label(strings.ReplaceAll(tok.String(), "\n", " "), 2048) {
 				return errors.New("invalid install_instructions")
@@ -159,7 +163,19 @@ func ParseManifest(raw []byte) (Manifest, error) {
 			}
 		}
 	}
-	if len(m.Actions) < 1 || len(m.Actions) > 16 || len(m.Settings) > 16 || len(m.Artifacts) == 0 {
+	if m.Service != "" {
+		// Service plugins expose a typed, long-lived interface. Their lifecycle
+		// is managed by Bridge, never by the one-shot command runner.
+		if m.Service != "airplay" || m.ID != "airplay" || m.Actions == nil || len(m.Actions) != 0 || len(m.Settings) != 0 {
+			return Manifest{}, errors.New("invalid plugin service or service actions")
+		}
+		if _, ok := m.Artifacts["linux-sh"]; ok {
+			return Manifest{}, errors.New("service requires a native executable")
+		}
+	} else if len(m.Actions) == 0 {
+		return Manifest{}, errors.New("missing plugin actions")
+	}
+	if len(m.Actions) > 16 || len(m.Settings) > 16 || len(m.Artifacts) == 0 {
 		return Manifest{}, errors.New("invalid number of actions, settings or artifacts")
 	}
 	titles, prefixes := map[string]bool{}, map[string]bool{}

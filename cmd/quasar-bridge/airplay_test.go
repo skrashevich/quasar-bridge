@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	airplay "github.com/skrashevich/station-airplay"
+	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
 )
 
 type fakeAirPlayReceiver struct {

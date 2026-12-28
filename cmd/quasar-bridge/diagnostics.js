@@ -89,6 +89,8 @@ function setConnected(connected) {
   byId("connection-text").textContent = connected ? "Bridge на связи" : "Нет связи";
 }
 function renderAirPlay(airplay = {}) {
+  byId("airplay-install").hidden = !airplay.plugin_required;
+  byId("airplay-player").hidden = Boolean(airplay.plugin_required);
   const names = { running: "Включён", stopped: "Выключен", starting: "Запускается", stopping: "Выключается" };
   byId("receiver").textContent = airplay.enabled === false ? "Отключён в настройках" : (names[airplay.state] || "Неизвестно");
   byId("sender").textContent = airplay.connected ? "Подключён" : "Не подключён";
@@ -135,7 +137,7 @@ function renderStatus(data) {
   const providerLink = byId("overview-provider-link");
   providerLink.href = data.llm_api === "chatgpt" ? "#account" : "#settings";
   providerLink.textContent = data.llm_api === "chatgpt" ? "Аккаунт ChatGPT" : "Настройки модели";
-  fillFacts("overview-state", [["AirPlay", data.airplay?.enabled === false ? "Отключён" : ({ running: "Включён", stopped: "Выключен", starting: "Запускается", stopping: "Выключается" })[data.airplay?.state] || "Неизвестно"], ["История диалогов", data.conversation_log_enabled ? "Записывается" : "Запись отключена"], ["Home Assistant", data.home_assistant_enabled ? "Включён" : "Отключён"]]);
+  fillFacts("overview-state", [["AirPlay", data.airplay?.plugin_required ? "Нужно расширение" : data.airplay?.enabled === false ? "Отключён" : ({ running: "Включён", stopped: "Выключен", starting: "Запускается", stopping: "Выключается" })[data.airplay?.state] || "Неизвестно"], ["История диалогов", data.conversation_log_enabled ? "Записывается" : "Запись отключена"], ["Home Assistant", data.home_assistant_enabled ? "Включён" : "Отключён"]]);
   const routing = [["Включено правил", data.routing_rules ?? "—"], ["Без совпадения", data.routing_classifier_enabled ? "Выбирает классификатор" : routeName(data.routing_default_route)]];
   if (data.routing_classifier_enabled) routing.push(["При отключении классификатора", routeName(data.routing_default_route)]);
   fillFacts("routing-state", routing);
@@ -807,6 +809,7 @@ function navigate() {
   document.querySelectorAll(".nav-link").forEach(link => { const active = link.hash === "#" + page; link.classList.toggle("active", active); if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   byId("page-title").textContent = pageNames[page]; document.title = pageNames[page] + " — Quasar Bridge";
   if (page === "settings") loadConfig();
+  if (page === "airplay") loadStatus();
   if (page === "routing") loadRouting();
   if (page === "plugins") plugins.load();
   else plugins.close();

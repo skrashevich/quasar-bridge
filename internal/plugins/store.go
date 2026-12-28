@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -25,7 +26,24 @@ const registryLimit = 4 << 20
 type Package struct {
 	Source
 	Catalog bool `json:"catalog"`
+	File    bool `json:"file,omitzero"`
 }
+
+// FilePackage pins the manifest before the browser sends any executable.
+// The client cannot supply an artifact name, target or trust level.
+func FilePackage(raw []byte) (Package, error) {
+	m, err := ParseManifest(raw)
+	if err != nil {
+		return Package{}, err
+	}
+	target, artifact, err := m.SelectArtifact()
+	if err != nil {
+		return Package{}, err
+	}
+	pin := Pin{Repository: "file/" + m.ID, Tag: "v" + m.Version, ManifestSHA256: digestOf(raw)}
+	return Package{File: true, Source: Source{Manifest: m, Raw: raw, Pin: pin, Target: target, Artifact: artifact}}, nil
+}
+
 type Binding struct {
 	Action         string   `json:"action"`
 	Prefixes       []string `json:"prefixes"`
@@ -228,6 +246,13 @@ func atomicFile(path string, data []byte, mode os.FileMode) error {
 
 // Stage runs without the configuration lock. No code is executed here.
 func (s *Store) Stage(ctx context.Context, p Package) (string, error) {
+	return s.StageWithReader(ctx, p, nil)
+}
+
+func (s *Store) StageWithReader(ctx context.Context, p Package, upload io.Reader) (string, error) {
+	if p.File != (upload != nil) || p.File && p.Catalog {
+		return "", errors.New("Неверный источник файла расширения.")
+	}
 	if s.Catalog.Revoked(p.Artifact.SHA256) {
 		return "", errRevoked
 	}
@@ -255,7 +280,9 @@ func (s *Store) Stage(ctx context.Context, p Package) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if p.Catalog {
+	if p.File {
+		err = p.Artifact.verifyTo(p.Target, upload, f)
+	} else if p.Catalog {
 		err = s.Catalog.Download(ctx, p.Source, f)
 	} else {
 		err = s.GitHub.Download(ctx, p.Source, f)

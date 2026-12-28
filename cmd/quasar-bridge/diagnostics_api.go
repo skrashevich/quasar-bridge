@@ -59,7 +59,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		}
 		state["capabilities"] = map[string]bool{
 			"query": control.Engine != nil, "decide": control.Engine != nil, "config": control.Configuration != nil,
-			"history": control.Logs != nil && control.Logs.Config().Path != "", "airplay": control.AirPlay != nil,
+			"history": control.Logs != nil && control.Logs.Config().Path != "", "airplay": control.AirPlay.Available(),
 		}
 		writeDiagnosticJSON(w, http.StatusOK, state)
 	})
@@ -323,7 +323,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 			writeDiagnosticError(w, http.StatusBadRequest, "Unknown AirPlay action")
 			return
 		}
-		if control.AirPlay == nil {
+		if !control.AirPlay.Available() {
 			writeDiagnosticError(w, http.StatusServiceUnavailable, "AirPlay is unavailable")
 			return
 		}

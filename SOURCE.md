@@ -1,4 +1,4 @@
-Quasar Bridge includes the LGPL-3.0 go-aac decoder through station-airplay.
+The optional AirPlay plugin includes the LGPL-3.0 go-aac decoder through station-airplay.
 The corresponding-source archive quasar-bridge-source.tar.gz is distributed
 beside each standalone binary release at:
 https://github.com/skrashevich/quasar-bridge/releases
@@ -11,8 +11,8 @@ without a signing key. Configuration and pairing state are separate files.
 
 The source archive also vendors station-airplay, including its PCM implementation,
 single-file bundler and purego dependency. REBUILD.md describes how to embed the
-PCM modules in the final Bridge executable. Only that one executable is installed;
-its selected PCM module is materialized in a private cache on demand. The speaker's
+PCM modules in the receiver executable. The base Bridge package contains no receiver.
+The plugin extracts the selected PCM module to a private cache on demand. The speaker's
 existing ALSA library is not copied into the binary package.
 
 Source archive generation: python3 scripts/build-source-package.py

@@ -308,6 +308,10 @@ func main() {
 		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
 	}
 	configuration.plugins = newPluginPanel(configuration)
+	if airPlay != nil {
+		configuration.plugins.airplay = airPlay.receiver.(*airPlayProcess)
+		configuration.plugins.syncServices()
+	}
 	if err := engine.SetRouting(configuration.composite(cfg).Routing); err != nil {
 		slog.Error("routing rejected", "error", err)
 		os.Exit(1)

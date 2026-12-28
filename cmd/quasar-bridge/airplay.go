@@ -3,29 +3,20 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
 	"github.com/skrashevich/quasar-bridge/internal/assistant"
-	airplay "github.com/skrashevich/station-airplay"
 )
 
-type airPlayConfig struct {
-	Disabled        bool     `json:"disabled"`
-	Name            string   `json:"name"`
-	Interface       string   `json:"interface"`
-	ListenAddress   string   `json:"listen_address"`
-	DataDir         string   `json:"data_dir"`
-	Aplay           string   `json:"aplay"`
-	Device          string   `json:"device"`
-	OutputDelayMS   *int     `json:"output_delay_ms"`
-	InitialVolumeDB *float64 `json:"initial_volume_db"`
-}
+type airPlayConfig airplay.Config
 
 func (c *airPlayConfig) defaults() {
 	if c.DataDir == "" {
@@ -37,20 +28,27 @@ func (c *airPlayConfig) defaults() {
 	}
 }
 
-func (c airPlayConfig) receiverConfig() (airplay.Config, error) {
-	cfg := airplay.Config{Name: c.Name, Interface: c.Interface, ListenAddress: c.ListenAddress, DataDir: c.DataDir, Aplay: c.Aplay, Device: c.Device, InitialVolumeDB: c.InitialVolumeDB, Logger: slog.NewLogLogger(slog.Default().Handler(), slog.LevelInfo)}
-	if c.OutputDelayMS != nil {
-		if *c.OutputDelayMS < 0 || *c.OutputDelayMS > 5000 {
-			return cfg, errors.New("airplay.output_delay_ms must be between 0 and 5000")
-		}
-		cfg.OutputDelay = new(time.Duration(*c.OutputDelayMS) * time.Millisecond)
+func (c airPlayConfig) validate() error {
+	if c.OutputDelayMS != nil && (*c.OutputDelayMS < 0 || *c.OutputDelayMS > 5000) {
+		return errors.New("airplay.output_delay_ms must be between 0 and 5000")
 	}
-	if !c.Disabled {
-		if _, err := airplay.New(cfg); err != nil {
-			return cfg, fmt.Errorf("invalid airplay settings: %w", err)
-		}
+	if c.Disabled {
+		return nil
 	}
-	return cfg, nil
+	if c.InitialVolumeDB != nil && (math.IsNaN(*c.InitialVolumeDB) || *c.InitialVolumeDB < -144 || *c.InitialVolumeDB > 0) {
+		return errors.New("airplay.initial_volume_db must be between -144 and 0")
+	}
+	if c.Name != "" && (len(c.Name) > 63 || strings.TrimSpace(c.Name) == "" || strings.ContainsAny(c.Name, "\r\n\x00")) {
+		return errors.New("invalid AirPlay receiver name")
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return errors.New("AirPlay data directory is required")
+	}
+	if c.ListenAddress != "" {
+		_, _, err := net.SplitHostPort(c.ListenAddress)
+		return err
+	}
+	return nil
 }
 
 type airPlayReceiver interface {
@@ -70,15 +68,19 @@ func newAirPlayControl(app context.Context, cfg airPlayConfig) (*airPlayControl,
 	if cfg.Disabled {
 		return nil, nil
 	}
-	options, err := cfg.receiverConfig()
-	if err != nil {
+	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	receiver, err := airplay.New(options)
-	if err != nil {
-		return nil, err
+	return &airPlayControl{receiver: &airPlayProcess{config: airplay.Config(cfg)}, app: app}, nil
+}
+
+// Available can change while the panel, voice engine and tools are running.
+func (c *airPlayControl) Available() bool {
+	if c == nil {
+		return false
 	}
-	return &airPlayControl{receiver: receiver, app: app}, nil
+	proc, ok := c.receiver.(*airPlayProcess)
+	return !ok || proc.available()
 }
 
 func (c *airPlayControl) Control(ctx context.Context, action string) (string, error) {
@@ -126,7 +128,7 @@ func (c *airPlayControl) Status(ctx context.Context) (assistant.AirPlayStatus, e
 	}
 	state := c.receiver.Status()
 	return assistant.AirPlayStatus{
-		Enabled: true, State: string(state.State), Name: state.Name,
+		Enabled: c.Available(), State: string(state.State), Name: state.Name,
 		Connected: state.Connected, Playing: state.Playing, VolumeDB: state.VolumeDB,
 		Error: state.Error,
 	}, nil
@@ -136,6 +138,9 @@ func (c *airPlayControl) Status(ctx context.Context) (assistant.AirPlayStatus, e
 func airPlayHealth(c *airPlayControl) map[string]any {
 	if c == nil {
 		return map[string]any{"enabled": false, "state": "stopped"}
+	}
+	if !c.Available() {
+		return map[string]any{"enabled": false, "state": "stopped", "plugin_required": true}
 	}
 	state := c.receiver.Status()
 	return map[string]any{"enabled": true, "state": state.State, "name": state.Name, "address": state.Address, "error": state.Error, "connected": state.Connected, "playing": state.Playing, "volume_db": state.VolumeDB}

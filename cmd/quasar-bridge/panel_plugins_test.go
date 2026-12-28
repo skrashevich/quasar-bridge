@@ -199,4 +199,55 @@ func TestPanelPlugins(t *testing.T) {
 	if c.engine.Decide(t.Context(), "Привет").Route == "command" {
 		t.Fatal("confirmed disable did not take effect")
 	}
+
+	// Even a byte-for-byte copy of a bundled script requires approval when
+	// selected from files. It can be uploaded only once, by this session.
+	raw, err := os.ReadFile("../../plugins/examples/counter/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload := func(id string, body []byte, want int) {
+		t.Helper()
+		const origin = "http://127.0.0.1:2704"
+		r := httptest.NewRequest("POST", origin+pluginPrefix+"/upload", bytes.NewReader(body))
+		r.RemoteAddr = "203.0.113.10:20000"
+		r.AddCookie(cookie)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-Quasar-CSRF", csrf)
+		r.Header.Set("X-Quasar-Job", id)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("upload: %d %s", w.Code, w.Body.String())
+		}
+	}
+	req("resolve", data{"manifest": string(raw), "catalog_id": "counter"}, 400)
+	resolved := req("resolve", data{"manifest": string(raw)}, 200)
+	artifact := resolved["source"].(data)["artifact"].(data)
+	program, err := os.ReadFile("../../plugins/examples/counter/" + artifact["file"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUpload := func() string {
+		current := req("installed", nil, 200)
+		filePlan := req("plan", data{"operation": "install", "source_id": resolved["source_id"], "id": "counter", "generation": current["generation"], "routing_revision": current["routing_revision"]}, 200)
+		if filePlan["confirmation"] != "voice" {
+			t.Fatal("unapproved file")
+		}
+		upload(filePlan["plan_id"].(string), program, 410)
+		ch := req("challenge", data{"plan_id": filePlan["plan_id"], "trust": true}, 200)
+		res := req("confirm", data{"challenge_id": ch["challenge_id"], "code": strconv.Itoa(heard)}, 202)
+		if res["status"] != "upload" {
+			t.Fatal(res)
+		}
+		return res["job_id"].(string)
+	}
+	bad := startUpload()
+	upload(bad, program[1:], 200)
+	wait(data{"job_id": bad}, "failed")
+	good := startUpload()
+	upload(bad, program, 410)
+	upload(good, program, 200)
+	wait(data{"job_id": good}, "done")
+	upload(good, program, 410)
 }

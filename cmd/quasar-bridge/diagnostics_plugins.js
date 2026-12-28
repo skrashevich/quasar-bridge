@@ -7,6 +7,12 @@ const plugins = (() => {
     move_up: "Поднять в списке", move_down: "Опустить в списке"
   };
   let inventory, catalog, planID = "", expiryTimer = 0, busy = false, installedTab = false;
+  let selectedFile;
+  const receiver = {
+    id: "airplay", name: "AirPlay", repository: "skrashevich/quasar-bridge",
+    summary: "Приём звука с телефона или компьютера по локальной сети. Запускается по команде.",
+    targets: ["linux-arm64", "linux-armv7"]
+  };
   let loadNumber = 0, commandLoad = 0;
 
   function api(path, body) {
@@ -60,6 +66,7 @@ const plugins = (() => {
   }
 
   function sourceLabel(source) {
+    if (source.file) return "Из файлов";
     if (source.catalog && isBuiltin(source.pin)) return "В комплекте с Bridge";
     return source.catalog ? "Из каталога" : "Напрямую из GitHub";
   }
@@ -134,7 +141,9 @@ const plugins = (() => {
       installedTab && installed.length > 1 && "При совпадении фраз первым сработает расширение выше в списке."
     ].filter(Boolean).join(" · ");
     const query = byId("plugin-search").value.trim().toLocaleLowerCase("ru-RU");
-    const rows = installedTab ? installed : catalog?.entries || [];
+    const rows = installedTab ? installed : [...(catalog?.entries || [])];
+    // This shortcut uses normal GitHub verification and approval, never bundled trust.
+    if (!installedTab && !rows.some(m => m.id === receiver.id)) rows.push(receiver);
     rows.forEach((item, index) => {
       const m = installedTab ? item.source.manifest : item;
       const repo = installedTab ? item.source.pin.repository : item.repository;
@@ -142,7 +151,7 @@ const plugins = (() => {
       const example = installedTab && item.bindings?.find(b => b.prefixes?.length)?.prefixes[0];
       if (![m.name, m.id, repo, m.summary, example].join(" ").toLocaleLowerCase("ru-RU").includes(query)) return;
       const card = element("article", "surface plugin-card");
-      const badge = current ? (current.problem ? "Недоступно" : current.enabled ? "Включено" : "Выключено") : isBuiltin(item) ? "В комплекте" : "Каталог";
+      const badge = current ? (current.problem ? "Недоступно" : current.enabled ? "Включено" : "Выключено") : item === receiver ? "GitHub" : isBuiltin(item) ? "В комплекте" : "Каталог";
       const title = group("", element("h3", "plugin-value", m.name), note(repo));
       card.append(group("plugin-row", title, element("span", current?.enabled && !current.problem ? "badge pending" : "badge", badge)),
         element("p", "plugin-value", m.summary));
@@ -151,16 +160,17 @@ const plugins = (() => {
         const entry = catalogEntry(current.source);
         if (entry && newerVersion(entry.version, current.source.manifest.version)) {
           card.append(element("p", "plugin-sample", "Доступно обновление " + current.source.manifest.version + " → " + entry.version));
-        } else if (!installedTab && !entry) {
+        } else if (!installedTab && !entry && item !== receiver) {
           card.append(note("Этот ID уже занят расширением из другого источника."));
         }
       }
       if (example) card.append(element("p", "plugin-sample", "«" + example + "…»"));
       if (installedTab && item.problem) card.append(element("p", "small error-text", item.problem));
-      const info = installedTab ? [m.version, item.source.target, bytes(item.source.artifact.size)] : [m.version, ...(item.targets || [])];
+      const info = installedTab ? [m.version, item.source.target, bytes(item.source.artifact.size)] : [m.version, ...(item.targets || [])].filter(Boolean);
       if (installedTab && installed.length > 1) info.unshift("№ " + (index + 1));
       card.append(group("plugin-row", note(info.join(" · ")), current
         ? button("Управление", () => manage(current))
+        : item === receiver ? button("Установить из GitHub", () => resolve({repository: receiver.repository}))
         : button("Подробнее", () => resolve({catalog_id: m.id}))));
       cards.append(card);
     });
@@ -171,7 +181,7 @@ const plugins = (() => {
 
   async function load(refresh = false) {
     const number = ++loadNumber;
-    byId("plugin-add").disabled = byId("plugin-refresh").disabled = true;
+    byId("plugin-add").disabled = byId("plugin-files").disabled = byId("plugin-refresh").disabled = true;
     byId("plugin-cards").inert = true;
     message("plugin-message", refresh ? "Обновляем каталог…" : "Загружаем расширения…");
     try {
@@ -192,7 +202,7 @@ const plugins = (() => {
       if (number === loadNumber) message("plugin-message", error.message, true);
     } finally {
       if (number === loadNumber) {
-        byId("plugin-add").disabled = !inventory;
+        byId("plugin-add").disabled = byId("plugin-files").disabled = !inventory;
         byId("plugin-refresh").disabled = false;
         byId("plugin-cards").inert = false;
         render();
@@ -275,6 +285,7 @@ const plugins = (() => {
   function close() {
     if (busy || !byId("plugin-dialog").open) return;
     byId("plugin-dialog").close();
+    selectedFile = undefined;
     byId("plugin-content").replaceChildren();
     cancel().catch(error => message("plugin-message", error.message, true));
   }
@@ -299,6 +310,18 @@ const plugins = (() => {
     submit.type = "submit";
     row.append(submit);
     return row;
+  }
+
+  function localFiles(previous) {
+    const input = element("input");
+    input.type = "file";
+    input.multiple = true;
+    input.required = true;
+    const editor = form(() => resolve({}, previous, () => localFiles(previous), Array.from(input.files)));
+    editor.append(field("Файлы расширения", input),
+      note("Распакуйте архив и выберите вместе plugin.json и файлы программы. Bridge выберет файл для вашей колонки. Передача программы начнётся после подтверждения."),
+      actions("Проверить расширение", previous ? () => manage(previous) : close));
+    show("Установка из файлов", editor);
   }
 
   function github(input = "", tree = false) {
@@ -333,10 +356,25 @@ const plugins = (() => {
     reopen();
   }
 
-  function resolve(body, previous, back) {
+  function resolve(body, previous, back, files) {
     if (!byId("plugin-dialog").open) show("Выбор расширения", note("Получаем сведения о версии из каталога."));
     run("Проверяем манифест и платформу…", async () => {
+      selectedFile = undefined;
+      if (files) {
+        const manifests = files.filter(f => f.name === "plugin.json");
+        if (manifests.length !== 1 || manifests[0].size > 65536) throw new Error("Выберите один plugin.json размером до 64 КиБ.");
+        body.manifest = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(await manifests[0].arrayBuffer());
+      }
       const result = await api("resolve", body);
+      if (files) {
+        const {file, size} = result.source.artifact;
+        const matching = files.filter(f => f.name === file && f.size === size);
+        if (matching.length !== 1) throw new Error("Выберите вместе с plugin.json файл " + file + " (" + bytes(size) + ").");
+        selectedFile = matching[0];
+      }
+      if (body.repository === receiver.repository && !result.choices && result.source.manifest.service !== "airplay") {
+        throw new Error("В выпуске нет приёмника AirPlay.");
+      }
       if (result.choices) {
         choosePlugin(body, result.choices);
         return;
@@ -446,6 +484,17 @@ const plugins = (() => {
     });
     const reopen = () => show(m.name, editor);
     editor.append(sourceDetails(source, operation));
+    const reviewLabel = {
+      install: "Проверить перед установкой",
+      update: "Проверить перед обновлением",
+      configure: "Проверить изменения"
+    };
+    if (m.service) {
+      if (previous) editor.append(note("Обновление с версии " + previous.source.manifest.version + ". Приёмник остановится."));
+      editor.append(actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
+      reopen();
+      return;
+    }
     if (operation === "update") {
       const old = previous.source.manifest;
       const lost = previous.bindings.filter(b => !Object.hasOwn(m.actions, b.action)).map(b => old.actions[b.action].title);
@@ -474,17 +523,13 @@ const plugins = (() => {
     };
     for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder));
     if (ids.length > 1) reorder();
-    const reviewLabel = {
-      install: "Проверить перед установкой",
-      update: "Проверить перед обновлением",
-      configure: "Проверить изменения"
-    };
     editor.append(rules, actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
     reopen();
   }
 
   function summary(item) {
     const m = item.source.manifest;
+    if (m.service) return note("Приёмник запускается в разделе «AirPlay» или голосовой командой «Алиса, включи эйрплей». Настройки и сопряжения хранятся отдельно от расширения.");
     const info = group("plugin-stack");
     const settings = Object.entries(item.settings || {}).map(([id, value]) =>
       (Object.hasOwn(m.settings || {}, id) ? m.settings[id].label : id) + " — " + (typeof value === "boolean" ? value ? "да" : "нет" : JSON.stringify(value)));
@@ -506,21 +551,22 @@ const plugins = (() => {
     const index = inventory.installed.indexOf(item);
     const op = name => button(operations[name], () => review(name, manifest.id, () => manage(item)), remove(name) ? "quiet error-text" : "");
     const controls = group("actions",
-      button("Настройки", () => configure("configure", source, undefined, item), "primary"),
+      manifest.service ? button("Открыть AirPlay", () => { location.hash = "#airplay"; }, "primary")
+        : button("Настройки", () => configure("configure", source, undefined, item), "primary"),
       op(item.enabled ? "disable" : "enable"),
-      button("Обновить", () => resolve(source.catalog ? {catalog_id: manifest.id}
+      button("Обновить", () => source.file ? localFiles(item) : resolve(source.catalog ? {catalog_id: manifest.id}
         : {update_id: manifest.id}, item)));
     const entry = catalogEntry(source);
     if (item.previous) controls.append(op("rollback"));
-    if (index > 0) controls.append(op("move_up"));
-    if (index < inventory.installed.length - 1) controls.append(op("move_down"));
+    if (!manifest.service && index > 0) controls.append(op("move_up"));
+    if (!manifest.service && index < inventory.installed.length - 1) controls.append(op("move_down"));
     const info = group("plugin-stack", sourceDetails(source));
     if (item.problem) info.append(element("p", "notice error", item.problem));
     if (entry && newerVersion(entry.version, manifest.version)) info.append(element("p", "plugin-sample", "Доступно обновление до " + entry.version));
     info.append(note([item.enabled ? "Включено" : "Выключено", item.previous && "Можно вернуть версию " + item.previous.source.manifest.version].filter(Boolean).join(" · ")),
       controls, summary(item));
-    if (item.enabled && !item.problem) info.append(preview(item));
-    info.append(group("dialog-actions", op("remove"), op("purge")));
+    if (!manifest.service && item.enabled && !item.problem) info.append(preview(item));
+    info.append(group("dialog-actions", op("remove"), ...(manifest.service ? [] : [op("purge")])));
     show(manifest.name, info);
   }
 
@@ -559,11 +605,13 @@ const plugins = (() => {
       const old = inventory.installed.find(p => p.source.manifest.id === id);
       const info = group("plugin-stack", sourceDetails(source, operation));
       if (remove(operation)) {
-        info.append(element("p", "notice error", operation === "purge"
+        info.append(element("p", "notice error", source.manifest.service
+          ? "Приёмник остановится. Файлы расширения и кэш проигрывателя будут удалены. Настройки и сопряжения AirPlay сохранятся."
+          : operation === "purge"
           ? "Программа, настройки и все её данные будут удалены без возможности восстановления."
           : "Программа и настройки будут удалены. Данные останутся на устройстве. Новая установка получит отдельный каталог данных."));
       } else if (operation === "disable") {
-        info.append(element("p", "notice", "Фразы и выбор моделью перестанут вызывать это расширение. Настройки и данные сохранятся."));
+        info.append(element("p", "notice", source.manifest.service ? "Приёмник остановится. Файлы и настройки сохранятся." : "Фразы и выбор моделью перестанут вызывать это расширение. Настройки и данные сохранятся."));
       } else {
         if (operation === "rollback") info.append(note("Вернутся прежние настройки и фразы. Изменения в данных сохранятся."));
         if (operation === "move_up" || operation === "move_down") {
@@ -582,7 +630,7 @@ const plugins = (() => {
           group("small", "Манифест", element("code", "", source.pin.manifest_sha256)));
         info.append(note(plan.free_bytes >= 0 ? "Свободно " + bytes(plan.free_bytes) : "Свободное место неизвестно"),
           hashes, element("h3", "", item.enabled ? "Расширение будет включено" : "Расширение будет выключено"), summary(item));
-        if (item.enabled) info.append(preview(item, planID));
+        if (!source.manifest.service && item.enabled) info.append(preview(item, planID));
       }
       for (const text of new Set(plan.warnings)) info.append(element("p", "notice", text));
       const trust = element("input");
@@ -637,6 +685,14 @@ const plugins = (() => {
   async function submit(action, body, plan) {
     const job = await api(action, body);
     planID = "";
+    if (job.status === "upload") {
+      message("plugin-progress", "Передаём файл на устройство…");
+      await request("api/plugins/upload", {
+        method: "POST", mode: "same-origin", body: selectedFile,
+        headers: {"Content-Type": "application/octet-stream", "X-Quasar-CSRF": inventory.csrf_token, "X-Quasar-Job": job.job_id}
+      }, 120000);
+      selectedFile = undefined;
+    }
     await watch(job.job_id, plan);
   }
 
@@ -663,7 +719,8 @@ const plugins = (() => {
       if (remove(plan.operation)) content.append(note(plan.operation === "purge" ? "Расширение и данные удалены." : "Расширение удалено. Данные сохранены."));
       else {
         content.append(note(item.enabled ? "Расширение включено." : "Расширение выключено."), summary(item));
-        if (item.enabled) content.append(preview(item));
+        if (item.enabled && !item.source.manifest.service) content.append(preview(item));
+        if (item.enabled && item.source.manifest.service) content.append(button("Открыть AirPlay", () => { location.hash = "#airplay"; }));
       }
       if (job.error) content.append(element("p", "notice error", job.error));
       const logs = element("a", "text-link", "Журнал событий");
@@ -677,6 +734,12 @@ const plugins = (() => {
   }
 
   function setup() {
+    byId("airplay-plugins").addEventListener("click", () => {
+      byId("plugin-search").value = receiver.id;
+      installedTab = false;
+      location.hash = "#plugins";
+    });
+    byId("plugin-files").addEventListener("click", () => localFiles());
     byId("plugin-add").addEventListener("click", () => github());
     byId("plugin-refresh").addEventListener("click", () => load(!installedTab));
     byId("plugin-search").addEventListener("input", render);

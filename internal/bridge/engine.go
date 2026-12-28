@@ -339,7 +339,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return RouteDecision{Route: "llm", Source: "bridge_configuration"}
 	}
 	if e.AirPlay != nil && airPlayCommand(text) != "" {
-		return RouteDecision{Route: "airplay", Source: "airplay"}
+		if a, ok := e.AirPlay.(interface{ Available() bool }); !ok || a.Available() {
+			return RouteDecision{Route: "airplay", Source: "airplay"}
+		}
 	}
 	if isRetryCommand(text) {
 		return RouteDecision{Route: "llm", Source: "dialogue_retry"}

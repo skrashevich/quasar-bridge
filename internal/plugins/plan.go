@@ -59,7 +59,7 @@ func validateSnapshot(s Snapshot) error {
 			}
 		}
 	}
-	if s.Enabled && len(s.Bindings) == 0 {
+	if s.Enabled && s.Package.Manifest.Service == "" && len(s.Bindings) == 0 {
 		return errors.New("Сначала выберите действия.")
 	}
 	return nil
@@ -88,6 +88,17 @@ func (s *Store) ProblemFor(base bridge.RoutingConfig, i Installation) string {
 	return ""
 }
 
+// ServicePath returns only the current, enabled and verified service.
+func (s *Store) ServicePath(name string) string {
+	for _, i := range s.state.Installed {
+		pkg := i.Package
+		if i.Enabled && pkg.Manifest.Service == name && s.broken[pkg.Manifest.ID] == "" && !s.Catalog.Revoked(pkg.Artifact.SHA256) {
+			return filepath.Join(s.release(pkg), "run")
+		}
+	}
+	return ""
+}
+
 // Compose only appends to a detached copy. Never write this composite back to config.json.
 func (s *Store) Compose(base bridge.RoutingConfig) bridge.RoutingConfig {
 	if s == nil {
@@ -112,7 +123,7 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 	}
 	for _, i := range reg.Installed {
 		p := i.Package
-		if !i.Enabled || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
+		if !i.Enabled || p.Manifest.Service != "" || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
 			continue
 		}
 		exe := filepath.Join(s.release(p), "run")
@@ -195,12 +206,12 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		}
 		i.Instance = newInstance()
 		i.Package = pkg
-		i.Enabled = len(e.Bindings) > 0
+		i.Enabled = pkg.Manifest.Service != "" || len(e.Bindings) > 0
 		idx = len(p.next.Installed)
 		p.next.Installed = append(p.next.Installed, i)
 	case "update":
 		old := i.Package
-		if old.Catalog != pkg.Catalog || !sameSource(old.Pin, pkg.Pin) {
+		if old.Manifest.Service != pkg.Manifest.Service || old.File != pkg.File || old.Catalog != pkg.Catalog || !sameSource(old.Pin, pkg.Pin) {
 			return nil, errors.New("Изменился источник, папка, формат тега или владелец расширения.")
 		}
 		if !newer(pkg.Manifest.Version, old.Manifest.Version) {
@@ -224,7 +235,7 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 			return nil, errors.New("Нет предыдущей версии.")
 		}
 		prev := *i.Previous
-		if prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
+		if prev.Package.Manifest.Service != i.Package.Manifest.Service || prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
 			return nil, errors.New("Предыдущая версия несовместима.")
 		}
 		prev.Enabled = i.Enabled
@@ -253,7 +264,7 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		}
 		i.Settings = settings
 		i.Bindings = e.Bindings
-		if len(i.Bindings) == 0 {
+		if i.Package.Manifest.Service == "" && len(i.Bindings) == 0 {
 			i.Enabled = false
 		}
 	}

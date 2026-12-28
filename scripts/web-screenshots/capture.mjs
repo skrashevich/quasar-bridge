@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -191,7 +192,10 @@ async function checkPlugins(page, output, binary, config) {
     await dialog.getByRole("button", {name: operation, exact: true}).click();
     await click("Готово");
   };
-  await page.getByRole("link", { name: "Расширения", exact:true }).click();
+  await page.getByRole("link", { name: "AirPlay", exact:true }).click();
+  await page.locator("#airplay-plugins").click();
+  await page.getByRole("button", {name: "Установить из GitHub", exact: true}).waitFor();
+  await page.locator("#plugin-search").fill("");
   const cards = page.locator("#plugin-cards article");
   await cards.filter({hasText: "builtin/counter"}).waitFor();
   await cards.filter({hasText: "builtin/station-status"}).waitFor();
@@ -234,6 +238,21 @@ async function checkPlugins(page, output, binary, config) {
       assert.equal(response.Route, "command");
       assert.ok(response.Answer.startsWith(answer), response.Answer);
     }
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+  }
+
+  // Local desktop approval and raw file upload with the real Go server.
+  if (process.getuid?.() !== 0) {
+    await click("Установить из файлов");
+    const files = ["plugin.json", "hello.sh"].map(name =>
+      fileURLToPath(new URL("../../plugins/template/sh/" + name, import.meta.url)));
+    await dialog.locator("input[type=file]").setInputFiles(files);
+    await click("Проверить расширение");
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    assert.equal(JSON.parse(cli("-query", "Поздоровайся со мной")).Route, "command");
     await click("Управление");
     await click("Удалить с данными");
     await approve("Удалить с данными", false);
@@ -432,7 +451,7 @@ async function capture(binary, output) {
       diagnostics: { port: panelPort, network_access: false },
       llm_base_url: `http://${HOST}:${mockPort}/v1`,
       llm_model: MODEL,
-      airplay: { disabled: true },
+      airplay: { disabled: false },
       assistant_tools: { enabled: false },
       conversation_log: { enabled: true, path: journal },
       routing: { default_route: "llm" },

@@ -3,7 +3,14 @@
   "title":"Quasar Bridge plugin manifest v1",
   "type":"object","additionalProperties":false,
   "required":["schema","id","name","version","summary","license","protocol","data_version","uses","actions","artifacts"],
+  "if":{"required":["service"]},
+  "then":{"properties":{
+    "id":{"const":"airplay"},"actions":{"maxProperties":0},"settings":{"maxProperties":0},
+    "artifacts":{"not":{"required":["linux-sh"]}}
+  }},
+  "else":{"properties":{"actions":{"minProperties":1}}},
   "properties":{
+    "service":{"const":"airplay"},
     "schema":{"const":1},
     "id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,37}$"},
     "name":{"$ref":"#/$defs/label"},
@@ -25,7 +32,7 @@
       }
     },
     "actions":{
-      "type":"object","minProperties":1,"maxProperties":16,
+      "type":"object","maxProperties":16,
       "propertyNames":{"pattern":"^[a-z][a-z0-9-]{0,22}$"},
       "additionalProperties":{"$ref":"#/$defs/action"}
     },

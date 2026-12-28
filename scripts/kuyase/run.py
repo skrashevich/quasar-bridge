@@ -66,11 +66,11 @@ def forward_panel(guest_port):
         subprocess.run(ADB + ["forward", "--remove", f"tcp:{port}"], check=True, timeout=10)
 
 
-def browser_case(name, url, out, arch):
+def browser_case(name, url, out, arch, *files):
     script = Path(__file__).resolve().parents[1] / "web-screenshots" / "kuyase.mjs"
     log = out / f"{arch}-web-{name}.log"
     with log.open("w") as stream:
-        result = subprocess.run(["node", str(script), name, url, str(log.with_suffix(".png"))],
+        result = subprocess.run(["node", str(script), name, url, str(log.with_suffix(".png")), *map(str, files)],
                                 stdout=stream, stderr=subprocess.STDOUT, timeout=120)
     if result.returncode:
         raise RuntimeError(log.read_text(errors="replace")[-4000:] or f"Browser exited {result.returncode}")
@@ -291,9 +291,13 @@ def main():
                        f"-config {GUEST}/config.json -speaker-config {speaker}/speaker.cfg >{GUEST}/bridge.log 2>&1")
             bridge = launch(ADB + ["shell", command], f"{arch}-transport.log")
             before = wait_for_health(8443, [bridge], "Bridge; see failure-bridge.log")
-            if before["airplay"]["state"] != "stopped":
+            if before["airplay"]["state"] != "stopped" or not before["airplay"].get("plugin_required"):
                 raise RuntimeError(f"unexpected initial AirPlay state: {before}")
             report.check(arch, "health", health)
+            with forward_panel(2704) as panel:
+                package = build / "airplay"
+                report.check(arch, "web-install-airplay", lambda: browser_case(
+                    "installAirPlay", panel, out, arch, package / "plugin.json", package / f"airplay-linux-{arch}"))
             for action in ("weather", "music", "timer", "llm", "llm_urls", "command_rule", "command_classifier", "command_failure", "text", "dialogue",
                            "isolation", "reset", "home", "failure", "start", "stop"):
                 def check_action():
@@ -331,6 +335,8 @@ def main():
                 if after["airplay"]["state"] != "stopped" or shell("pidof station-pcm || true"):
                     raise RuntimeError("AirPlay did not shut down cleanly")
             report.check(arch, "airplay-cleanup", check_cleanup)
+            with forward_panel(2704) as panel:
+                report.check(arch, "web-remove-airplay", lambda: browser_case("removeAirPlay", panel, out, arch))
 
             def check_shutdown():
                 shell(f"kill $(cat {GUEST}/bridge.pid)")

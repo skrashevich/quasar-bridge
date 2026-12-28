@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
+	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
 	"github.com/skrashevich/quasar-bridge/internal/assistant"
-	airplay "github.com/skrashevich/station-airplay"
 )
 
 func TestAirPlayToolsUseLiveReceiver(t *testing.T) {
