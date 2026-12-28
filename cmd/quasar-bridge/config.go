@@ -52,6 +52,7 @@ type config struct {
 	LLMHostedTools     []string             `json:"llm_hosted_tools"`
 	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
+	StreamingTTS       bool                 `json:"streaming_tts"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
 	HomeWarmArea       string               `json:"home_warm_area"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`

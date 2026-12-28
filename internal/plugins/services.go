@@ -153,7 +153,7 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 	if !ok {
 		action, ok = r.extensionMethod(req)
 	}
-	if req.callback == nil && r.item.Context && req.Context == nil && req.Method != "start" && req.Method != "status" && req.Method != "stop" {
+	if req.Method != "classifier.classify" && req.callback == nil && r.item.Context && req.Context == nil && req.Method != "start" && req.Method != "status" && req.Method != "stop" {
 		req.Context = bridge.ContextForPlugin(ctx)
 	}
 	if !ok || !action.accepts(req.Args) {
@@ -289,6 +289,8 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 	if containsSecret(res, r.item.secretValues()) {
 		res = Response{}
 		err = errors.New("Ответ расширения содержит секретное значение.")
+	} else if res.Classification != nil && req.Method != "classifier.classify" || req.Method == "classifier.classify" && res.Playback != nil {
+		err = errAction
 	} else if (res.Recognition != nil && req.SessionID == "") || (req.SessionID != "" && res.Playback != nil) {
 		err = errAction
 	} else if res.Audio != nil && req.Method != "tts.synthesize" || res.Completion != nil && req.Method != "llm.chat" {
@@ -306,6 +308,9 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 		if err != nil {
 			r.failure = err.Error()
 		}
+	}
+	if req.Method == "classifier.classify" {
+		return res, err
 	}
 	if req.SessionID != "" {
 		// A failed audio exchange may have left unread samples on the

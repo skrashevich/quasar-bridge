@@ -303,7 +303,11 @@ footer { display:flex; gap:12px; border-top:1px solid var(--line); padding:22px 
 .rule-target { font-size:13px; font-weight:600; color:var(--accent); text-align:right; }
 .rule-off { background:var(--inactive); }
 .rule-off .rule-copy strong,.rule-off .rule-target { color:var(--muted); }
-#routing-options fieldset { border:0; margin:0; padding:0; max-width:480px; }
+#routing-options fieldset { border:0; margin:0; padding:0; max-width:760px; min-width:0; }
+#classifier-settings h3 { margin:20px 0 6px; }
+#classifier-settings .rule-grid { margin-top:12px; }
+#classifier-settings input:not([type=checkbox]),#classifier-settings select { width:100%; min-width:0; }
+#classifier-settings label { min-width:0; }
 #classifier-help { margin:10px 0 16px; }
 #routing dialog,#plugin-dialog { padding:22px 24px; border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--ink); width:min(680px,94vw); max-height:92dvh; }
 #routing dialog::backdrop,#plugin-dialog::backdrop { background:rgba(15,40,53,.55); }

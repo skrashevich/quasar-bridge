@@ -159,7 +159,10 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 	register("GET /diagnostics/api/routing/command", editor)
 	register("POST /diagnostics/api/routing/command", editor)
 	register("POST /diagnostics/api/routing/options", func(w http.ResponseWriter, r *http.Request) {
-		var options assistant.RoutingOptions
+		var options struct {
+			assistant.RoutingOptions
+			Classifier *panelClassifier `json:"classifier,omitempty"`
+		}
 		if !readDiagnosticJSON(w, r, &options) {
 			return
 		}
@@ -167,7 +170,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 			writeDiagnosticError(w, http.StatusServiceUnavailable, "Routing control is unavailable")
 			return
 		}
-		value, err := control.Configuration.ConfigureRouting(r.Context(), options)
+		value, err := control.Configuration.configureRouting(r.Context(), options.RoutingOptions, options.Classifier)
 		writeDiagnosticResult(w, value, err)
 	})
 	register("POST /diagnostics/api/route", func(w http.ResponseWriter, r *http.Request) {

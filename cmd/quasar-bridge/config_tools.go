@@ -40,6 +40,7 @@ var voiceSettings = []voiceSetting{
 	{"llm_hosted_tools", "Массив серверных инструментов: web_search, code_interpreter для responses; для chatgpt только web_search; [] отключает.", "", true},
 	{"llm_chat_parameters", "Объект параметров chat_completions: temperature, max_tokens, max_completion_tokens, response_format, chat_template_kwargs, reasoning_effort. {} очищает.", "QUASAR_LLM_CHAT_PARAMETERS", true},
 	{"llm_strip_prefixes", "Массив обращений к модели, удаляемых перед отправкой запроса. [] отключает; маршруты настраиваются отдельно.", "", true},
+	{"streaming_tts", "Начинать озвучивание обычных ответов ChatGPT и Responses во время генерации. Требуется перезапуск.", "", true},
 	{"llm_tts_markup", "Логическое: разрешать модели использовать TTS-разметку. При false её ответы озвучиваются обычным голосом.", "", true},
 	{"home_warm_area", "Название области Home Assistant для прогрева кэша; строка, пустая отключает прогрев.", "QUASAR_HOME_WARM_AREA", true},
 	{"listen_after_reply", "Логическое: слушать следующий вопрос после локального ответа.", "", true},
@@ -55,7 +56,7 @@ var voiceSettings = []voiceSetting{
 	{"conversation_log.max_backups", "Число архивных журналов: целое число 0..20.", "", false},
 	{"conversation_log.max_text_chars", "Лимит символов записи: целое число 1..64000.", "", false},
 	{"routing.default_route", "Маршрут по умолчанию: classify, yandex, llm или home.", "", false},
-	{"routing.classifier.enabled", "Логическое: включить LLM-классификатор запросов без совпавшего правила. При false используется маршрут по умолчанию. Если поле отсутствует, действует прежнее поведение default_route.", "", false},
+	{"routing.classifier.enabled", "Логическое: включить классификатор запросов без совпавшего правила. При false используется маршрут по умолчанию. Если поле отсутствует, действует прежнее поведение default_route.", "", false},
 	{"routing.rules", "Массив правил по порядку: name, route (yandex/llm/home/command), disabled, match с contains_any, contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword). Для route=command укажи в поле command ID зарегистрированной команды. Перед изменением прочитай текущие правила и сохрани остальные.", "", false},
 	{"routing.classifier.commands", "Объект с описаниями зарегистрированных команд для классификатора. Ключ — ID команды, значение — когда её вызывать. Пустой объект отключает выбор команд моделью.", "", false},
 	{"routing.classifier.prompt", "Непустая строка: инструкция классификатора маршрута.", "", false},
@@ -216,7 +217,7 @@ func (c *configurationControl) setLocked(ctx context.Context, changes map[string
 	paths := slices.Sorted(maps.Keys(changes))
 	for _, path := range paths {
 		i := slices.IndexFunc(voiceSettings, func(s voiceSetting) bool { return s.Path == path })
-		if i < 0 && path != "routing.commands" {
+		if i < 0 && path != "routing.commands" && path != "routing.classifier" {
 			return nil, errors.New("unknown or unavailable configuration path")
 		}
 		if i >= 0 && voiceSettings[i].Environment != "" {

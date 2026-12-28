@@ -43,6 +43,7 @@ type RoutingMatch struct {
 	Regex             string              `json:"regex,omitempty"`
 }
 type ClassifierConfig struct {
+	ClassifierSettings
 	// Nil preserves legacy default_route=classify / direct-route semantics.
 	Enabled   *bool             `json:"enabled,omitempty"`
 	Prompt    string            `json:"prompt"`
@@ -61,10 +62,12 @@ type RouteDecision struct {
 	ticket     dialogue.Ticket
 	prepared   bool
 	handler    *RoutingCommand
-	Route      string `json:"route"`
-	Command    string `json:"command,omitempty"`
-	Rule       string `json:"rule,omitempty"`
-	Source     string `json:"source"`
+	Route      string   `json:"route"`
+	Command    string   `json:"command,omitempty"`
+	Rule       string   `json:"rule,omitempty"`
+	Source     string   `json:"source"`
+	Confidence *float64 `json:"confidence,omitempty"`
+	LocalIssue string   `json:"local_issue,omitempty"`
 }
 type compiledRule struct {
 	exact                bool
@@ -94,6 +97,7 @@ type RoutingPolicy struct {
 	commands                        map[string]*RoutingCommand
 	defaultRoute                    string
 	classifier                      ClassifierConfig
+	cache                           *routeCache
 	classifierEnabled               bool
 	refusalEnabled                  bool
 	refusalPrefixes, refusalPhrases []string
@@ -211,7 +215,16 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	if strings.TrimSpace(cfg.Classifier.Prompt) == "" {
 		return nil, errors.New("classifier prompt must not be empty")
 	}
-	p := &RoutingPolicy{defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
+	if err := cfg.Classifier.validate(); err != nil {
+		return nil, err
+	}
+	if n := cfg.Classifier.ContextMessages; n != nil {
+		cfg.Classifier.ContextMessages = new(*n)
+	}
+	if cache := cfg.Classifier.Cache; cache != nil {
+		cfg.Classifier.Cache = new(*cache)
+	}
+	p := &RoutingPolicy{cache: newRouteCache(cfg.Classifier.Cache), defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
 	if err := p.compileCommands(cfg); err != nil {
 		return nil, err
 	}

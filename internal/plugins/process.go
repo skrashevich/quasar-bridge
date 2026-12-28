@@ -18,6 +18,7 @@ import (
 // Services share one private, sequential JSON stream across requests. A
 // timeout invalidates that stream, so late replies cannot satisfy a new call.
 type Request struct {
+	Commands   map[string]string `json:"commands,omitempty"`
 	callback   *sound.Track
 	pcm        []byte
 	SessionID  string                `json:"session_id,omitempty"`
@@ -54,14 +55,15 @@ type Playback struct {
 	Start      string `json:"start,omitempty"`
 }
 type Response struct {
-	Recognition *Recognition   `json:"recognition,omitempty"`
-	Playback    *Playback      `json:"playback,omitempty"`
-	Audio       []byte         `json:"audio,omitempty"`
-	Completion  *llm.Message   `json:"completion,omitempty"`
-	Status      map[string]any `json:"status"`
-	Message     string         `json:"message,omitempty"`
-	Result      any            `json:"result,omitempty"`
-	Error       string         `json:"error,omitempty"`
+	Classification *bridge.Classification `json:"classification,omitempty"`
+	Recognition    *Recognition           `json:"recognition,omitempty"`
+	Playback       *Playback              `json:"playback,omitempty"`
+	Audio          []byte                 `json:"audio,omitempty"`
+	Completion     *llm.Message           `json:"completion,omitempty"`
+	Status         map[string]any         `json:"status"`
+	Message        string                 `json:"message,omitempty"`
+	Result         any                    `json:"result,omitempty"`
+	Error          string                 `json:"error,omitempty"`
 }
 type child struct {
 	cmd                *exec.Cmd

@@ -187,9 +187,20 @@ func (c *configurationControl) applyRoutingChangesLocked(ctx context.Context, cf
 }
 
 func (c *configurationControl) ConfigureRouting(ctx context.Context, options assistant.RoutingOptions) (any, error) {
+	return c.configureRouting(ctx, options, nil)
+}
+
+// Provider selection is available only through the panel. Never let the voice
+// tool change the endpoint that will receive subsequent utterances.
+type panelClassifier struct {
+	bridge.ClassifierSettings
+	TimeoutMS int `json:"timeout_ms"`
+}
+
+func (c *configurationControl) configureRouting(ctx context.Context, options assistant.RoutingOptions, settings *panelClassifier) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if options.ClassifierEnabled == nil && options.DefaultRoute == nil && options.ClassifierCommands == nil {
+	if options.ClassifierEnabled == nil && options.DefaultRoute == nil && options.ClassifierCommands == nil && settings == nil {
 		return nil, errors.New("at least one routing option is required")
 	}
 	if options.DefaultRoute != nil && !slices.Contains([]string{"llm", "yandex", "home"}, *options.DefaultRoute) {
@@ -224,6 +235,17 @@ func (c *configurationControl) ConfigureRouting(ctx context.Context, options ass
 			return nil, err
 		}
 		changes["routing.classifier.commands"] = commands
+	}
+	if settings != nil {
+		cfg.Routing.Classifier.ClassifierSettings = settings.ClassifierSettings
+		cfg.Routing.Classifier.TimeoutMS = settings.TimeoutMS
+		encoded, err := json.Marshal(cfg.Routing.Classifier, json.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+		delete(changes, "routing.classifier.enabled")
+		delete(changes, "routing.classifier.commands")
+		changes["routing.classifier"] = encoded
 	}
 	result, err := c.applyRoutingChangesLocked(ctx, cfg, raw, changes)
 	if err != nil {

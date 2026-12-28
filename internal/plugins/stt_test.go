@@ -296,3 +296,62 @@ func TestShortEndpointRetriedOnceOnMicrophoneOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptySTTFinish(t *testing.T) {
+	// 5.38 s of audio, including a quiet word just over a second in.
+	pcm := make([]byte, 86080*2)
+	copy(pcm[32000:], bytes.Repeat([]byte{0, 4, 0, 252}, 1600))
+	for _, tc := range []struct {
+		name                      string
+		panel, silent, emptyAgain bool
+		want                      string
+		sessions                  int
+	}{
+		{"microphone", false, false, false, "Привет!", 2},
+		{"empty twice", false, false, true, "", 2},
+		{"silence", false, true, false, "", 1},
+		{"panel", true, false, false, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := strings.Replace(speechTestScript,
+				`echo '{"status":{"state":"running"},"recognition":{"text":"Включи свет.","final":true}}'`,
+				`if [ -f tried ]; then
+        echo '{"status":{"state":"running"},"recognition":{"text":"Привет!","final":true}}'
+      else
+        : >tried
+        echo '{"status":{"state":"running"},"recognition":{"text":"   ","final":true}}'
+      fi`, 1)
+			// Read each block in full without a separate syscall per sample.
+			script = strings.Replace(script, `dd bs=1 count="$size"`, `head -c "$size"`, 1)
+			if tc.emptyAgain {
+				script = strings.Replace(script, "Привет!", "", 1)
+			}
+			s, item := installSpeech(t, script, true)
+			audio := pcm
+			if tc.silent {
+				audio = make([]byte, len(pcm))
+			}
+			var got string
+			var err error
+			if tc.panel {
+				got, err = s.RecognizeSample(t.Context(), item.Package.Manifest.ID, item.ServiceKey(), "ru", audio)
+			} else {
+				in := make(chan []byte, 2)
+				in <- audio[:34000]
+				in <- audio[34000:]
+				close(in)
+				got, err = s.SpeechRecognizer()(t.Context(), "ru", in, nil)
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("text=%q err=%v", got, err)
+			}
+			log, err := os.ReadFile(filepath.Join(s.root, "data", item.Instance, "requests"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if starts, ends := bytes.Count(log, []byte("stt.start")), bytes.Count(log, []byte("stt.finish")); starts != tc.sessions || ends != tc.sessions {
+				t.Fatalf("starts=%d finishes=%d want=%d", starts, ends, tc.sessions)
+			}
+		})
+	}
+}

@@ -84,8 +84,52 @@
         <div class="section-heading"><h2 id="plugin-commands-title">Команды расширений</h2><a href="#plugins" class="text-link">Управление расширениями</a></div>
         <ul id="plugin-commands-list" class="rules"></ul>
       </section>
-      <form id="routing-options" class="surface"><h2>Если правила не подошли</h2><fieldset disabled><label class="switch-label"><input id="classifier-enabled" type="checkbox"> Поручить выбор обработчика модели</label>
+      <form id="routing-options" class="surface"><h2>Если правила не подошли</h2><fieldset disabled><label class="switch-label"><input id="classifier-enabled" type="checkbox"> Включить классификатор запросов</label>
         <label>Маршрут при выключенном классификаторе<select id="default-route"></select></label><p id="classifier-help" class="muted small"></p>
+        <div id="classifier-settings">
+          <label>Способ выбора маршрута<select id="classifier-local">
+            <option value="">Языковая модель</option>
+            <option value="builtin">На устройстве · n-граммы</option>
+            <option value="plugin">Плагин классификации</option>
+          </select></label>
+          <div id="classifier-local-settings" hidden>
+            <p id="classifier-local-help" class="muted small"></p>
+            <div class="rule-grid">
+              <label>Минимальная уверенность, %<input type="number" min="1" max="100" step="any" id="classifier-confidence" required></label>
+              <label id="classifier-local-time-label">Тайм-аут плагина, мс<input type="number" min="1" max="10000" id="classifier-local-time" required></label>
+              <label>При низкой уверенности или ошибке<select id="classifier-fallback">
+                <option value="llm">Спросить языковую модель</option>
+                <option value="on_error">Использовать резервный маршрут</option>
+              </select></label>
+            </div>
+          </div>
+          <div id="classifier-llm-settings">
+          <h3 id="classifier-llm-title">Языковая модель</h3>
+          <p class="muted small">Выбирает маршрут. Ответы и инструменты остаются у основной модели.</p>
+          <div class="rule-grid">
+            <label>Провайдер<select id="classifier-provider"><option value="inherit">Как у основной модели</option><option value="chat_completions">Отдельный сервер · Chat Completions</option><option value="responses">Отдельный сервер · Responses</option></select></label>
+            <label>Модель<input id="classifier-model" list="classifier-models" maxlength="256" autocomplete="off" placeholder="Основная модель"></label>
+          </div>
+          <datalist id="classifier-models"></datalist>
+          <div id="classifier-server" hidden>
+            <label>Базовый URL API<input id="classifier-url" type="url" maxlength="2048" placeholder="http://server:8080/v1"></label>
+            <p class="muted small">Сервер получит запрос и выбранную историю. Ключ основной модели не передаётся. Отдельный ключ задаётся на устройстве.</p>
+          </div>
+          <div class="rule-grid">
+            <label>Режим рассуждения<select id="classifier-effort"><option value="">По умолчанию</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+            <label>Тайм-аут, мс<input id="classifier-timeout" type="number" min="1" max="60000" required></label>
+            <label>Сообщений из истории<input id="classifier-context" type="number" min="0" max="100" placeholder="Вся доступная история"></label>
+          </div>
+          <p class="muted small">Ноль исключает историю. Выбирайте режим рассуждения, который поддерживает модель.</p>
+          <h3>Повторные запросы</h3>
+          <label class="switch-label"><input type="checkbox" id="classifier-cache"> Кешировать выбор маршрута</label>
+          <p class="muted small">Только для самостоятельных фраз, направленных Алисе или модели. Ответ каждый раз создаётся заново. Кеш очищается при перезапуске и применении настроек маршрута.</p>
+          <div class="rule-grid" id="classifier-limits">
+            <label>Максимум записей<input type="number" id="classifier-capacity" min="1" max="4096" required></label>
+            <label>Срок хранения, с<input type="number" id="classifier-ttl" min="1" max="86400" required></label>
+          </div>
+          </div>
+        </div>
         <div id="classifier-commands" hidden><h3>Внешние команды для классификатора</h3>
           <p class="muted small">Опишите, при каких запросах модель должна выбирать каждую команду. Оставьте поле пустым, если команду должны вызывать только правила.</p>
           <div id="classifier-command-fields" class="rule-grid"></div>

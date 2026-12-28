@@ -50,13 +50,15 @@ type Engine struct {
 	Services      interface {
 		Media(context.Context, string) (MediaAction, bool)
 	}
-	LLM       Completer
-	Assistant Completer
-	Home      HomeHandler
-	Playback  PlaybackController
-	Music     MusicStarter
-	Dialogue  *dialogue.Store
-	TTSMarkup bool
+	LLM Completer
+	// Classifier pins the selected backend and its cache identity for one decision.
+	Classifier func(ClassifierSettings) (Completer, string)
+	Assistant  Completer
+	Home       HomeHandler
+	Playback   PlaybackController
+	Music      MusicStarter
+	Dialogue   *dialogue.Store
+	TTSMarkup  bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
@@ -248,6 +250,9 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 			}
 		}
 	}
+	if private || configuring || provider != nil {
+		ctx = llm.WithoutSpeech(ctx)
+	}
 	if contextual, ok := answerer.(interface {
 		CompleteDialogue(context.Context, []llm.Message, bool) (string, bool, error)
 	}); ok {
@@ -391,16 +396,52 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}
 	}
 	failed := RouteDecision{Route: p.classifier.OnError, Source: "classifier_error"}
-	if e.LLM == nil {
+	if ctx.Err() != nil {
 		return failed
+	}
+	if cfg := p.classifier; cfg.Local != "" {
+		local := e.localDecision(ctx, cfg, text, snapshot.PrivateHistory)
+		if ctx.Err() != nil {
+			return failed
+		}
+		if local.Route != "" {
+			return local
+		}
+		// Attach the reason for declining even when the LLM cache answers.
+		defer func() { decision.LocalIssue = local.LocalIssue; decision.Confidence = local.Confidence }()
+		if cfg.LocalFallback == "on_error" {
+			return RouteDecision{Route: cfg.OnError, Source: "classifier_fallback"}
+		}
+	}
+	client, model := e.LLM, ""
+	if e.Classifier != nil {
+		client, model = e.Classifier(p.classifier.ClassifierSettings)
+	}
+	if client == nil || ctx.Err() != nil {
+		return failed
+	}
+	history := snapshot.Messages
+	cache := p.cache
+	if len(history) > 0 || dialogue.IsFollowup(text) {
+		cache = nil
+	}
+	var key routeKey
+	if cache != nil {
+		key = classifierKey(model, text)
+		if route := cache.get(key, time.Now()); route != "" {
+			return RouteDecision{Route: route, Source: "classifier_cache"}
+		}
+	}
+	if n := p.classifier.ContextMessages; n != nil && len(history) > *n {
+		history = history[len(history)-*n:]
 	}
 	classCtx, cancel := context.WithTimeout(ctx, time.Duration(p.classifier.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	messages := []llm.Message{{Role: "system", Content: p.classifier.Prompt}}
-	messages = append(messages, snapshot.Messages...)
+	messages = append(messages, history...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
-	answer, err := e.LLM.Complete(classCtx, messages, true)
-	if err != nil {
+	answer, err := client.Complete(classCtx, messages, true)
+	if err != nil || classCtx.Err() != nil {
 		return failed
 	}
 	var choice struct {
@@ -411,6 +452,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return failed
 	}
 	if directRoute(choice.Route) {
+		if cache != nil {
+			cache.put(key, choice.Route, time.Now())
+		}
 		return RouteDecision{Route: choice.Route, Source: "classifier"}
 	}
 	var command struct {

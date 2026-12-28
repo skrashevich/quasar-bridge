@@ -21,6 +21,53 @@ function routeOptions(select, routes) {
   select.replaceChildren(...routes.map(route => new Option(routeName(route), route)));
 }
 
+function updateClassifierFields() {
+  const local = byId("classifier-local").value;
+  const plugin = local === "plugin";
+  const remote = !local || byId("classifier-fallback").value === "llm";
+  byId("classifier-local-settings").hidden = !local;
+  byId("classifier-confidence").disabled = !local;
+  byId("classifier-local-time-label").hidden = !plugin;
+  byId("classifier-local-time").disabled = !plugin;
+  byId("classifier-local-help").textContent = plugin
+    ? "Разрешите одному сервису классификацию в разделе «Расширения». Он получит фразу и описания разрешённых команд. Сетевой плагин может передать их своему серверу."
+    : "Встроенная модель различает запросы к Алисе, языковой модели и умному дому. Для остальных случаев выберите резервный вариант.";
+  byId("classifier-llm-settings").hidden = !remote;
+  for (const field of byId("classifier-llm-settings").querySelectorAll("input,select")) field.disabled = !remote;
+  byId("classifier-llm-title").textContent = local ? "Резервная языковая модель" : "Языковая модель";
+  const separate = byId("classifier-provider").value !== "inherit";
+  const model = byId("classifier-model");
+  model.required = remote && separate;
+  model.placeholder = separate ? "Идентификатор модели" : state.status?.llm_model || "Основная модель";
+  model.setAttribute("list", separate ? "" : "classifier-models");
+  byId("classifier-server").hidden = !separate;
+  byId("classifier-url").disabled = !remote || !separate;
+  byId("classifier-url").required = remote && separate;
+  const cache = byId("classifier-cache").checked;
+  byId("classifier-limits").hidden = !cache;
+  byId("classifier-capacity").disabled = !remote || !cache;
+  byId("classifier-ttl").disabled = !remote || !cache;
+}
+
+function readClassifierSettings() {
+  const provider = byId("classifier-provider").value;
+  const context = byId("classifier-context").value;
+  return {
+    local: byId("classifier-local").value || undefined,
+    local_fallback: byId("classifier-local").value ? byId("classifier-fallback").value : undefined,
+    min_confidence: byId("classifier-local").value ? byId("classifier-confidence").valueAsNumber / 100 : undefined,
+    local_timeout_ms: byId("classifier-local").value === "plugin" ? byId("classifier-local-time").valueAsNumber : undefined,
+    provider, model: byId("classifier-model").value.trim(),
+    base_url: provider === "inherit" ? "" : byId("classifier-url").value.trim(),
+    reasoning_effort: byId("classifier-effort").value,
+    context_messages: context === "" ? undefined : Number(context),
+    timeout_ms: byId("classifier-timeout").valueAsNumber,
+    cache: { enabled: byId("classifier-cache").checked,
+      max_entries: byId("classifier-capacity").valueAsNumber || 512,
+      ttl_seconds: byId("classifier-ttl").valueAsNumber || 3600 }
+  };
+}
+
 function showRouting() {
   const data = routingView.data;
   const locked = routingView.busy || !data || data.pending;
@@ -36,6 +83,21 @@ function showRouting() {
   }
   byId("classifier-enabled").checked = data.active_behavior.classifier_enabled;
   byId("default-route").value = data.active_behavior.default_route;
+  const classifier = data.active.classifier;
+  byId("classifier-local").value = classifier.local || "";
+  byId("classifier-confidence").value = Number(((classifier.min_confidence || .8) * 100).toFixed(6));
+  byId("classifier-fallback").value = classifier.local_fallback || "llm";
+  byId("classifier-local-time").value = classifier.local_timeout_ms || 1500;
+  byId("classifier-provider").value = classifier.provider || "inherit";
+  byId("classifier-model").value = classifier.model || "";
+  byId("classifier-url").value = classifier.base_url || "";
+  byId("classifier-effort").value = classifier.reasoning_effort || "";
+  byId("classifier-timeout").value = classifier.timeout_ms;
+  byId("classifier-context").value = classifier.context_messages ?? "";
+  byId("classifier-cache").checked = !!classifier.cache?.enabled;
+  byId("classifier-capacity").value = classifier.cache?.max_entries || 512;
+  byId("classifier-ttl").value = classifier.cache?.ttl_seconds || 3600;
+  updateClassifierFields();
   const commandIDs = data.active.command_ids || [];
   const descriptions = data.active.classifier.commands || {};
   byId("classifier-commands").hidden = commandIDs.length === 0;
@@ -136,7 +198,9 @@ async function testLiveRoute() {
     const result = await post("api/decide", { text: byId("routing-phrase").value.trim(), wake_word: byId("routing-wake").value.trim() }, 80000);
     if (version !== routingView.testVersion) return;
     const source = sourceNames[result.source] || result.source;
-    message("routing-live-result", [routeName(result.route, result.command), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
+    const issue = {uncertain:"Недостаточно уверенности", unavailable:"Классификатор недоступен", timeout:"Истекло время ожидания", invalid:"Некорректный ответ классификатора"}[result.local_issue];
+    const score = result.confidence == null ? "" : "Оценка классификатора " + (100 * result.confidence).toFixed(1) + "%";
+    message("routing-live-result", [routeName(result.route, result.command), source, score, issue, result.rule && ruleLabel(result.rule), result.elapsed_ms + " мс"].filter(Boolean).join(" · "));
   } catch (error) { if (version === routingView.testVersion) message("routing-live-result", error.message, true); }
   finally { button.disabled = false; }
 }
@@ -360,10 +424,23 @@ function setupRouting() {
       changeRouting("rule", { action: "delete", name, expected_revision: routingView.revision });
     }
   });
+  byId("classifier-local").addEventListener("change", updateClassifierFields);
+  byId("classifier-fallback").addEventListener("change", updateClassifierFields);
+  byId("classifier-provider").addEventListener("change", updateClassifierFields);
+  byId("classifier-cache").addEventListener("change", updateClassifierFields);
+  byId("classifier-model").addEventListener("focus", async () => {
+    if (byId("classifier-provider").value !== "inherit" || state.status?.llm_api !== "chatgpt" || byId("classifier-models").children.length) return;
+    try {
+      let catalog = await request("api/chatgpt/models");
+      if (!catalog.models.length) catalog = await post("api/chatgpt/models", {}, 65000);
+      byId("classifier-models").replaceChildren(...catalog.models.map(({id, name}) => new Option(name, id)));
+    } catch { /* Manual model IDs remain available without the account catalog. */ }
+  });
   byId("classifier-enabled").addEventListener("change", showClassifierHelp);
   byId("routing-options").addEventListener("submit", event => {
     event.preventDefault();
     const options = { expected_revision: routingView.data.saved_revision, classifier_enabled: byId("classifier-enabled").checked, default_route: byId("default-route").value };
+    options.classifier = readClassifierSettings();
     const fields = [...byId("classifier-command-fields").querySelectorAll("textarea")];
     if (fields.length) options.classifier_commands = Object.fromEntries(fields.filter(field => field.value.trim()).map(field => [field.dataset.command, field.value]));
     changeRouting("options", options);

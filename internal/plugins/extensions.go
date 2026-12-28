@@ -96,6 +96,8 @@ func (r *service) extensionMethod(req Request) (Action, bool) {
 		return Action{TimeoutMS: 2000}, slices.Contains(r.item.Events, req.Event)
 	case "memory.recall", "memory.remember":
 		return Action{TimeoutMS: 2000}, slices.Contains(r.item.Providers, "memory")
+	case "classifier.classify":
+		return Action{TimeoutMS: 10000}, slices.Contains(r.item.Providers, "classifier")
 	case "llm.chat":
 		return Action{TimeoutMS: 60000}, slices.Contains(r.item.Providers, "llm")
 	case "tts.synthesize":
@@ -157,6 +159,24 @@ func (r *service) Recall(ctx context.Context, text string) string {
 func (r *service) Remember(ctx context.Context, text, answer string) {
 	_, _ = r.call(ctx, Request{Method: "memory.remember", Text: text, Answer: answer})
 }
+
+// HasTTS keeps streamed turns on the normal plugin path when a voice is installed.
+func (s *Store) Classify(ctx context.Context, text string, commands map[string]string) (bridge.Classification, error) {
+	r := s.provider("classifier")
+	if r == nil {
+		return bridge.Classification{}, errAction
+	}
+	reply, err := r.call(ctx, Request{Method: "classifier.classify", Text: text, Commands: commands})
+	if err != nil {
+		return bridge.Classification{}, err
+	}
+	if reply.Status["state"] != "running" || reply.Classification == nil {
+		return bridge.Classification{}, errAction
+	}
+	return *reply.Classification, nil
+}
+
+func (s *Store) HasTTS() bool { return s.provider("tts") != nil }
 
 func (s *Store) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	return s.synthesize(ctx, text, false)

@@ -77,6 +77,11 @@ func (s *Store) RecognizeSample(ctx context.Context, id, key, language string, p
 
 var errRecognition = errors.New("Служба распознавания вернула некорректный ответ.")
 
+type shortRetry struct {
+	pcm    []byte
+	method string
+}
+
 // Keep the service and its PCM pipe pinned for one utterance. No replacement
 // process may receive the tail of a session if the original child exits.
 func (r *service) recognize(ctx context.Context, language string, audio <-chan []byte, partial chan<- string, live bool) (string, error) {
@@ -102,30 +107,39 @@ func (r *service) recognize(ctx context.Context, language string, audio <-chan [
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	// Only a microphone endpoint detected by the service can trigger a
-	// second pass. Never retry explicit EOF, cancellation or panel uploads.
-	var retry []byte
-	if !live || !spec.EndpointDetection {
+	// The microphone stream may end at either the provider's endpoint
+	// or the Station's timeout. Never retry web panel uploads.
+	var retry shortRetry
+	if !live {
 		return r.recognizeLocked(ctx, language, audio, partial, nil)
 	}
 	text, err := r.recognizeLocked(ctx, language, audio, partial, &retry)
-	if err != nil || len(retry) == 0 || ctx.Err() != nil || r.lifetime.Err() != nil {
+	if err != nil || len(retry.pcm) == 0 || ctx.Err() != nil || r.lifetime.Err() != nil {
 		return text, err
 	}
 	// Keep the same provider and lock, but use a fresh recognition session.
 	one := make(chan []byte, 1)
-	one <- retry
+	one <- retry.pcm
 	close(one)
 	text, err = r.recognizeLocked(ctx, language, one, nil, nil)
-	slog.Info("stt_short_retry", "samples", len(retry)/2, "recognized", err == nil && text != "")
+	slog.Info("stt_short_retry", "method", retry.method, "samples", len(retry.pcm)/2, "recognized", err == nil && text != "")
 	return text, err
 }
 
-func (r *service) recognizeLocked(ctx context.Context, language string, audio <-chan []byte, partial chan<- string, retry *[]byte) (string, error) {
+func (r *service) recognizeLocked(ctx context.Context, language string, audio <-chan []byte, partial chan<- string, retry *shortRetry) (string, error) {
 	spec := r.item.Package.Manifest.STT
 	var short []byte
 	id := rand.Text()
 	completed := false
+	finish := func(method, text string) (string, error) {
+		completed = true
+		text = strings.TrimSpace(text)
+		if text == "" && retry != nil && ctx.Err() == nil {
+			retry.pcm = shortCommand(short)
+			retry.method = method
+		}
+		return text, nil
+	}
 	defer func() {
 		if completed || r.child == nil || r.lifetime.Err() != nil {
 			return
@@ -163,8 +177,7 @@ func (r *service) recognizeLocked(ctx context.Context, language string, audio <-
 				if last == nil || !last.Final {
 					return "", errRecognition
 				}
-				completed = true
-				return strings.TrimSpace(last.Text), nil
+				return finish("stt.finish", last.Text)
 			}
 			if len(b) == 0 || len(b)%2 != 0 || len(b) > MaxSTTBytes-total {
 				return "", errAction
@@ -190,12 +203,7 @@ func (r *service) recognizeLocked(ctx context.Context, language string, audio <-
 					if !spec.EndpointDetection {
 						return "", errRecognition
 					}
-					completed = true
-					text := strings.TrimSpace(out.Text)
-					if text == "" && retry != nil && ctx.Err() == nil {
-						*retry = shortCommand(short)
-					}
-					return text, nil
+					return finish("stt.push", out.Text)
 				}
 				if !spec.PartialResults {
 					return "", errRecognition

@@ -58,13 +58,19 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 	if budget < 0 {
 		return Message{}, errors.New("invalid LLM output token budget")
 	}
+	streamResponses := subscription || textDeltaFromContext(ctx) != nil
 	request := map[string]any{
-		"model": c.Model, "input": input, "stream": false,
+		"model": c.Model, "input": input, "stream": streamResponses,
 		"store": false, "max_output_tokens": budget,
-		"include": []string{"reasoning.encrypted_content"},
+	}
+	if c.ReasoningEffort != "none" && len(tools) > 0 {
+		request["include"] = []string{"reasoning.encrypted_content"}
 	}
 	if c.ReasoningEffort != "" {
 		request["reasoning"] = map[string]string{"effort": c.ReasoningEffort}
+	}
+	if c.PromptCacheKey != "" {
+		request["prompt_cache_key"] = c.PromptCacheKey
 	}
 	if subscription {
 		if c.SubscriptionModel != nil {
@@ -75,6 +81,8 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 	}
 	if structured && !subscription {
 		request["text"] = map[string]any{"format": map[string]string{"type": "json_object"}}
+	} else if !structured && c.TextVerbosity != "" {
+		request["text"] = map[string]any{"verbosity": c.TextVerbosity}
 	}
 	definitions := make([]any, 0, len(tools)+len(c.HostedTools))
 	for _, tool := range tools {
@@ -97,7 +105,14 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 		for _, tool := range c.HostedTools {
 			switch tool {
 			case "web_search":
-				definitions = append(definitions, map[string]any{"type": tool})
+				ws := map[string]any{"type": tool}
+				if c.SearchContextSize != "" {
+					ws["search_context_size"] = c.SearchContextSize
+				}
+				if len(c.WebSearchLocation) > 0 {
+					ws["user_location"] = c.WebSearchLocation
+				}
+				definitions = append(definitions, ws)
 			case "code_interpreter":
 				definitions = append(definitions, map[string]any{"type": tool, "container": map[string]string{"type": "auto"}})
 			default:
@@ -149,6 +164,7 @@ func parseResponse(data []byte) (Message, error) {
 		var item struct {
 			Type      string `json:"type"`
 			Role      string `json:"role"`
+			Phase     string `json:"phase"`
 			Status    string `json:"status"`
 			CallID    string `json:"call_id"`
 			Name      string `json:"name"`
@@ -163,6 +179,9 @@ func parseResponse(data []byte) (Message, error) {
 		}
 		switch item.Type {
 		case "message":
+			if item.Phase == "commentary" {
+				continue
+			}
 			if item.Status != "" && item.Status != "completed" {
 				return Message{}, errors.New("LLM message incomplete")
 			}

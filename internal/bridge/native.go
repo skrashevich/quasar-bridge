@@ -89,6 +89,10 @@ type nativeRequest struct {
 	audioStream                     uint32
 	audioWaiting                    bool
 	progressAudioDone               chan struct{}
+	earlyAudio                      bool
+	spokenPrefix                    string
+	firstSpeechAt                   time.Time
+	streamStart                     time.Time
 	soundRequest                    *sound.Request
 	soundDirective                  *soundDirective
 	soundSealed                     bool
@@ -119,6 +123,8 @@ type Native struct {
 	GateText         bool
 	ShouldListen     bool
 	DecisionDelay    time.Duration
+	StreamingTTS     bool
+	WarmToken        func(context.Context)
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
 }
@@ -311,6 +317,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		n.requests[id] = p
 		n.disarmListenLocked()
 		n.listenTurn = p
+		if n.WarmToken != nil && !p.offline() && !n.voice.Offline() {
+			n.WarmToken(n.ctx)
+		}
 		if !p.isText {
 			p.listening = true
 			n.notify(p, "listening.started")
@@ -414,9 +423,13 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			p := n.streams[binary.BigEndian.Uint32(data)]
 			drop := n.blocked[binary.BigEndian.Uint32(data)] != nil || (p != nil && p.canceled)
 			if p != nil && (p.streaming || p.markedTTS) && !drop {
+				before := p.audio.granule
 				out, err := p.audio.feed(data[4:])
 				if err == nil && len(out) > 0 {
 					err = n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), out...))
+					if err == nil && p.audio.granule > before {
+						p.noteFirstAudio()
+					}
 				}
 				if err != nil {
 					p.cancel()
@@ -465,12 +478,13 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 					n.mu.Unlock()
 					return err
 				}
-				if p.audioIsProgress && sc.GetClose().GetReason() == 0 {
+				if (p.audioIsProgress || p.earlyAudio) && sc.GetClose().GetReason() == 0 {
 					if tail := p.audio.flushPending(0, 0); len(tail) > 0 {
 						if err := n.down(ctx, k, append(binary.BigEndian.AppendUint32(nil, p.audioStream), tail...)); err != nil {
 							n.mu.Unlock()
 							return err
 						}
+						p.noteFirstAudio()
 					}
 					if !p.audioWaiting {
 						p.audioWaiting = true
@@ -576,7 +590,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			ref.RequestId = p.request.GetHeader().GetRequestId()
 		}
 		if e.GetTtsSpeak() != nil {
-			if p.ttsID != p.progressTTS {
+			if p.ttsID != p.progressTTS && p.firstSpeechAt.IsZero() {
 				n.notify(p, "speech.started")
 			}
 			n.streams[uint32(e.Header.GetStreamId())] = p
@@ -772,7 +786,12 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 					p.listenOnStreamStart = true
 					stop = n.progress(p)
 				}
-				result, err = routed.ResolveDecision(p.ctx, text, decision)
+				stop = sync.OnceFunc(stop)
+				resolveCtx := p.ctx
+				if decision.Route == "llm" && n.canStream(p) && decision.Source != "dialogue_retry" && decision.Source != "bridge_configuration" {
+					resolveCtx = n.speechContext(p, stop)
+				}
+				result, err = routed.ResolveDecision(resolveCtx, text, decision)
 				stop()
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)
@@ -914,6 +933,18 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 		speech = speechText(speech)
 	}
 	if p.streaming {
+		if p.spokenPrefix != "" {
+			// Compare the original text before URL removal, spacing and TTS transforms.
+			raw := strings.TrimSpace(cmp.Or(result.speech, text))
+			rest, ok := strings.CutPrefix(raw, p.spokenPrefix)
+			if !ok {
+				// Removing late TTS markup may also normalize earlier whitespace.
+				rest, ok = strings.CutPrefix(strings.Join(strings.Fields(raw), " "), strings.Join(strings.Fields(p.spokenPrefix), " "))
+			}
+			if ok {
+				speech = speechText(strings.TrimSpace(rest))
+			}
+		}
 		return n.finishDeferred(p, text, voice, speech)
 	}
 	if p.afterSpeech {
@@ -984,7 +1015,7 @@ func (n *Native) synthesize(p *nativeRequest, text string) error {
 	if p.offline() || n.voice.Offline() {
 		return nil
 	}
-	if n.extensions != nil && p.ttsID != p.progressTTS && !p.private {
+	if n.extensions != nil && p.spokenPrefix == "" && p.ttsID != p.progressTTS && !p.private {
 		audio, err := n.extensions.Synthesize(p.ctx, text)
 		if p.ctx.Err() != nil {
 			return p.ctx.Err()

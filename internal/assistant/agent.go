@@ -138,6 +138,9 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			messages[0].Content += "\nЛимит вызовов инструментов исчерпан. Дай окончательный ответ на основе полученных данных; если данных недостаточно, скажи об этом."
 		}
 		callCtx := ctx
+		if *historyRead || count > 0 {
+			callCtx = llm.WithoutSpeech(callCtx)
+		}
 		if *historyRead || round == a.MaxRounds || count >= a.MaxCalls {
 			callCtx = llm.WithoutHostedTools(callCtx)
 		}
