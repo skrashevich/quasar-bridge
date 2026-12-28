@@ -89,7 +89,7 @@ const plugins = (() => {
     const who = inventory.uid === 0 ? "root (UID 0)" : "UID " + inventory.uid;
     return group("plugin-warning", element("strong", "", "Без изоляции · " + who),
       "Программа запускается с теми же правами, что и Bridge. Она может читать и менять доступные ему файлы, включая настройки и ключи, и передавать данные по сети. " +
-      "После включения для запуска по фразе или через модель новый код не требуется.");
+      "Голосовые команды и запросы модели запускают включённые действия без дополнительного подтверждения.");
   }
 
   function render() {
@@ -545,33 +545,37 @@ const plugins = (() => {
           details.append(element("summary", "", "До изменения · " + old.source.manifest.version), sourceDetails(old.source), summary(old));
           info.append(details);
         }
+        const hashes = element("details", "raw-state");
+        hashes.append(element("summary", "", "Контрольные суммы SHA-256"),
+          group("small", "Программа", element("code", "", source.artifact.sha256)),
+          group("small", "Манифест", element("code", "", source.pin.manifest_sha256)));
         info.append(note(plan.free_bytes >= 0 ? "Свободно " + bytes(plan.free_bytes) : "Свободное место неизвестно"),
-          group("small", "SHA-256 программы", element("code", "", source.artifact.sha256)),
-          group("small", "SHA-256 манифеста", element("code", "", source.pin.manifest_sha256)),
-          element("h3", "", item.enabled ? "Расширение будет включено" : "Расширение будет выключено"), summary(item));
+          hashes, element("h3", "", item.enabled ? "Расширение будет включено" : "Расширение будет выключено"), summary(item));
         if (item.enabled) info.append(preview(item, planID));
       }
       for (const text of new Set(plan.warnings)) info.append(element("p", "notice", text));
       const trust = element("input");
       trust.type = "checkbox";
-      const accept = form(() => challenge(plan, trust.checked, false, returnToEditor));
+      const web = plan.confirmation === "web";
+      const accept = form(() => {
+        const request = {plan_id: plan.plan_id, trust: trust.checked};
+        if (web) run("Применяем изменения…", () => submit("apply", request, plan));
+        else challenge(plan, request, returnToEditor);
+      });
       if (!remove(operation) && operation !== "disable") {
         trust.required = true;
         accept.append(risk(), field(source.catalog ? "Я доверяю этой версии и разрешаю запуск с правами Bridge"
           : "Я доверяю автору этой версии вне каталога и разрешаю запуск с правами Bridge", trust));
       }
-      const controls = actions("Получить код", returnToEditor);
-      controls.lastElementChild.before(button("Получить код на устройстве", () => {
-        if (accept.reportValidity()) challenge(plan, trust.checked, true, returnToEditor);
-      }));
-      accept.append(note("Колонка произнесёт код вслух. Если колонка недоступна, получите код на устройстве через терминал."), controls);
+      if (!web) accept.append(note("Для сторонней программы нужен код с колонки. Алиса произнесёт три цифры. Введите их в этой форме."));
+      accept.append(actions(web ? operations[operation] : "Озвучить код", returnToEditor));
       show(operations[operation] + " · " + source.manifest.name, info, accept);
     });
   }
 
-  function challenge(plan, trust, local, back) {
+  function challenge(plan, request, back) {
     run("Запрашиваем код…", async () => {
-      const ticket = await api("challenge", {plan_id: plan.plan_id, trust, local});
+      const ticket = await api("challenge", request);
       const {manifest, pin} = plan.installation.source;
       const code = element("input");
       code.id = "plugin-code";
@@ -584,24 +588,14 @@ const plugins = (() => {
       const editor = form(() => run("Подтверждаем план…", async () => {
         const value = code.value;
         code.value = "";
-        const job = await api("confirm", {challenge_id: ticket.challenge_id, code: value});
-        planID = "";
-        await watch(job.job_id, plan);
+        await submit("confirm", {challenge_id: ticket.challenge_id, code: value}, plan);
       }));
       const help = note("Код действует " + ticket.expires_in + " с.");
       editor.append(element("strong", "", operations[plan.operation] + " · " + manifest.name + " · " + manifest.version),
         element("code", "", manifest.id + " · " + pinLabel(pin)));
-      if (ticket.local) {
-        editor.append(element("p", "", "На устройстве с Bridge выполните команду, указав путь к его конфигурации."),
-          element("code", "plugin-sample", "quasar-bridge -config /path/to/config.json -plugin-approval"),
-          note("На колонке из каталога $QUASAR_DATA_DIR"),
-          element("code", "plugin-sample", "./app/bin/quasar-bridge -plugin-approval"),
-          note("Сверьте номер плана и SHA-256 с выводом команды."),
-          element("code", "", plan.plan_id + "\n" + plan.installation.source.artifact.sha256));
-      } else editor.append(element("p", "", "Введите три цифры, которые произнесла колонка."));
-      const controls = actions("Подтвердить", back);
-      editor.append(field("Код подтверждения", code), help, controls);
-      show(ticket.local ? "Код на устройстве" : "Код с колонки", editor);
+      const controls = actions(operations[plan.operation], back);
+      editor.append(field("Три цифры, которые произнесла Алиса", code), help, controls);
+      show("Код с колонки", editor);
       expiryTimer = setTimeout(() => {
         controls.lastElementChild.disabled = true;
         help.textContent = "Код истёк. Вернитесь назад и запросите новый.";
@@ -609,9 +603,15 @@ const plugins = (() => {
     });
   }
 
+  async function submit(action, body, plan) {
+    const job = await api(action, body);
+    planID = "";
+    await watch(job.job_id, plan);
+  }
+
   async function watch(id, plan) {
     const retry = button("Проверить состояние", () => run("Проверяем состояние…", () => watch(id, plan)));
-    show("Применение изменений", note("План подтверждён. Проверить состояние можно без повторного ввода кода."), retry);
+    show("Применение изменений", note("Bridge принял запрос. Можно проверить состояние операции."), retry);
     message("plugin-progress", "Применяем изменения…");
     for (let i = 0; i < 120; i++) {
       const job = await api("jobs/" + encodeURIComponent(id));

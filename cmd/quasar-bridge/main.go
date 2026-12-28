@@ -36,7 +36,6 @@ import (
 
 func main() {
 	version := flag.Bool("v", false, "print version and exit")
-	showApproval := flag.Bool("plugin-approval", false, "show the pending local plugin plan and confirmation code")
 	path := flag.String("config", "config.json", "configuration file")
 	query := flag.String("query", "", "execute the selected handler for one text query with simulated speaker audio playback")
 	check := flag.Bool("check-backends", false, "check LLM and configured Home Assistant connectivity")
@@ -52,13 +51,6 @@ func main() {
 	speakerBackup := flag.String("speaker-backup", "/data/opt/quasar-bridge/endpoint-backup.json", "persistent endpoint backup")
 	speakerURL := flag.String("speaker-url", "ws://127.0.0.1:8443/uni.ws", "on-device bridge URL")
 	flag.Parse()
-	if *showApproval {
-		if err := showLocalApproval(*path); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
 	if *version {
 		fmt.Println(update.Version)
 		return

@@ -185,14 +185,10 @@ async function checkPlugins(page, output, binary, config) {
   const click = name => page.getByRole("button", { name, exact: true }).click();
   const dialog = page.locator("#plugin-dialog");
   const cli = (...args) => execFileSync(binary, ["-config", config, ...args], {encoding:"utf8", stdio:["ignore", "pipe", "pipe"]});
-  const approve = async trust => {
+  const approve = async (operation, trust) => {
     if (trust) await dialog.getByRole("checkbox", {name: /Я доверяю/}).check();
-    await click("Получить код на устройстве");
-    await dialog.locator("#plugin-code").waitFor();
-    const code = cli("-plugin-approval").match(/Код подтверждения (\d{3})/);
-    assert.ok(code, "local approval missing");
-    await dialog.locator("#plugin-code").fill(code[1]);
-    await click("Подтвердить");
+    assert.equal(await dialog.getByRole("button", {name: /код/i}).count(), 0);
+    await dialog.getByRole("button", {name: operation, exact: true}).click();
     await click("Готово");
   };
   await page.getByRole("link", { name: "Расширения", exact:true }).click();
@@ -211,13 +207,19 @@ async function checkPlugins(page, output, binary, config) {
   await page.setViewportSize({width: 1040, height: 1570});
   await dialog.screenshot({path: path.join(output, "web-panel-plugin-plan.png"), animations: "disabled"});
   await page.setViewportSize(viewport);
-  await approve(true);
+  await approve("Установить", true);
+  await click("Управление");
+  await click("Выключить");
+  await approve("Выключить", false);
+  await click("Управление");
+  await click("Включить");
+  await approve("Включить", true);
   const result = JSON.parse(cli("-query", "Поздоровайся со мной"));
   assert.equal(result.Route, "command");
   assert.equal(result.Answer, "Привет! Рад тебя слышать.");
   await click("Управление");
   await click("Удалить с данными");
-  await approve(false);
+  await approve("Удалить с данными", false);
 
   for (const [id, queries] of [
     ["counter", [["Плюс один на счётчике", "На счётчике 1."], ["Сколько на счётчике", "На счётчике 1."]]],
@@ -226,7 +228,7 @@ async function checkPlugins(page, output, binary, config) {
     await page.locator("#plugin-catalog").click();
     await details(id);
     await click("Посмотреть план");
-    await approve(true);
+    await approve("Установить", true);
     for (const [phrase, answer] of queries) {
       const response = JSON.parse(cli("-query", phrase));
       assert.equal(response.Route, "command");
@@ -234,7 +236,7 @@ async function checkPlugins(page, output, binary, config) {
     }
     await click("Управление");
     await click("Удалить с данными");
-    await approve(false);
+    await approve("Удалить с данными", false);
   }
 }
 

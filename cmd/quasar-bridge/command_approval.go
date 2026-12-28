@@ -142,10 +142,7 @@ func (a *commandApprovals) reserve(path, session string, edit commandEdit) (p *c
 }
 
 func (a *commandApprovals) begin(ctx context.Context, path, session string, edit commandEdit) (commandTicket, error) {
-	return a.beginWith(ctx, path, session, edit, a.speak)
-}
-func (a *commandApprovals) beginWith(ctx context.Context, path, session string, edit commandEdit, deliver func(context.Context, int) error) (commandTicket, error) {
-	if deliver == nil {
+	if a.speak == nil {
 		return commandTicket{}, errAudioUnavailable
 	}
 	p, fresh, err := a.reserve(path, session, edit)
@@ -157,7 +154,7 @@ func (a *commandApprovals) beginWith(ctx context.Context, path, session string, 
 	}
 	playCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	err = deliver(playCtx, p.number)
+	err = a.speak(playCtx, p.number)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil || playCtx.Err() != nil || a.pending != p {

@@ -29,19 +29,20 @@ type pluginPanel struct {
 	working  bool
 }
 type pluginSession struct {
-	until     time.Time
-	sourceID  string
-	source    plugins.Package
-	plan      *pendingInstall
-	challenge string
-	job       *pluginJob
+	until       time.Time
+	sourceID    string
+	source      plugins.Package
+	plan        *pendingInstall
+	submittedID string
+	job         *pluginJob
 }
 
 type pendingInstall struct {
 	*plugins.Plan
-	ID       string `json:"plan_id"`
-	revision string
-	expires  time.Time
+	ID           string `json:"plan_id"`
+	Confirmation string `json:"confirmation"`
+	revision     string
+	expires      time.Time
 }
 type pluginJob struct {
 	ID     string `json:"job_id"`
@@ -222,7 +223,6 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		PlanID string `json:"plan_id"`
 		Text   string `json:"text,omitempty"`
 		Trust  bool   `json:"trust,omitzero"`
-		Local  bool   `json:"local,omitzero"`
 	}
 	var confirm struct {
 		ChallengeID string `json:"challenge_id"`
@@ -258,11 +258,20 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 			pluginError(w, err)
 			return
 		}
+		if s.plan != nil {
+			p.cancelChallenge(token, s.plan.ID)
+		}
+		plan.Confirmation = p.confirmation(r, plan)
 		s.plan = plan
 		writeDiagnosticJSON(w, 200, plan)
 		return
 	}
-	if action == "confirm" && s.job != nil && s.challenge == confirm.ChallengeID {
+	// Retrying after a lost response must return the same job.
+	submittedID := request.PlanID
+	if action == "confirm" {
+		submittedID = confirm.ChallengeID
+	}
+	if (action == "apply" || action == "confirm") && s.job != nil && s.submittedID == submittedID {
 		writeDiagnosticJSON(w, 200, *s.job)
 		return
 	}
@@ -276,7 +285,7 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		if validDiagnosticText(w, request.Text) {
 			writeDiagnosticJSON(w, 200, plan.Policy.Preview(request.Text, ""))
 		}
-	case "challenge":
+	case "apply", "challenge":
 		if !request.Trust && !plan.Removes() && plan.Operation != "disable" {
 			writeDiagnosticError(w, 400, "Подтвердите доверие к автору программы.")
 			return
@@ -285,18 +294,32 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 			writeDiagnosticError(w, 409, "Дождитесь завершения текущей операции.")
 			return
 		}
+		if action == "apply" {
+			if plan.Confirmation != "web" || p.confirmation(r, plan) != "web" {
+				writeDiagnosticError(w, 403, "Подтвердите действие кодом с колонки.")
+				return
+			}
+			p.startJob(w, s, plan, submittedID)
+			return
+		}
+		if plan.Confirmation != "voice" {
+			writeDiagnosticError(w, 400, "Для этого действия код не нужен. Обновите страницу.")
+			return
+		}
 		// Audio playback can take seconds. Other sessions can still view inventory.
 		p.mu.Unlock()
-		ticket, err := p.challenge(r.Context(), token, plan, request.Local)
+		ticket, err := p.c.approvals.begin(r.Context(), p.c.path, token, commandEdit{Action: "plugin", ID: plan.ID})
 		p.mu.Lock()
 		if err != nil {
 			writeApprovalError(w, err)
 			return
 		}
-		writeDiagnosticJSON(w, 200, struct {
-			commandTicket
-			Local bool `json:"local"`
-		}{commandTicket: ticket, Local: request.Local})
+		if s.plan != plan {
+			p.cancelChallenge(token, plan.ID)
+			writeApprovalError(w, errExpiredChallenge)
+			return
+		}
+		writeDiagnosticJSON(w, 200, ticket)
 	case "cancel":
 		p.cancelChallenge(token, plan.ID)
 		s.plan = nil
@@ -311,23 +334,45 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 			writeApprovalError(w, err)
 			return
 		}
-		if approved.ID != plan.ID || approved.Action != "plugin" && approved.Action != "plugin-local" {
+		if approved.ID != plan.ID || approved.Action != "plugin" {
 			writeApprovalError(w, errExpiredChallenge)
 			return
 		}
-		if approved.Action == "plugin-local" {
-			os.Remove(p.c.path + ".plugin-approval")
-		}
-		job := &pluginJob{ID: rand.Text(), Status: "running"}
-		s.plan = nil
-		s.job = job
-		s.challenge = confirm.ChallengeID
-		p.working = true
-		go p.execute(job, plan)
-		writeDiagnosticJSON(w, 202, *job)
+		p.startJob(w, s, plan, submittedID)
 	default:
 		writeDiagnosticError(w, 404, "Неизвестное действие.")
 	}
+}
+
+// The browser cannot choose its trust level. Only the exact embedded
+// packages are available without a spoken challenge over the network.
+// A local, unprivileged desktop installation can also work without Alice.
+func (p *pluginPanel) confirmation(r *http.Request, plan *pendingInstall) string {
+	_, local := diagnosticClient(r)
+	if local && os.Geteuid() != 0 || p.store.Catalog.IsBundled(plan.Item.Package) {
+		return "web"
+	}
+	return "voice"
+}
+
+func (p *pluginPanel) cancelChallenge(token, id string) {
+	a := &p.c.approvals
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ch := a.pending; ch != nil && ch.session == token && ch.edit.Action == "plugin" && ch.edit.ID == id {
+		a.pending = nil
+	}
+}
+
+// Called with p.mu held after validating the session and its exact plan.
+func (p *pluginPanel) startJob(w http.ResponseWriter, s *pluginSession, plan *pendingInstall, submittedID string) {
+	job := &pluginJob{ID: rand.Text(), Status: "running"}
+	s.plan = nil
+	s.job = job
+	s.submittedID = submittedID
+	p.working = true
+	go p.execute(job, plan)
+	writeDiagnosticJSON(w, 202, *job)
 }
 
 func (p *pluginPanel) session(token string) *pluginSession {

@@ -35,6 +35,5 @@ __pycache__/
 /scripts/web-screenshots/node_modules/
 *.jsonl
 *.jsonl.*
-*.plugin-approval
 *.command-limits
 *.voice-backup

@@ -44,6 +44,42 @@ func TestBundledPlugin(t *testing.T) {
 	}
 }
 
+func TestBundledIdentity(t *testing.T) {
+	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "")
+	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "")
+	c := NewCatalog(t.TempDir(), nil)
+	for _, card := range c.List() {
+		src, err := c.Resolve(t.Context(), card.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg := Package{Catalog: true, Source: src}
+		if !c.IsBundled(pkg) {
+			t.Fatal("embedded source", card.ID)
+		}
+		raw, err := json.Marshal(pkg)
+		var installed Package
+		if err != nil || json.Unmarshal(raw, &installed) != nil || !c.IsBundled(installed) {
+			t.Fatal("reloaded package", card.ID)
+		}
+		for _, change := range []func(*Package){
+			func(p *Package) { p.Catalog = false },
+			func(p *Package) { p.Pin.RepositoryID = 42 },
+			func(p *Package) { p.Pin.ManifestSHA256 = strings.Repeat("0", 64) },
+			func(p *Package) { p.Manifest.Version = "9.0.0" },
+			func(p *Package) { p.Artifact.SHA256 = strings.Repeat("0", 64) },
+			func(p *Package) { p.Target = "linux-arm64" },
+			func(p *Package) { p.Raw = []byte("other") },
+		} {
+			other := pkg
+			change(&other)
+			if c.IsBundled(other) {
+				t.Fatalf("accepted changed package %s", card.ID)
+			}
+		}
+	}
+}
+
 type catalogFixture struct{ source Source }
 
 func (f *catalogFixture) ResolveRelease(_ context.Context, repo, tag, digest string) (Source, error) {

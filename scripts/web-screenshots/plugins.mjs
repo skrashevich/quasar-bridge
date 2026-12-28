@@ -19,7 +19,7 @@ const source = {manifest, target:"linux-sh", artifact:manifest.artifacts["linux-
   pin:{repository:"builtin/bridge-hello", tag:"v1.0.0", manifest_sha256:"a".repeat(64)}};
 const catalog = {entries:[{...manifest, repository:source.pin.repository, targets:["linux-sh"], review:"Сборка проверена", pr:77}], status:"Встроенный пример"};
 const inventory = {csrf_token:"session", uid:0, installed:[], generation:1, routing_revision:"v1", free_bytes:1048576};
-let plan, challenge, polls = 0, cancels = 0;
+let plan, challenge, applied, confirmed, polls = 0, cancels = 0;
 const collection = "acme/collection";
 const base = "https://github.com/" + collection;
 const commit = "b".repeat(40);
@@ -65,7 +65,7 @@ try {
       case "api/plugins/plan":
         assert.equal(body.routing_revision, inventory.routing_revision);
         assert.equal(body.generation, inventory.generation);
-        plan = {plan_id:"plan", operation:body.operation, installation:{source, enabled:true,
+        plan = {plan_id:"plan", confirmation:source.catalog ? "web" : "voice", operation:body.operation, installation:{source, enabled:true,
           bindings:body.bindings, settings:body.settings}, free_bytes:inventory.free_bytes, warnings:[]};
         return reply(plan);
       case "api/plugins/preview":
@@ -73,11 +73,17 @@ try {
         return reply({route:"command", command:"p.bridge-hello.hello", source:"rule"});
       case "api/plugins/challenge":
         challenge = body;
-        return reply({challenge_id:"ticket", expires_in:90, local:body.local});
+        assert.equal(plan.confirmation, "voice");
+        return reply({challenge_id:"ticket", expires_in:90});
+      case "api/plugins/apply":
+        assert.equal(plan.confirmation, "web");
+        applied = body;
+        return reply({job_id:"job"});
       case "api/plugins/cancel":
         cancels++;
         return reply({status:"cancelled"});
       case "api/plugins/confirm":
+        confirmed = body;
         assert.deepEqual(body, {challenge_id:"ticket", code:"123"});
         return reply({job_id:"job"});
       case "api/plugins/jobs/job":
@@ -120,12 +126,14 @@ try {
   await dialog.getByText(/Сторонняя программа/).waitFor();
   await dialog.getByText("Напрямую из GitHub").waitFor();
   await click("Посмотреть план");
-  await click("Получить код");
+  await click("Озвучить код");
   assert.equal(challenge, undefined);
   await dialog.getByLabel(/Я доверяю автору/).check();
-  await click("Получить код");
-  await dialog.getByLabel("Код подтверждения").waitFor();
-  assert.equal(challenge.local, false);
+  await click("Озвучить код");
+  await dialog.getByLabel(/Три цифры/).waitFor();
+  assert.deepEqual(challenge, {trust:true, plan_id:"plan"});
+  assert.equal(await dialog.getByText(/терминал|SSH|plugin-approval/).count(), 0);
+  await fits();
   await click("Закрыть");
   await click("Подробнее");
   await dialog.getByLabel("Имя", {exact:true}).fill("Алиса");
@@ -145,14 +153,17 @@ try {
   assert.equal(await dialog.locator("img").count(), 0);
   await dialog.getByText(/Без изоляции · root/).waitFor();
   await fits();
-  await dialog.getByLabel(/Я доверяю этой версии/).check();
-  await click("Получить код на устройстве");
-  await dialog.getByText(/-config .* -plugin-approval/).waitFor();
-  assert.deepEqual(challenge, {trust:true, plan_id:"plan", local:true});
-  await dialog.getByLabel("Код подтверждения").fill("123");
+  assert.equal(await dialog.getByRole("button", {name:/код/i}).count(), 0);
+  await dialog.getByText("Контрольные суммы SHA-256").click();
+  await dialog.getByText(source.pin.manifest_sha256).waitFor();
   await fits();
-  await click("Подтвердить");
+  await click("Установить");
+  assert.equal(applied, undefined);
+  await dialog.getByLabel(/Я доверяю этой версии/).check();
+  await click("Установить");
   await click("Готово");
+  assert.deepEqual(applied, {trust:true, plan_id:"plan"});
+  assert.equal(confirmed, undefined);
   await page.getByText("Доступно обновление 1.0.0 → 1.1.0").waitFor();
   await click("Управление");
   await fits();
@@ -177,6 +188,17 @@ try {
   await click("Обновить");
   await dialog.getByText(/Обновление с версии/).waitFor();
   assert.deepEqual(updated, {update_id:"bridge-hello"});
+  await click("Закрыть");
+  await click("Добавить из GitHub");
+  await dialog.getByLabel("Публичный репозиторий").fill(collection + "-demo");
+  await click("Разобрать ссылку");
+  await click("Посмотреть план");
+  await dialog.getByLabel(/Я доверяю автору/).check();
+  await click("Озвучить код");
+  await dialog.getByLabel(/Три цифры/).fill("123");
+  await click("Установить");
+  await click("Готово");
+  assert.deepEqual(confirmed, {challenge_id:"ticket", code:"123"});
   assert.deepEqual(errors, []);
   console.log("Extensions panel checks passed");
 } finally {

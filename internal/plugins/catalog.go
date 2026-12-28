@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -60,6 +61,19 @@ func bundledSource(dir string) (Source, error) {
 		Manifest: m, Raw: data, Target: target, Artifact: a,
 		Pin: Pin{Repository: "builtin/" + m.ID, Tag: "v" + m.Version, ManifestSHA256: digestOf(data)},
 	}, nil
+}
+
+// IsBundled checks the actual package, including installed snapshots that
+// no longer carry Raw. A GitHub owner can also be named "builtin".
+func (c *Catalog) IsBundled(pkg Package) bool {
+	dir, ok := c.bundled[pkg.Manifest.ID]
+	if !pkg.Catalog || !ok {
+		return false
+	}
+	want, err := bundledSource(dir)
+	return err == nil && pkg.Pin == want.Pin && pkg.Target == want.Target &&
+		pkg.Artifact == want.Artifact && reflect.DeepEqual(pkg.Manifest, want.Manifest) &&
+		(pkg.Raw == nil || bytes.Equal(pkg.Raw, want.Raw))
 }
 
 func copyBundled(dir string, a Artifact, w io.Writer) error {
