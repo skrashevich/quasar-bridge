@@ -98,7 +98,11 @@ func (p *pluginPanel) inventory(token string) any {
 	return map[string]any{"csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
 }
 func (p *pluginPanel) catalog() any {
-	return map[string]any{"entries": p.store.Catalog.List(), "status": p.store.Catalog.Status()}
+	c := p.store.Catalog
+	return map[string]any{
+		"entries": c.List(), "status": c.Status(),
+		"refresh_due": c.RefreshDue(), "default_catalog": c.IsDefault(),
+	}
 }
 
 func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {

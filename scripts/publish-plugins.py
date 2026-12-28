@@ -2,9 +2,11 @@
 """Build first-party plugins. Only the publish subcommand writes to GitHub."""
 import argparse
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +32,8 @@ def sha(path):
 
 
 def build():
+    if set(OFFICIAL) & {p.stem for p in (CATALOG / "entries").glob("*.json")}:
+        raise ValueError("A community entry uses a first-party plugin ID")
     DIST.mkdir(parents=True)
     for plugin, example in OFFICIAL.items():
         print(f"Building {plugin}", flush=True)
@@ -74,6 +78,8 @@ def release(plugin, commit, previous):
     directory = DIST / plugin
     manifest = json.loads((directory / "plugin.json").read_text())
     tag = f"{plugin}-v{manifest['version']}"
+    if previous and tuple(map(int, manifest["version"].split("."))) < tuple(map(int, previous["version"].split("."))):
+        raise ValueError(f"{tag} is older than the catalog version")
     print(f"Checking {tag}", flush=True)
     stamp = f"<!-- plugin-source {source_digest(OFFICIAL[plugin])} -->"
     # Never overwrite a published version, even on a retry or a scheduled refresh.
@@ -87,7 +93,7 @@ def release(plugin, commit, previous):
         run("gh", "release", "create", tag, "-R", REPO, "--target", commit, "--latest=false",
             "--title", f"{manifest['name']} · {manifest['version']}", "--notes", notes,
             *sorted(directory.iterdir()))
-    meta = json.loads(output(*query))
+    meta = json.loads(output(*query) if result.returncode else result.stdout)
     if meta["isDraft"] or meta["isPrerelease"]:
         raise ValueError(f"{tag} is not a stable release")
     if stamp not in meta["body"]:
@@ -108,6 +114,28 @@ def release(plugin, commit, previous):
     elif digest != sha(directory / "plugin.json"):
         raise ValueError(f"{tag} manifest upload failed")
     return {"repository": REPO, "tag": tag, "manifest_sha256": digest}
+
+
+def readme(index, commit):
+    def label(text):
+        # Titles and descriptions from community manifests are plain text.
+        return re.sub(r"([\\|`*_\[\]~@])", r"\\\1", html.escape(text))
+
+    root = f"https://github.com/{REPO}/blob/{commit}"
+    lines = [
+        "# Расширения Quasar Bridge", "",
+        "В веб-панели откройте **Расширения → Каталог**, выберите **Подробнее** и подтвердите установку. "
+        "На колонку загружается только программа для её архитектуры.", "",
+        "**Программы работают с правами Bridge.** Устанавливайте расширения только из источников, которым доверяете.", "",
+        f"[Установка и обновление]({root}/docs/plugins.md) · [Предложить расширение]({root}/plugins/catalog/README.md) · "
+        "[Индекс JSON](catalog.json)", "",
+        "| Расширение | Описание | Выпуск |",
+        "| --- | --- | --- |",
+    ]
+    for card in index["entries"]:
+        link = f"https://github.com/{card['repository']}/releases/tag/{card['tag']}"
+        lines.append(f"| {label(card['name'])} | {label(card['summary'])} | [{card['version']}]({link}) |")
+    return "\n".join(lines) + "\n"
 
 
 def publish():
@@ -142,7 +170,8 @@ def publish():
                 {r["sha256"] for r in index["revocations"]}):
             raise ValueError("Catalog rollback or removed revocation")
         path.write_text(json.dumps(index, indent=2, ensure_ascii=False) + "\n")
-        git("add", "catalog.json")
+        (checkout / "README.md").write_text(readme(index, commit))
+        git("add", "catalog.json", "README.md")
         if os.getenv("GITHUB_ACTIONS"):
             git("config", "user.name", "github-actions[bot]")
             git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")

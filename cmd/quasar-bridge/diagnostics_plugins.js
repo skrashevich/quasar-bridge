@@ -52,8 +52,9 @@ const plugins = (() => {
   function catalogEntry(source) {
     if (!source.catalog) return;
     return catalog?.entries?.find(card => card.id === source.manifest.id &&
-      card.repository === source.pin.repository && card.repository_id === source.pin.repository_id &&
-      card.owner_id === source.pin.owner_id);
+      ((isBuiltin(source.pin) && catalog.default_catalog) ||
+       (card.repository === source.pin.repository && card.repository_id === source.pin.repository_id &&
+        card.owner_id === source.pin.owner_id)));
   }
 
   function reviewNote(card) {
@@ -183,16 +184,23 @@ const plugins = (() => {
       const entries = await api(refresh ? "refresh" : "catalog", refresh ? {} : undefined);
       if (number !== loadNumber) return;
       catalog = entries;
-      if (!refresh && !installedTab && entries.refresh_due) {
+      if (!refresh && !installedTab && entries.refresh_due && state.page === "plugins") {
+        syncPanels(inventory);
         // Show the last known catalog immediately, even when GitHub is offline.
         render();
         byId("plugin-cards").inert = false;
         byId("plugin-add").disabled = byId("plugin-files").disabled = false;
         message("plugin-message", "Обновляем каталог…");
-        const updated = await api("refresh", {});
-        if (number !== loadNumber) return;
-        catalog = updated;
-        refresh = true;
+        try {
+          const updated = await api("refresh", {});
+          if (number !== loadNumber) return;
+          catalog = updated;
+          refresh = true;
+        } catch (error) {
+          if (number !== loadNumber) return;
+          message("plugin-message", "Не удалось обновить каталог. Показываем сохранённые расширения. " + error.message, true);
+          return;
+        }
       }
       // A refresh can revoke installed packages and change the routing revision.
       if (refresh) {
@@ -200,7 +208,7 @@ const plugins = (() => {
         if (number !== loadNumber) return;
         inventory = latest;
       }
-      syncPanels(inventory);
+      if (state.page === "plugins") syncPanels(inventory);
       if (settingsFor && state.page === "plugins") {
         const item = inventory.installed.find(i => i.source.manifest.id === settingsFor);
         settingsFor = undefined;
@@ -934,5 +942,11 @@ const plugins = (() => {
     byId("plugin-dialog").addEventListener("cancel", event => { event.preventDefault(); close(); });
   }
 
-  return {setup, close, load, showCommands, discoverPanels, showPanel};
+  function summaryText() {
+    if (!inventory) return "—";
+    const installed = inventory.installed || [];
+    return installed.length ? "Включено " + installed.filter(i => i.enabled && !i.problem).length + " из " + installed.length : "Нет установленных";
+  }
+
+  return {setup, close, load, showCommands, discoverPanels, showPanel, summaryText};
 })();

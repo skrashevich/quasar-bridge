@@ -13,12 +13,6 @@ import (
 
 // Automatic migration can only use the project's own release, never a
 // configurable catalog or an arbitrary repository claiming the airplay ID.
-const (
-	bridgeRepository   = "skrashevich/quasar-bridge"
-	bridgeRepositoryID = 1433549623
-	bridgeOwnerID      = 15078499
-)
-
 func (s *Store) AirPlayPackage(ctx context.Context, version, source string) (Package, io.ReadCloser, error) {
 	invalid := errors.New("неверный источник или версия службы AirPlay")
 	if source == "release" {
@@ -30,7 +24,7 @@ func (s *Store) AirPlayPackage(ctx context.Context, version, source string) (Pac
 		if err != nil {
 			return Package{}, nil, err
 		}
-		if src.Pin.RepositoryID != bridgeRepositoryID || src.Pin.OwnerID != bridgeOwnerID || !isReceiver(src.Manifest) || src.Pin.Tag != "v"+src.Manifest.Version {
+		if !officialSource(src.Pin.Repository, src.Pin.RepositoryID, src.Pin.OwnerID) || !isReceiver(src.Manifest) || src.Pin.Tag != "v"+src.Manifest.Version {
 			return Package{}, nil, invalid
 		}
 		return Package{Source: src}, nil, nil
