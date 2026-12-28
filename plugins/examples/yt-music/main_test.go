@@ -6,23 +6,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-func fakePanel(t *testing.T, handler http.HandlerFunc) string {
+func fakePanel(t *testing.T, handler http.HandlerFunc) *panel {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	file := filepath.Join(t.TempDir(), "config.json")
-	port := server.Listener.Addr().(*net.TCPAddr).Port
-	if err := os.WriteFile(file, fmt.Appendf(nil, `{"port":%d}`, port), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return file
+	return localPanel(server.Listener.Addr().(*net.TCPAddr).Port)
 }
 
 const playing = `{"state":{"status":"playing","index":0,"queue":[{"title":"Тест","artists":"Группа"}]}}`
@@ -66,8 +59,7 @@ func TestActions(t *testing.T) {
 				}
 				fmt.Fprint(w, playing)
 			})
-			input := fmt.Sprintf(`{"version":1,"text":%q,"source":"rule"}`, tc.text)
-			got, err := run(tc.action, strings.NewReader(input), config)
+			got, err := config.execute(tc.action, tc.text, "")
 			if err != nil || got != tc.answer || (gets.Load() > 0) != tc.read || gets.Load() > 1 || (posts.Load() > 0) != (tc.post.Action != "") || posts.Load() > 1 {
 				t.Fatalf("reply %q, %v, GET %d POST %d", got, err, gets.Load(), posts.Load())
 			}
@@ -100,7 +92,7 @@ func TestPlayerFailures(t *testing.T) {
 				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			})
-			answer, err := run(tc.action, strings.NewReader(`{"version":1}`), config)
+			answer, err := config.execute(tc.action, "", "")
 			if err != nil || !strings.Contains(answer, tc.want) || calls.Load() != 1 {
 				t.Errorf("got %q, %v, calls %d", answer, err, calls.Load())
 			}
@@ -111,21 +103,62 @@ func TestPlayerFailures(t *testing.T) {
 func TestInvalidInputNeverReachesPlayer(t *testing.T) {
 	config := fakePanel(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
 	for _, text := range []string{"Ютуб включи", "Нечто другое", "Ютуб включить что-то", "Ютуб включи " + strings.Repeat("я", 501)} {
-		answer, err := run("play", strings.NewReader(fmt.Sprintf(`{"version":1,"text":%q}`, text)), config)
+		answer, err := config.execute("play", text, "")
 		if err != nil || answer == "" {
 			t.Fatal(answer, err)
 		}
 	}
-	if _, err := run("unsupported", strings.NewReader(`{"version":1}`), config); err == nil {
+	if _, err := config.execute("unsupported", "", ""); err == nil {
 		t.Error("unknown action")
 	}
-	if _, err := run("stop", strings.NewReader(`{"version":2}`), config); err == nil {
-		t.Error("unknown protocol")
-	}
-	if err := os.WriteFile(config, []byte(`{"port":65536}`), 0600); err != nil {
+}
+
+func TestServiceSession(t *testing.T) {
+	var posts atomic.Int32
+	p := fakePanel(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/state":
+		case "POST /api/command":
+			expected := []command{{Action: "play", Query: "Новый трек"}, {Action: "pause"}, {Action: "stop"}}
+			var cmd command
+			n := int(posts.Add(1)) - 1
+			if err := json.UnmarshalRead(r.Body, &cmd); err != nil || n >= len(expected) || cmd != expected[n] {
+				t.Error(n, cmd, err)
+			}
+		default:
+			t.Error(r.Method, r.URL.Path)
+		}
+		fmt.Fprint(w, `{"state":{"status":"paused","index":0,"queue":[{"title":"Тест"},{"title":"Дальше"}]}}`)
+	})
+	input := fmt.Sprintf(`{"method":"start","config":{"port":%s}}
+{"method":"play","text":"Сыграй мне Новый трек","context":{"prefix":"сыграй мне"}}
+{"method":"status"}
+{"method":"queue"}
+{"method":"media","args":{"action":"pause"}}
+{"method":"halt"}
+{"method":"stop"}
+`, strings.TrimPrefix(p.origin, "http://127.0.0.1:"))
+	var out strings.Builder
+	if err := serve(strings.NewReader(input), &out); err != nil {
 		t.Fatal(err)
 	}
-	if answer, err := run("pause", strings.NewReader(`{"version":1}`), config); err != nil || !strings.Contains(answer, "порт") {
-		t.Error(answer, err)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 7 || posts.Load() != 3 {
+		t.Fatal(lines, posts.Load())
+	}
+	for i, line := range lines {
+		var res response
+		if err := json.Unmarshal([]byte(line), &res); err != nil || res.Error != "" {
+			t.Fatal(i, res, err)
+		}
+		if (res.Status["state"] == "stopped") != (i == 6) {
+			t.Fatal(i, res)
+		}
+		if i == 2 && (res.Status["playback_state"] != "paused" || res.Status["connected"] != true || res.Status["position"] != "1 из 2") {
+			t.Fatal(res)
+		}
+		if i == 3 && !strings.Contains(res.Message, "Дальше") {
+			t.Fatal(res)
+		}
 	}
 }

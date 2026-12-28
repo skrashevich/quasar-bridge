@@ -15,9 +15,7 @@ import (
 func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 	t.Helper()
 	edit := Edit{Operation: "install", ID: pkg.Manifest.ID, Generation: s.State().Generation}
-	for name, a := range pkg.Manifest.Actions {
-		edit.Bindings = append(edit.Bindings, Binding{Action: name, Prefixes: a.Prefixes})
-	}
+	edit.Bindings = pkg.Manifest.DefaultBindings()
 	plan, err := s.Plan(bridge.DefaultRoutingConfig(), edit, pkg)
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +23,9 @@ func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 	e := bridge.Engine{}
 	e.PublishRouting(plan.Policy)
 	for name, a := range pkg.Manifest.Actions {
+		if len(a.Prefixes) == 0 {
+			continue
+		}
 		for _, text := range append([]string{a.Example}, a.Prefixes...) {
 			if d := e.Decide(t.Context(), text); d.Command != commandID(pkg.Manifest.ID, name) {
 				t.Errorf("example %q routed to %+v", text, d)

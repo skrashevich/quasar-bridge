@@ -23,6 +23,11 @@ const (
 )
 
 type Manifest struct {
+	Autostart           bool                `json:"autostart,omitzero"`
+	Context             bool                `json:"context,omitzero"`
+	Events              []string            `json:"events,omitempty"`
+	Providers           []string            `json:"providers,omitempty"`
+	Playback            bool                `json:"playback,omitzero"`
 	Service             string              `json:"service,omitempty"`
 	Panel               *Panel              `json:"panel,omitempty"`
 	Media               bool                `json:"media,omitzero"`
@@ -64,7 +69,7 @@ type Action struct {
 type Setting struct {
 	Type    string   `json:"type"`
 	Label   string   `json:"label"`
-	Default any      `json:"default"`
+	Default any      `json:"default,omitzero"`
 	Options []string `json:"options,omitempty"`
 }
 
@@ -104,7 +109,7 @@ func checkManifestJSON(raw []byte) error {
 		return errors.New("plugin.json exceeds 64 KiB")
 	}
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
-	storage := false
+	storage, service, requiresService := false, false, false
 	for {
 		tok, err := dec.ReadToken()
 		if err == io.EOF {
@@ -117,12 +122,18 @@ func checkManifestJSON(raw []byte) error {
 		case 'n':
 			return errors.New("null in plugin.json")
 		case 't', 'f':
-			if dec.StackPointer() == "/uses/storage" {
+			switch dec.StackPointer() {
+			case "/uses/storage":
 				storage = true
+			case "/autostart", "/playback", "/media":
+				requiresService = true
 			}
 		case '"':
-			if dec.StackPointer() == "/service" && tok.String() == "" {
-				return errors.New("empty plugin service")
+			if dec.StackPointer() == "/service" {
+				if tok.String() == "" {
+					return errors.New("empty plugin service")
+				}
+				service = true
 			}
 			// Instructions may span lines. Keep the original text for display.
 			if dec.StackPointer() == "/install_instructions" && !label(strings.ReplaceAll(tok.String(), "\n", " "), 2048) {
@@ -136,6 +147,9 @@ func checkManifestJSON(raw []byte) error {
 				return errors.New("timeout_ms must be positive")
 			}
 		}
+	}
+	if requiresService && !service {
+		return errors.New("media, playback and autostart require a service")
 	}
 	if !storage {
 		return errors.New("missing uses.storage")
@@ -198,6 +212,13 @@ func ParseManifest(raw []byte) (Manifest, error) {
 		}
 	}
 	for key, s := range m.Settings {
+		if s.Type == "secret" {
+			if s.Default != nil && s.Default != "" {
+				return Manifest{}, errors.New("secret defaults must be empty")
+			}
+			s.Default = ""
+			m.Settings[key] = s
+		}
 		if !settingIDRE.MatchString(key) || !label(s.Label, 80) || (s.Type == "choice") != (s.Options != nil) ||
 			s.Options != nil && (len(s.Options) < 1 || len(s.Options) > 20) {
 			return Manifest{}, errors.New("invalid plugin setting")
@@ -264,6 +285,9 @@ func (s Setting) accepts(v any) bool {
 	case "choice":
 		value, ok := v.(string)
 		return ok && slices.Contains(s.Options, value)
+	case "secret":
+		value, ok := v.(string)
+		return ok && len(value) <= 4096 && validText(value, 4096)
 	case "string":
 		value, ok := v.(string)
 		return ok && validText(value, 256)

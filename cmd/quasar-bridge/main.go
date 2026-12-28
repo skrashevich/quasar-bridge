@@ -265,6 +265,7 @@ func main() {
 	configuration.plugins = newPluginPanel(configuration)
 	configuration.plugins.syncServices()
 	engine.Services = configuration.plugins.store
+	engine.Extensions = configuration.plugins.store
 	var airPlay *airPlayControl
 	cleanupServices := sync.OnceFunc(func() { stop(); configuration.plugins.store.CloseServices() })
 	defer cleanupServices()
@@ -359,6 +360,9 @@ func main() {
 		data, _ := json.Marshal(r)
 		fmt.Println(string(data))
 		return
+	}
+	if cfg.Mode == "hybrid" {
+		configuration.plugins.store.EnableBackground()
 	}
 	// Also cover manual binary replacements. Packaged upgrades have already
 	// migrated before stopping the old service. Never block readiness on GitHub.

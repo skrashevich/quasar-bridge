@@ -68,7 +68,7 @@ func (n *Native) hasSilentPlayback(p *nativeRequest) bool {
 	return p.silentPlaybackLocked()
 }
 func (p *nativeRequest) silentPlaybackLocked() bool {
-	return p.soundDirective != nil && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
+	return p.soundDirective != nil && p.soundRequest != nil && !p.soundRequest.AfterSpeech && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
 }
 
 func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {
@@ -88,6 +88,9 @@ func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {
 			return nil, errors.New("invalid sound URL")
 		}
 		format, kind := "MP3", "Track"
+		if request.Live {
+			kind = "FmRadio"
+		}
 		if strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {
 			format, kind = "HLS", "FmRadio"
 		}

@@ -403,6 +403,11 @@ const plugins = (() => {
   function setting(spec, value = spec.default) {
     const node = element(spec.type === "choice" ? "select" : "input");
     switch (spec.type) {
+      case "secret":
+        node.type = "password";
+        node.autocomplete = "new-password";
+        node.maxLength = 4096;
+        break;
       case "choice":
         for (const option of spec.options) node.append(new Option(option, option));
         node.value = value;
@@ -499,16 +504,33 @@ const plugins = (() => {
     return row;
   }
 
+  const eventLabels = {
+    "listening.started": "Начало прослушивания", "listening.finished": "Конец прослушивания",
+    "speech.started": "Начало ответа", "speech.finished": "Конец ответа", "media.changed": "Состояние плеера изменилось"
+  };
+  const providerLabels = {
+    llm: "Модель — получает диалог и список инструментов, может вызывать их",
+    tts: "Озвучивание — получает текст ответа",
+    memory: "Память — получает вопросы и ответы, может сохранять их"
+  };
+
   function configure(operation, source, sourceID, previous, back) {
     const m = source.manifest;
     const settings = new Map();
+    const clearSecrets = new Map();
+    const grants = {events: [], providers: []};
     const rules = group("plugin-stack");
     const tools = new Map();
     const editor = form(() => {
-      const values = Array.from(settings, ([id, input]) => [id,
-        input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]);
+      const values = [];
+      for (const [id, input] of settings) {
+        if (input.type === "password" && !input.value && !clearSecrets.get(id)?.checked) continue;
+        values.push([id, input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]);
+      }
+      const selected = key => grants[key].filter(([, input]) => input.checked).map(([id]) => id);
       const bindings = Array.from(rules.children).flatMap(row => row.readBinding());
-      review(operation, m.id, reopen, {source_id: sourceID, settings: Object.fromEntries(values), bindings, disabled_tools: [...tools].filter(([, input]) => !input.checked).map(([id]) => id)});
+      review(operation, m.id, reopen, {source_id: sourceID, autostart: !!grants.autostart?.checked,
+        context: !!grants.context?.checked, events: selected("events"), providers: selected("providers"), settings: Object.fromEntries(values), bindings, disabled_tools: [...tools].filter(([, input]) => !input.checked).map(([id]) => id)});
     });
     const reopen = () => show(m.name, editor);
     editor.append(sourceDetails(source, operation));
@@ -518,8 +540,27 @@ const plugins = (() => {
       configure: "Проверить изменения"
     };
     if (m.service) {
-      editor.append(note("Фоновая служба. При изменении настроек работающий процесс остановится. Вы сможете запустить его снова."));
+      editor.append(note("Фоновая служба. Изменение настроек остановит текущий процесс. Если включён автозапуск, служба запустится снова."));
       if (m.panel) editor.append(note("Раздел панели — " + m.panel.title));
+    }
+    if (m.media) editor.append(note("Активный плеер сможет принимать общие команды вроде «пауза» и «дальше»."));
+    if (m.playback) editor.append(note("Расширение может запускать аудио по ссылке на колонке во время ответа."));
+    const option = (label, checked) => {
+      const input = element("input");
+      input.type = "checkbox";
+      input.checked = !!checked;
+      editor.append(field(label, input));
+      return input;
+    };
+    if (m.autostart) grants.autostart = option("Запускать вместе с Bridge", previous ? previous.autostart : true);
+    if (m.context) grants.context = option("Передавать контекст запроса — источник, идентификаторы, обращение и начало фразы", previous?.context);
+    if (m.events?.length) {
+      editor.append(element("h3", "", "События без текста запросов"));
+      for (const id of m.events) grants.events.push([id, option(eventLabels[id], previous?.events?.includes(id))]);
+    }
+    if (m.providers?.length) {
+      editor.append(element("h3", "", "Участие в диалоге"), note("Для каждой роли можно включить одно расширение. Разрешайте доступ только доверенным разработчикам."));
+      for (const id of m.providers) grants.providers.push([id, option(providerLabels[id], previous?.providers?.includes(id))]);
     }
     if (operation === "update") {
       const old = previous.source.manifest;
@@ -528,12 +569,18 @@ const plugins = (() => {
         "Новые действия выключены." + (lost.length ? " Больше недоступны — " + lost.join(", ") + "." : "")));
     }
     if (Object.keys(m.settings || {}).length) {
-      editor.append(element("h3", "", "Настройки"), note("Значения хранятся открыто. Не вводите пароли и ключи доступа."));
+      editor.append(element("h3", "", "Настройки"), note("Секретные поля скрыты после сохранения. На устройстве настройки хранятся без шифрования и доступны коду расширений."));
       for (const [id, spec] of Object.entries(m.settings)) {
         const value = Object.hasOwn(previous?.settings || {}, id) ? previous.settings[id] : spec.default;
         const input = setting(spec, value);
         settings.set(id, input);
         editor.append(field(spec.label, input));
+        if (spec.type === "secret" && previous?.secret_set?.[id]) {
+          input.placeholder = "Задано. Оставьте пустым, чтобы сохранить";
+          const clear = option("Удалить сохранённое значение поля «" + spec.label + "»", false);
+          clear.addEventListener("change", () => { input.value = ""; input.disabled = clear.checked; });
+          clearSecrets.set(id, clear);
+        }
       }
     }
     editor.append(element("h3", "", "Действия и фразы"),
@@ -569,6 +616,13 @@ const plugins = (() => {
     const info = group("plugin-stack");
     const settings = Object.entries(item.settings || {}).map(([id, value]) =>
       (Object.hasOwn(m.settings || {}, id) ? m.settings[id].label : id) + " — " + (typeof value === "boolean" ? value ? "да" : "нет" : JSON.stringify(value)));
+    for (const [id, set] of Object.entries(item.secret_set || {})) settings.push(m.settings[id].label + (set ? " — задано" : " — не задано"));
+    if (m.autostart) settings.push(item.autostart ? "Автозапуск включён" : "Автозапуск выключен");
+    if (item.context) settings.push("Передавать контекст запроса");
+    if (m.playback) settings.push("Воспроизведение аудио по ссылке");
+    if (m.media) settings.push("Управление активным плеером");
+    for (const id of item.events || []) settings.push(eventLabels[id]);
+    for (const id of item.providers || []) settings.push(providerLabels[id]);
     if (settings.length) info.append(element("p", "plugin-value", settings.join("\n")));
     for (const b of item.bindings || []) {
       const action = Object.hasOwn(m.actions || {}, b.action) ? m.actions[b.action] : {title: b.action};

@@ -7,7 +7,9 @@ import { chromium } from "playwright";
 const assets = new URL("../../cmd/quasar-bridge/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("../../plugins/template/sh/plugin.json", import.meta.url)));
 const ytMusic = JSON.parse(await readFile(new URL("../../plugins/examples/yt-music/plugin.base.json", import.meta.url)));
+manifest.context = true;
 manifest.settings = {
+  token: {type:"secret", label:"Ключ сервиса"},
   constructor: {type:"string", label:"Метка", default:"Без метки"},
   enabled: {type:"boolean", label:"Показывать имя", default:true},
   who: {type:"string", label:"Имя", default:"Гость"},
@@ -20,7 +22,7 @@ const source = {manifest, target:"linux-sh", artifact:manifest.artifacts["linux-
   pin:{repository:"builtin/bridge-hello", tag:"v1.0.0", manifest_sha256:"a".repeat(64)}};
 const catalog = {entries:[{...manifest, repository:source.pin.repository, targets:["linux-sh"], review:"Сборка проверена", pr:77}], status:"Встроенный пример"};
 const inventory = {csrf_token:"session", uid:0, installed:[], generation:1, routing_revision:"v1", free_bytes:1048576};
-let plan, challenge, applied, confirmed, polls = 0, cancels = 0;
+let lastEdit, plan, challenge, applied, confirmed, polls = 0, cancels = 0;
 const collection = "acme/collection";
 const base = "https://github.com/" + collection;
 const commit = "b".repeat(40);
@@ -66,8 +68,11 @@ try {
       case "api/plugins/plan":
         assert.equal(body.routing_revision, inventory.routing_revision);
         assert.equal(body.generation, inventory.generation);
+        lastEdit = structuredClone(body);
+        const secret_set = {token: body.settings?.token === undefined ? Boolean(inventory.installed[0]?.secret_set?.token) : !!body.settings.token};
+        if (body.settings) delete body.settings.token;
         plan = {plan_id:"plan", confirmation:source.catalog ? "web" : "voice", operation:body.operation, installation:{source, enabled:true,
-          bindings:body.bindings, settings:body.settings}, free_bytes:inventory.free_bytes, warnings:[]};
+          bindings:body.bindings, settings:body.settings, secret_set, context:body.context}, free_bytes:inventory.free_bytes, warnings:[]};
         return reply(plan);
       case "api/plugins/preview":
         assert.equal(body.plan_id, plan.plan_id);
@@ -153,6 +158,8 @@ try {
   await checkInstructions();
   await dialog.getByLabel("Имя", {exact:true}).fill("Алиса");
   await dialog.getByLabel("Показывать имя").uncheck();
+  await dialog.getByLabel("Ключ сервиса", {exact:true}).fill("test-config-secret");
+  await dialog.getByLabel(/Передавать контекст/).check();
   await dialog.getByLabel("Стиль").selectOption("Подробно");
   await dialog.getByLabel("Повторов").fill("3");
   await dialog.getByLabel(/Разрешить выбор моделью/).first().check();
@@ -164,6 +171,10 @@ try {
   await click("Проверить маршрут");
   await dialog.getByText(/p.bridge-hello.hello/).waitFor();
   assert.equal(cancels, 1);
+  assert.equal(lastEdit.settings.token, "test-config-secret");
+  assert.equal(lastEdit.context, true);
+  assert.ok(!(await dialog.innerText()).includes("test-config-secret"));
+  await dialog.getByText(/Ключ сервиса — задано/).waitFor();
   assert.equal(plan.installation.bindings[0].action, "bye");
   assert.equal(plan.installation.bindings[1].classifier_hint, manifest.actions.hello.classifier_hint);
   assert.deepEqual(plan.installation.settings, {constructor:"Без метки", enabled:false, who:"Алиса", count:3, mode:"Подробно"});
@@ -195,6 +206,8 @@ try {
   await click("Проверить перед обновлением");
   await dialog.getByLabel(/Я доверяю этой версии/).waitFor();
   assert.equal(plan.operation, "update");
+  assert.ok(!Object.hasOwn(lastEdit.settings, "token"));
+  assert.equal(lastEdit.context, true);
   assert.equal(await instructions.first().locator(".plugin-value").innerText(), manifest.install_instructions);
   assert.deepEqual(plan.installation.bindings, inventory.installed[0].bindings);
   assert.deepEqual(plan.installation.settings, inventory.installed[0].settings);
@@ -203,8 +216,11 @@ try {
   await click("Настройки");
   await dialog.getByRole("button", {name:"Проверить изменения"}).waitFor();
   await fits();
+  assert.equal(await dialog.getByLabel("Ключ сервиса", {exact:true}).inputValue(), "");
+  await dialog.getByLabel(/Удалить сохранённое значение/).check();
   await click("Проверить изменения");
   await dialog.getByRole("button", {name:"Сохранить настройки"}).waitFor();
+  assert.equal(lastEdit.settings.token, "");
   assert.equal(plan.operation, "configure");
   await click("Закрыть");
   await click("Управление");

@@ -1,14 +1,10 @@
 // Adapted from Artem-Babich/quasar-bridge, internal/ytmusic/player.go
-// (Apache-2.0, see NOTICE). The plugin handles explicit actions instead of
-// owning the Bridge playback channel or calling the language model.
+// (Apache-2.0, see NOTICE). One service instance talks to the local player.
 package main
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -17,42 +13,21 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
+	if err := serve(os.Stdin, os.Stdout); err != nil {
 		os.Exit(1)
 	}
-	answer, err := run(os.Args[1], os.Stdin, os.Getenv("QUASAR_PLUGIN_CONFIG"))
-	if err != nil {
-		os.Exit(1)
-	}
-	fmt.Println(answer)
 }
 
-func run(action string, input io.Reader, config string) (string, error) {
-	var request struct {
-		Version int    `json:"version"`
-		Text    string `json:"text"`
-	}
-	if json.UnmarshalRead(input, &request) != nil || request.Version != 1 {
-		return "", errors.New("invalid input")
-	}
-	settings := struct {
-		Port int `json:"port"`
-	}{Port: 24721}
-	if config != "" {
-		data, err := os.ReadFile(config)
-		if err != nil || json.Unmarshal(data, &settings) != nil {
-			return "", errors.New("invalid settings")
-		}
-	}
-	if settings.Port < 1 || settings.Port > 65535 {
-		return "Укажите порт плеера от 1 до 65535.", nil
-	}
-	p := localPanel(settings.Port)
+func (p *panel) execute(action, text, query string) (string, error) {
+	p.last = state{}
 	timeout := 8 * time.Second
 	cmd := command{Action: action}
 	switch action {
 	case "play":
-		cmd.Query = searchText(request.Text)
+		cmd.Query = strings.TrimSpace(query)
+		if cmd.Query == "" {
+			cmd.Query = searchText(text)
+		}
 		if cmd.Query == "" {
 			return "Скажите «Ютуб включи» и название.", nil
 		}
@@ -68,7 +43,7 @@ func run(action string, input io.Reader, config string) (string, error) {
 	case "restart":
 		// The panel uses seek with no position to return to the beginning.
 		cmd.Action = "seek"
-	case "what", "pause", "stop", "next", "previous", "resume":
+	case "queue", "what", "pause", "stop", "next", "previous", "resume":
 	default:
 		return "", errors.New("unknown action")
 	}
@@ -76,10 +51,13 @@ func run(action string, input io.Reader, config string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	switch action {
-	case "what", "next", "previous", "resume", "restart":
+	case "queue", "what", "next", "previous", "resume", "restart":
 		s, err := p.current(ctx)
 		if err != nil {
 			return failureText(err), nil
+		}
+		if action == "queue" {
+			return queueText(s), nil
 		}
 		if action == "resume" {
 			if len(s.Queue) == 0 {
@@ -112,7 +90,7 @@ func run(action string, input io.Reader, config string) (string, error) {
 	return "Хорошо.", nil
 }
 
-// Protocol v1 passes the entire utterance, including the user's prefix.
+// With context disabled only the default prefixes are known.
 // Keep punctuation inside the query and avoid guessing an unfamiliar prefix.
 func searchText(text string) string {
 	words := strings.Fields(text)

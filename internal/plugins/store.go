@@ -50,7 +50,17 @@ type Binding struct {
 	Prefixes       []string       `json:"prefixes"`
 	ClassifierHint string         `json:"classifier_hint"`
 }
+type Grants struct {
+	Autostart bool     `json:"autostart,omitzero"`
+	Context   bool     `json:"context,omitzero"`
+	Events    []string `json:"events,omitempty"`
+	Providers []string `json:"providers,omitempty"`
+}
 type Snapshot struct {
+	Grants
+	SecretSet     map[string]bool `json:"secret_set,omitempty"`
+	SettingsRef   string          `json:"settings_ref,omitempty"`
+	secrets       map[string]any
 	DisabledTools []string       `json:"disabled_tools,omitempty"`
 	Package       Package        `json:"source"`
 	Settings      map[string]any `json:"settings"`
@@ -149,7 +159,9 @@ func (s *Store) load() error {
 			return invalid
 		}
 		seen[id], instances[item.Instance] = true, true
-		if err := s.verify(item.Snapshot, item.Instance); err != nil {
+		if err := s.loadSecrets(&item.Snapshot, item.Instance); err != nil {
+			s.broken[id] = err.Error()
+		} else if err := s.verify(item.Snapshot, item.Instance); err != nil {
 			s.broken[id] = err.Error()
 		}
 	}
@@ -163,7 +175,7 @@ func settingsBytes(cfg map[string]any) []byte {
 	return b
 }
 func (s *Store) configPath(item Installation) string {
-	return filepath.Join(s.root, "settings", item.Instance, digestOf(settingsBytes(item.Settings))+".json")
+	return filepath.Join(s.root, "settings", item.Instance, item.settingsID()+".json")
 }
 func (s *Store) release(p Package) string {
 	return filepath.Join(s.root, "releases", p.Manifest.ID, p.Pin.ManifestSHA256, p.Target)
@@ -201,7 +213,7 @@ func (s *Store) verify(snap Snapshot, instance string) error {
 		return err
 	}
 	cfg, _, err := localfile.Read(s.configPath(Installation{Instance: instance, Snapshot: snap}), localfile.NoFollow, 128<<10)
-	if err != nil || !bytes.Equal(cfg, settingsBytes(snap.Settings)) {
+	if err != nil || !bytes.Equal(cfg, settingsBytes(snap.runtimeSettings())) {
 		return invalid
 	}
 	return checkFile(filepath.Join(dir, "run"), target, artifact)
@@ -332,7 +344,7 @@ func (s *Store) prepare(item Installation, stage string) error {
 	if err := os.MkdirAll(filepath.Dir(cfg), 0700); err != nil {
 		return err
 	}
-	if err := atomicFile(cfg, settingsBytes(item.Settings), 0600); err != nil {
+	if err := atomicFile(cfg, settingsBytes(item.runtimeSettings()), 0600); err != nil {
 		return err
 	}
 	return s.verify(item.Snapshot, item.Instance)

@@ -50,6 +50,7 @@ func (e *panelError) Error() string {
 }
 
 type panel struct {
+	last   state
 	origin string
 	client http.Client
 }
@@ -106,5 +107,6 @@ func (p *panel) do(req *http.Request) (state, error) {
 	if err != nil || r.State == nil {
 		return state{}, errors.New("invalid ytm-alice reply")
 	}
+	p.last = *r.State
 	return *r.State, nil
 }

@@ -17,6 +17,7 @@ var errRevoked = errors.New("Эта версия расширения отозв
 var ErrChanged = errors.New("Состояние расширений изменилось. Откройте план заново.")
 
 type Edit struct {
+	Grants
 	DisabledTools   []string       `json:"disabled_tools,omitempty"`
 	Operation       string         `json:"operation"`
 	ID              string         `json:"id"`
@@ -39,7 +40,11 @@ func (p *Plan) Downloads() bool { return p.Operation == "install" || p.Operation
 func (p *Plan) Removes() bool   { return p.Operation == "remove" || p.Operation == "purge" }
 
 func validateSnapshot(s Snapshot) error {
-	if _, err := s.Package.Manifest.ValidateSettings(s.Settings); err != nil {
+	m := s.Package.Manifest
+	if s.Autostart && !m.Autostart || s.Context && !m.Context || !subset(s.Events, m.Events) || !subset(s.Providers, m.Providers) {
+		return errors.New("Запрошенные возможности отсутствуют в манифесте.")
+	}
+	if _, err := s.Package.Manifest.ValidateSettings(s.runtimeSettings()); err != nil {
 		return err
 	}
 	for n, id := range s.DisabledTools {
@@ -137,7 +142,8 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 		}
 		exe := filepath.Join(s.release(p), "run")
 		key := snapshotKey(i)
-		run := &bridge.PluginRun{
+		run := bridge.PluginRun{
+			Context: i.Context, Secrets: i.secretValues(),
 			Directory: filepath.Join(s.root, "data", i.Instance),
 			Settings:  s.configPath(i), Version: p.Manifest.Version,
 			Acquire: func(ctx context.Context) (context.Context, context.CancelFunc, error) {
@@ -146,17 +152,17 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 		}
 		for _, b := range i.Bindings {
 			id := commandID(p.Manifest.ID, b.Action)
-			cmd := bridge.RoutingCommand{Path: exe, Args: []string{b.Action}, TimeoutMS: p.Manifest.Actions[b.Action].TimeoutMS, Plugin: run}
+			runCopy := run
+			runCopy.Prefixes = b.Prefixes
+			cmd := bridge.RoutingCommand{Path: exe, Args: []string{b.Action}, TimeoutMS: p.Manifest.Actions[b.Action].TimeoutMS, Plugin: &runCopy}
 			if p.Target == "linux-sh" {
 				cmd.Path = "/bin/sh"
 				cmd.Args = []string{exe, b.Action}
 			}
 			if p.Manifest.Service != "" {
-				runCopy := *run
 				runCopy.Service = func(ctx context.Context, text string) (string, error) {
 					return s.voice(ctx, p.Manifest.ID, key, b, text)
 				}
-				cmd.Plugin = &runCopy
 			}
 			cfg.Commands[id] = cmd
 			if len(b.Prefixes) > 0 {
@@ -261,6 +267,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		if (prev.Package.Manifest.Service == "") != (i.Package.Manifest.Service == "") || prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
 			return nil, errors.New("Предыдущая версия несовместима.")
 		}
+		if err := s.loadSecrets(&prev, i.Instance); err != nil {
+			return nil, err
+		}
 		prev.Enabled = i.Enabled
 		i.Snapshot = prev
 		i.Previous = nil
@@ -281,11 +290,10 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		return nil, errors.New("Неизвестная операция с расширением.")
 	}
 	if p.Downloads() || e.Operation == "configure" {
-		settings, err := i.Package.Manifest.ValidateSettings(e.Settings)
-		if err != nil {
+		if err := i.setSettings(e.Settings); err != nil {
 			return nil, err
 		}
-		i.Settings = settings
+		i.Grants = e.Grants
 		i.Bindings = e.Bindings
 		i.DisabledTools = e.DisabledTools
 		if e.Operation == "install" && i.Package.Manifest.Service != "" && e.Bindings == nil {
@@ -321,9 +329,16 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 	if !p.Removes() && i.Enabled && i.Package.Manifest.Service != "" {
 		// Leave room for the host tools in providers limited to 128 functions.
 		count := 0
+		owners := map[string]string{}
 		for _, item := range p.next.Installed {
 			if !item.Enabled {
 				continue
+			}
+			for _, role := range item.Providers {
+				if owner := owners[role]; owner != "" {
+					return nil, fmt.Errorf("Сначала отключите роль %s у расширения %s.", role, owner)
+				}
+				owners[role] = item.Package.Manifest.ID
 			}
 			for key, a := range item.Package.Manifest.Actions {
 				if a.Tool != "" && !slices.Contains(item.DisabledTools, key) {

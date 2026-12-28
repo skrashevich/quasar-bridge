@@ -4,17 +4,22 @@ package sound
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
+	"unicode"
+
 	"uuid"
 )
 
 type Request struct {
-	Sound    string `json:"sound,omitempty"`
-	URL      string `json:"url,omitempty"`
-	Command  string `json:"command,omitempty"`
-	StreamID string `json:"stream_id,omitempty"`
-	Title    string `json:"title,omitempty"`
-	OffsetMS int64  `json:"offset_ms,omitzero"`
+	Live        bool   `json:"live,omitzero"`
+	AfterSpeech bool   `json:"after_speech,omitzero"`
+	Sound       string `json:"sound,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Command     string `json:"command,omitempty"`
+	StreamID    string `json:"stream_id,omitempty"`
+	Title       string `json:"title,omitempty"`
+	OffsetMS    int64  `json:"offset_ms,omitzero"`
 }
 
 type PlaybackState struct {
@@ -60,4 +65,12 @@ func Play(ctx context.Context, request Request) error {
 		return errors.New("play_sound requires a current speaker request")
 	}
 	return player(ctx, request)
+}
+
+func ValidURL(raw string) bool {
+	if raw == "" || len(raw) > 2048 || strings.Contains(raw, "#") || strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && u.Opaque == "" && !strings.ContainsFunc(u.Path, unicode.IsControl)
 }

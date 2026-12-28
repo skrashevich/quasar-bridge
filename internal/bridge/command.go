@@ -34,6 +34,9 @@ type RoutingCommand struct {
 // PluginRun is created only by the installation registry. Its callback
 // rejects stale decisions and serializes access to the plugin data directory.
 type PluginRun struct {
+	Context                      bool
+	Prefixes                     []string
+	Secrets                      []string `json:"-"`
 	Service                      func(context.Context, string) (string, error)
 	Directory, Settings, Version string
 	Acquire                      func(context.Context) (context.Context, context.CancelFunc, error)
@@ -88,13 +91,14 @@ type commandOrigin struct {
 }
 
 type commandInput struct {
-	Version     int    `json:"version"`
-	Text        string `json:"text"`
-	Command     string `json:"command"`
-	Source      string `json:"source"`
-	Rule        string `json:"rule,omitempty"`
-	SpeakerKey  string `json:"speaker_key,omitempty"`
-	WakeWordTag string `json:"wake_word_tag,omitempty"`
+	Context     *PluginContext `json:"context,omitempty"`
+	Version     int            `json:"version"`
+	Text        string         `json:"text"`
+	Command     string         `json:"command"`
+	Source      string         `json:"source"`
+	Rule        string         `json:"rule,omitempty"`
+	SpeakerKey  string         `json:"speaker_key,omitempty"`
+	WakeWordTag string         `json:"wake_word_tag,omitempty"`
 	commandOrigin
 }
 
@@ -148,6 +152,9 @@ func (c *RoutingCommand) run(ctx context.Context, text string, decision RouteDec
 		}
 		defer release()
 		ctx = runCtx
+		if plugin.Context && plugin.Service == nil {
+			inputData.Context = ContextForPlugin(ctx).WithPrefix(text, plugin.Prefixes)
+		}
 		inputData.commandOrigin, inputData.SpeakerKey, inputData.WakeWordTag = commandOrigin{}, "", ""
 	}
 	input, err := json.Marshal(inputData)
@@ -214,6 +221,11 @@ func (c *RoutingCommand) run(ctx context.Context, text string, decision RouteDec
 		}
 		log.Error("routing_command_failed", "stage", stage, "error", err)
 		return "", err
+	}
+	if c.Plugin != nil {
+		for _, token := range c.Plugin.Secrets {
+			answer = strings.ReplaceAll(answer, token, "[скрыто]")
+		}
 	}
 	log.Info("routing_command_finished")
 	return answer, nil

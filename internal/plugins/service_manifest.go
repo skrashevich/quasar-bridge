@@ -105,7 +105,23 @@ func (a Action) accepts(args map[string]any) bool {
 	return true
 }
 
+func subset(values, allowed []string) bool {
+	for n, v := range values {
+		if !slices.Contains(allowed, v) || slices.Contains(values[:n], v) {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Manifest) validateService() error {
+	if m.Service != "stdio" && (m.Autostart || m.Playback || m.Events != nil || m.Providers != nil) {
+		return errors.New("background features require a stdio service")
+	}
+	if !subset(m.Events, []string{"listening.started", "listening.finished", "speech.started", "speech.finished", "media.changed"}) ||
+		!subset(m.Providers, []string{"llm", "memory", "tts"}) {
+		return errors.New("invalid or duplicate event or provider")
+	}
 	if m.Service != "" && m.Service != "stdio" {
 		if err := legacyManifest(m); err != nil {
 			return err
@@ -122,9 +138,10 @@ func (m *Manifest) validateService() error {
 			}
 		}
 		if m.Media {
-			media, volume := m.Actions["media"], m.Actions["volume"]
-			if len(media.Parameters) != 1 || media.Parameters["action"].Type != "string" || len(volume.Parameters) != 1 || volume.Parameters["volume"].Type != "integer" {
-				return errors.New("media requires media(action) and volume(volume)")
+			media := m.Actions["media"]
+			volume, hasVolume := m.Actions["volume"]
+			if len(media.Parameters) != 1 || media.Parameters["action"].Type != "string" || hasVolume && (len(volume.Parameters) != 1 || volume.Parameters["volume"].Type != "integer") {
+				return errors.New("media requires media(action) and optionally volume(volume)")
 			}
 		}
 	}

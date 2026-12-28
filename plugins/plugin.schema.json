@@ -7,7 +7,7 @@
   "then":{"properties":{"actions":{"required":["start","status","stop"],
     "properties":{"start":{"properties":{"effect":{"const":"write"}}},"status":{"properties":{"effect":{"const":"read"}}},"stop":{"properties":{"effect":{"const":"write"}}}}}}},
   "else":{"properties":{
-    "panel":false,"media":false,"aliases":false,
+    "panel":false,"media":false,"aliases":false,"autostart":false,"events":false,"playback":false,"providers":false,
     "actions":{"minProperties":1,"additionalProperties":{"properties":{
       "tool":false,"parameters":false,"voice_arguments":false,"exact":false,"suppress_listening":false
     }}}
@@ -15,6 +15,11 @@
   "properties":{
     "service":{"const":"stdio"},
     "media":{"type":"boolean"},
+    "autostart":{"type":"boolean"},
+    "context":{"type":"boolean"},
+    "playback":{"type":"boolean"},
+    "events":{"type":"array","uniqueItems":true,"items":{"enum":["listening.started","listening.finished","speech.started","speech.finished","media.changed"]}},
+    "providers":{"type":"array","uniqueItems":true,"items":{"enum":["llm","memory","tts"]}},
     "panel":{"$ref":"#/$defs/panel"},
     "aliases":{"type":"object","maxProperties":8,"propertyNames":{"type":"string","maxLength":40,"pattern":"^\\S+$"},
       "additionalProperties":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":12,"items":{"$ref":"#/$defs/label"}}},
@@ -105,10 +110,12 @@
       }
     },
     "setting":{
-      "type":"object","additionalProperties":false,"required":["type","label","default"],
-      "properties":{"type":{"enum":["choice","boolean","string","integer"]},"label":{"$ref":"#/$defs/label"},"default":true,
+      "type":"object","additionalProperties":false,"required":["type","label"],
+      "if":{"properties":{"type":{"const":"secret"}}},"then":{"properties":{"default":{"const":""}}},"else":{"required":["default"]},
+      "properties":{"type":{"enum":["choice","boolean","string","integer","secret"]},"label":{"$ref":"#/$defs/label"},"default":true,
         "options":{"type":"array","minItems":1,"maxItems":20,"uniqueItems":true,"items":{"$ref":"#/$defs/label"}}},
       "oneOf":[
+        {"properties":{"type":{"const":"secret"},"options":false}},
         {"properties":{"type":{"const":"choice"},"default":{"$ref":"#/$defs/label"},"options":true},"required":["options"]},
         {"properties":{"type":{"const":"boolean"},"default":{"type":"boolean"},"options":false}},
         {"properties":{"type":{"const":"string"},"default":{"type":"string","maxLength":256},"options":false}},

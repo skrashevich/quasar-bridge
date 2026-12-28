@@ -293,6 +293,63 @@ async function checkPlugins(page, output, binary, config) {
     await click("Удалить с данными");
     await approve("Удалить с данными", false);
 
+    // Run the actual controller against a local player fixture. The tiny sh
+    // launcher lets the desktop test use its host architecture on macOS too.
+    const ytDir = new URL("../../plugins/examples/yt-music/", import.meta.url);
+    const yt = JSON.parse(await readFile(new URL("plugin.base.json", ytDir)));
+    const executable = path.join(path.dirname(config), "yt-music");
+    execFileSync("go", ["build", "-o", executable, "."], {cwd:ytDir});
+    const launcher = Buffer.from("#!/bin/sh\nexec '" + executable.replaceAll("'", "'\\''") + "'\n");
+    yt.artifacts = {"linux-sh":{file:"yt.sh", size:launcher.length, sha256:createHash("sha256").update(launcher).digest("hex")}};
+    const commands = [];
+    const state = {status:"stopped", index:0, queue:[]};
+    const ytm = createServer(async (req, res) => {
+      if (req.url === "/api/command" && req.method === "POST") {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const cmd = JSON.parse(Buffer.concat(chunks));
+        commands.push(cmd);
+        if (cmd.action === "play") {
+          state.queue = [{title:cmd.query}, {title:"Летний вечер"}];
+          state.status = "playing";
+        } else if (cmd.action === "pause") state.status = "paused";
+      }
+      res.end(JSON.stringify({state}));
+    });
+    try {
+      const port = await listen(ytm);
+      await click("Установить из файлов");
+      await dialog.locator("input[type=file]").setInputFiles([
+        {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(yt))},
+        {name:"yt.sh", mimeType:"text/plain", buffer:launcher}
+      ]);
+      await click("Проверить расширение");
+      assert.equal(await dialog.getByLabel("Запускать вместе с Bridge").isChecked(), true);
+      await dialog.getByLabel("Порт локальной панели ytm-alice").fill(String(port));
+      await dialog.getByLabel(/Передавать контекст/).check();
+      await click("Проверить перед установкой");
+      await approve("Установить", true);
+      await page.getByRole("link", {name:"YouTube Music", exact:true}).click();
+      const music = page.locator("#service-yt-music");
+      await music.locator('[data-field="state"]').filter({hasText:"Работает"}).waitFor();
+      await music.getByLabel("Исполнитель или трек").fill("Вечерний джаз");
+      await music.getByRole("button", {name:"Найти и включить"}).click();
+      await music.locator('[data-field="track"]').filter({hasText:"Вечерний джаз"}).waitFor();
+      await music.locator('[data-field="up_next"]').filter({hasText:"Летний вечер"}).waitFor();
+      await music.getByRole("button", {name:"Пауза"}).click();
+      await music.locator('[data-field="player"]').filter({hasText:"Пауза"}).waitFor();
+      await page.screenshot({path:path.join(output,"web-panel-yt-music.png"), animations:"disabled"});
+      await music.getByRole("button", {name:"Отключить управление"}).click();
+      await music.locator('[data-field="state"]').filter({hasText:"Остановлена"}).waitFor();
+      assert.deepEqual(commands, [{action:"play", query:"Вечерний джаз"}, {action:"pause"}]);
+      await page.getByRole("link", {name:"Расширения", exact:true}).click();
+      await click("Управление");
+      await click("Удалить с данными");
+      await approve("Удалить с данными", false);
+    } finally {
+      ytm.close();
+    }
+
     // Exercise the real AirPlay manifest without opening a receiver on the test host.
     const manifest = JSON.parse(await readFile(new URL("../../plugins/airplay/plugin.base.json", import.meta.url)));
     const program = Buffer.from(`#!/bin/sh

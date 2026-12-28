@@ -7,14 +7,15 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
+	"github.com/skrashevich/quasar-bridge/internal/sound"
 )
 
 type ServiceOptions struct {
@@ -22,12 +23,21 @@ type ServiceOptions struct {
 	Config   any // Optional compatibility settings from the host, never its entire config.
 }
 type servicePool struct {
-	mu      sync.RWMutex
-	current map[string]*service
-	options map[string]ServiceOptions
-	closed  bool
+	players     []*service
+	background  bool
+	subscribers atomic.Pointer[[]*service]
+	sequence    atomic.Uint64
+	mu          sync.RWMutex
+	current     map[string]*service
+	options     map[string]ServiceOptions
+	closed      bool
 }
 type service struct {
+	store              *Store
+	events             chan Request
+	started            bool
+	mediaState         string // serialized by lock
+	activity           atomic.Uint64
 	item               Installation
 	key                string
 	config             any
@@ -68,16 +78,23 @@ func (s *Store) SyncServices(base bridge.RoutingConfig, opts map[string]ServiceO
 		ctx, cancel := context.WithCancel(context.Background())
 		cfg := opts[m.ID].Config
 		if cfg == nil {
-			cfg = i.Settings
+			cfg = i.runtimeSettings()
 		}
-		next[m.ID] = &service{
+		next[m.ID] = &service{store: s,
 			item: i, key: key, config: cfg, exe: filepath.Join(s.release(i.Package), "run"),
 			dir: filepath.Join(s.root, "data", i.Instance), settings: s.configPath(i),
 			lifetime: ctx, cancel: cancel, lock: make(chan struct{}, 1),
 		}
 	}
 	shutdownServices(old)
+	p.players = nil
+	for _, i := range s.state.Installed {
+		if r := next[i.Package.Manifest.ID]; r != nil && i.Package.Manifest.Media {
+			p.players = append(p.players, r)
+		}
+	}
 	p.current = next
+	s.backgroundLocked()
 	p.mu.Unlock()
 }
 func (s *Store) CloseServices() {
@@ -85,8 +102,10 @@ func (s *Store) CloseServices() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
+	p.subscribers.Store(nil)
 	shutdownServices(p.current)
 	p.current = nil
+	p.players = nil
 }
 
 func shutdownServices(items map[string]*service) {
@@ -125,6 +144,12 @@ func (s *Store) disabled(id string) bool {
 func (r *service) call(ctx context.Context, req Request) (Response, error) {
 	m := r.item.Package.Manifest
 	action, ok := m.Actions[req.Method]
+	if !ok {
+		action, ok = r.extensionMethod(req)
+	}
+	if r.item.Context && req.Context == nil && req.Method != "start" && req.Method != "status" && req.Method != "stop" {
+		req.Context = bridge.ContextForPlugin(ctx)
+	}
 	if !ok || !action.accepts(req.Args) {
 		return Response{}, errAction
 	}
@@ -155,12 +180,12 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 			return Response{}, errUnavailable
 		}
 		status, err := r.send(ctx, Request{Method: "status"})
-		if err != nil || status.Status["connected"] != true || r.child == nil {
+		if err != nil || !supportsMedia(status.Status, req) || r.child == nil {
 			return Response{}, errUnavailable
 		}
 	}
 	if r.child == nil {
-		if req.Method == "status" || req.Method == "stop" {
+		if req.Method == "status" || req.Method == "stop" || req.Method == "bridge.event" {
 			return Response{Status: map[string]any{"state": "stopped", "error": r.failure}, Message: m.Name + " выключен."}, nil
 		}
 		c, err := launch(r.exe, r.dir, r.settings, r.item.Package.Target == "linux-sh")
@@ -170,14 +195,14 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 		}
 		r.child = c
 		r.failure = ""
-		start := Request{Method: "start", Config: r.config}
-		if req.Method == "start" {
-			start.Text = req.Text
+		if req.Method != "start" {
+			if _, err := r.send(ctx, Request{Method: "start", Config: r.config}); err != nil {
+				return Response{}, err
+			}
 		}
-		res, err := r.send(ctx, start)
-		if err != nil || req.Method == "start" {
-			return res, err
-		}
+	}
+	if req.Method == "start" {
+		req.Config = r.config
 	}
 	return r.send(ctx, req)
 }
@@ -193,7 +218,12 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 		}
 		return Response{}, errors.New(r.failure)
 	}
-	if res.Error != "" {
+	if containsSecret(res, r.item.secretValues()) {
+		res = Response{}
+		err = errors.New("Ответ расширения содержит секретное значение.")
+	} else if res.Audio != nil && req.Method != "tts.synthesize" || res.Completion != nil && req.Method != "llm.chat" {
+		err = errAction
+	} else if res.Error != "" {
 		err = errors.New(res.Error)
 	}
 	if req.Method == "start" && res.Status["state"] != "running" && err == nil {
@@ -206,7 +236,19 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 			r.failure = err.Error()
 		}
 	}
+	if err == nil && res.Playback != nil {
+		p := res.Playback
+		if !m.Playback || req.Method == "start" || req.Method == "status" || req.Method == "stop" || m.Actions[req.Method].Effect != "write" ||
+			!sound.ValidURL(p.URL) || !validText(p.Title, 256) || (p.Start != "" && p.Start != "immediate" && p.Start != "after_speech") {
+			return Response{}, errAction
+		}
+		err = sound.Play(ctx, sound.Request{URL: p.URL, Title: p.Title, Live: p.Live, AfterSpeech: p.Start == "after_speech"})
+		res.Playback = nil // playback URLs can contain credentials
+	}
 	if err == nil {
+		if m.Media && (req.Method == "status" || req.Method == "stop" || res.Status["connected"] != nil) {
+			r.observe(ctx, req, res.Status)
+		}
 		if req.Method == "start" && res.Message == "" {
 			res.Message = m.Name + " включён."
 		}
@@ -317,33 +359,10 @@ func (s *Store) voice(ctx context.Context, id, key string, binding Binding, text
 	if r == nil || r.key != key {
 		return "", errUnavailable
 	}
-	res, err := r.call(ctx, Request{Method: binding.Action, Text: text, Args: binding.Arguments})
-	return res.Message, err
-}
-
-func (s *Store) Media(ctx context.Context, action string) (func(context.Context) (string, error), bool) {
-	p := &s.services
-	p.mu.RLock()
-	ids := slices.Sorted(maps.Keys(p.current))
-	p.mu.RUnlock()
-	for _, id := range ids {
-		r := s.service(id)
-		if r == nil || !r.item.Package.Manifest.Media {
-			continue
-		}
-		st, err := r.call(ctx, Request{Method: "status"})
-		if err != nil || st.Status["connected"] != true {
-			continue
-		}
-		return func(ctx context.Context) (string, error) {
-			req := Request{Method: "media", Args: map[string]any{"action": action}}
-			if value, ok := strings.CutPrefix(action, "volume:"); ok {
-				n, _ := strconv.Atoi(value)
-				req = Request{Method: "volume", Args: map[string]any{"volume": float64(n)}}
-			}
-			res, err := r.call(ctx, req)
-			return res.Message, err
-		}, true
+	req := Request{Method: binding.Action, Text: text, Args: binding.Arguments}
+	if r.item.Context {
+		req.Context = bridge.ContextForPlugin(ctx).WithPrefix(text, binding.Prefixes)
 	}
-	return nil, false
+	res, err := r.call(ctx, req)
+	return res.Message, err
 }

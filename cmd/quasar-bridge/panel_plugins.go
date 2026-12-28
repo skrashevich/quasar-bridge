@@ -89,7 +89,7 @@ func (p *pluginPanel) inventory(token string) any {
 	reg := p.store.State()
 	list := make([]entry, 0, len(reg.Installed))
 	for _, i := range reg.Installed {
-		e := entry{Installation: i, Problem: p.store.ProblemFor(p.c.active.Routing, i)}
+		e := entry{Installation: i.Public(), Problem: p.store.ProblemFor(p.c.active.Routing, i)}
 		if i.Package.Manifest.Service != "" && p.store.ServiceAvailable(i.Package.Manifest.ID) {
 			e.ServiceKey = i.ServiceKey()
 		}
@@ -297,7 +297,10 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		plan.Confirmation = p.confirmation(r, plan)
 		s.plan = plan
-		writeDiagnosticJSON(w, 200, plan)
+		view, details := *plan, *plan.Plan
+		details.Item = details.Item.Public()
+		view.Plan = &details
+		writeDiagnosticJSON(w, 200, view)
 		return
 	}
 	// Retrying after a lost response must return the same job.

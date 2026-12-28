@@ -32,7 +32,18 @@
         "youtube поставь"
       ],
       "example": "Ютуб включи вечерний джаз",
-      "timeout_ms": 45000
+      "timeout_ms": 45000,
+      "tool": "Найти и включить музыку в YouTube Music по запросу пользователя.",
+      "parameters": {
+        "query": {
+          "label": "Исполнитель или трек",
+          "type": "string"
+        }
+      },
+      "voice_arguments": {
+        "query": ""
+      },
+      "suppress_listening": true
     },
     "recommendations": {
       "title": "Рекомендации",
@@ -42,7 +53,10 @@
         "youtube рекомендации"
       ],
       "example": "Ютуб рекомендации",
-      "timeout_ms": 45000
+      "timeout_ms": 45000,
+      "tool": "Запустить рекомендации YouTube Music.",
+      "exact": true,
+      "suppress_listening": true
     },
     "likes": {
       "title": "Понравившиеся композиции",
@@ -52,7 +66,10 @@
         "youtube мои лайки"
       ],
       "example": "Ютуб мои лайки",
-      "timeout_ms": 45000
+      "timeout_ms": 45000,
+      "tool": "Включить понравившуюся музыку YouTube Music.",
+      "exact": true,
+      "suppress_listening": true
     },
     "what": {
       "title": "Что сейчас играет",
@@ -61,7 +78,9 @@
         "ютуб что играет",
         "youtube что играет"
       ],
-      "example": "Ютуб что играет"
+      "example": "Ютуб что играет",
+      "tool": "Узнать текущую композицию YouTube Music.",
+      "exact": true
     },
     "pause": {
       "title": "Пауза",
@@ -70,7 +89,9 @@
         "ютуб пауза",
         "youtube пауза"
       ],
-      "example": "Ютуб пауза"
+      "example": "Ютуб пауза",
+      "exact": true,
+      "suppress_listening": true
     },
     "resume": {
       "title": "Продолжить",
@@ -79,7 +100,9 @@
         "ютуб продолжи",
         "youtube продолжи"
       ],
-      "example": "Ютуб продолжи"
+      "example": "Ютуб продолжи",
+      "exact": true,
+      "suppress_listening": true
     },
     "next": {
       "title": "Следующая композиция",
@@ -90,7 +113,9 @@
         "ютуб следующая",
         "youtube следующая"
       ],
-      "example": "Ютуб дальше"
+      "example": "Ютуб дальше",
+      "exact": true,
+      "suppress_listening": true
     },
     "previous": {
       "title": "Предыдущая композиция",
@@ -101,7 +126,9 @@
         "ютуб предыдущая",
         "youtube предыдущая"
       ],
-      "example": "Ютуб назад"
+      "example": "Ютуб назад",
+      "exact": true,
+      "suppress_listening": true
     },
     "restart": {
       "title": "Повторить с начала",
@@ -110,16 +137,140 @@
         "ютуб сначала",
         "youtube сначала"
       ],
-      "example": "Ютуб сначала"
+      "example": "Ютуб сначала",
+      "exact": true,
+      "suppress_listening": true
     },
-    "stop": {
+    "halt": {
       "title": "Остановить",
       "effect": "write",
       "prefixes": [
         "ютуб стоп",
         "youtube стоп"
       ],
-      "example": "Ютуб стоп"
+      "example": "Ютуб стоп",
+      "exact": true,
+      "suppress_listening": true
+    },
+    "queue": {
+      "title": "Очередь",
+      "example": "Ютуб очередь",
+      "effect": "read",
+      "tool": "Проверить ближайшие треки в очереди YouTube Music.",
+      "prefixes": [
+        "ютуб очередь",
+        "youtube очередь"
+      ],
+      "exact": true
+    },
+    "start": {
+      "title": "Подключить управление",
+      "effect": "write",
+      "example": "Подключи управление YouTube Music"
+    },
+    "status": {
+      "title": "Проверить связь",
+      "effect": "read",
+      "example": "Проверь соединение с плеером",
+      "timeout_ms": 3000
+    },
+    "stop": {
+      "title": "Отключить управление",
+      "effect": "write",
+      "example": "Отключи управление YouTube Music"
+    },
+    "media": {
+      "title": "Управление плеером",
+      "effect": "write",
+      "example": "Следующий трек",
+      "tool": "Управлять активным воспроизведением YouTube Music. stop останавливает трек.",
+      "parameters": {
+        "action": {
+          "type": "string",
+          "label": "Команда",
+          "enum": [
+            "pause",
+            "resume",
+            "stop",
+            "previous",
+            "next",
+            "restart"
+          ]
+        }
+      },
+      "suppress_listening": true
     }
+  },
+  "service": "stdio",
+  "media": true,
+  "autostart": true,
+  "context": true,
+  "panel": {
+    "title": "YouTube Music",
+    "description": "Поиск и управление плеером ytm-alice на этом устройстве. Отключение управления оставляет плеер запущенным.",
+    "fields": [
+      {
+        "key": "state",
+        "label": "Служба",
+        "values": {
+          "running": "Работает",
+          "stopped": "Остановлена"
+        }
+      },
+      {
+        "key": "player",
+        "label": "Плеер"
+      },
+      {
+        "key": "track",
+        "label": "Композиция"
+      },
+      {
+        "key": "position",
+        "label": "Очередь"
+      },
+      {
+        "key": "up_next",
+        "label": "Дальше"
+      }
+    ],
+    "controls": [
+      {
+        "action": "play"
+      },
+      {
+        "action": "recommendations"
+      },
+      {
+        "action": "likes"
+      },
+      {
+        "action": "previous"
+      },
+      {
+        "action": "pause"
+      },
+      {
+        "action": "resume"
+      },
+      {
+        "action": "next"
+      },
+      {
+        "action": "restart"
+      },
+      {
+        "action": "halt"
+      },
+      {
+        "action": "queue"
+      },
+      {
+        "action": "start"
+      },
+      {
+        "action": "stop"
+      }
+    ]
   }
 }

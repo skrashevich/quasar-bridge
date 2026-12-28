@@ -9,21 +9,38 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
 
 // Services share one private, sequential JSON stream across requests. A
 // timeout invalidates that stream, so late replies cannot satisfy a new call.
 type Request struct {
-	Method string         `json:"method"`
-	Config any            `json:"config,omitempty"`
-	Args   map[string]any `json:"args,omitempty"`
-	Text   string         `json:"text,omitempty"`
+	Context  *bridge.PluginContext `json:"context,omitempty"`
+	Event    string                `json:"event,omitempty"`
+	Messages []llm.Message         `json:"messages,omitempty"`
+	Tools    []llm.Tool            `json:"tools,omitempty"`
+	Answer   string                `json:"answer,omitempty"`
+	Method   string                `json:"method"`
+	Config   any                   `json:"config,omitempty"`
+	Args     map[string]any        `json:"args,omitempty"`
+	Text     string                `json:"text,omitempty"`
+}
+type Playback struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+	Live  bool   `json:"live,omitzero"`
+	Start string `json:"start,omitempty"`
 }
 type Response struct {
-	Status  map[string]any `json:"status"`
-	Message string         `json:"message,omitempty"`
-	Result  any            `json:"result,omitempty"`
-	Error   string         `json:"error,omitempty"`
+	Playback   *Playback      `json:"playback,omitempty"`
+	Audio      []byte         `json:"audio,omitempty"`
+	Completion *llm.Message   `json:"completion,omitempty"`
+	Status     map[string]any `json:"status"`
+	Message    string         `json:"message,omitempty"`
+	Result     any            `json:"result,omitempty"`
+	Error      string         `json:"error,omitempty"`
 }
 type child struct {
 	cmd         *exec.Cmd
@@ -83,7 +100,11 @@ func (c *child) close(force bool) {
 func (c *child) exchange(ctx context.Context, request any) (Response, error) {
 	var res Response
 	raw, err := json.Marshal(request)
-	if err != nil || len(raw) >= 64<<10 {
+	limit := 64 << 10
+	if req, ok := request.(Request); ok && req.Method == "llm.chat" {
+		limit = 512 << 10
+	}
+	if err != nil || len(raw) >= limit {
 		return res, errors.New("service request too large")
 	}
 	if err := ctx.Err(); err != nil {
@@ -96,6 +117,15 @@ func (c *child) exchange(ctx context.Context, request any) (Response, error) {
 		return res, err
 	}
 	data, err := c.replies.ReadSlice('\n')
+	// Only the dedicated synthesis method accepts a larger, bounded Opus reply.
+	if req, ok := request.(Request); ok && req.Method == "tts.synthesize" && errors.Is(err, bufio.ErrBufferFull) {
+		buf := append([]byte(nil), data...)
+		for errors.Is(err, bufio.ErrBufferFull) && len(buf) < (3<<20) {
+			data, err = c.replies.ReadSlice('\n')
+			buf = append(buf, data...)
+		}
+		data = buf
+	}
 	if err != nil {
 		return res, err
 	}

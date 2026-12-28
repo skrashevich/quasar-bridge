@@ -141,7 +141,11 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 		if *historyRead || round == a.MaxRounds || count >= a.MaxCalls {
 			callCtx = llm.WithoutHostedTools(callCtx)
 		}
-		msg, err := a.Client.Chat(callCtx, messages, tools)
+		chat := a.Client.Chat
+		if plugin := llm.Provider(ctx); plugin != nil && !*historyRead {
+			chat = plugin
+		}
+		msg, err := chat(callCtx, messages, tools)
 		if err != nil {
 			return "", err
 		}

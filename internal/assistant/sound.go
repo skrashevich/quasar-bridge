@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"net/url"
-	"strings"
-	"unicode"
 
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/sound"
@@ -42,10 +39,4 @@ func playSound(ctx context.Context, args string) (any, error) {
 	return map[string]any{"status": "queued", "request": request}, nil
 }
 
-func validSoundURL(raw string) bool {
-	if raw == "" || len(raw) > 2048 || strings.Contains(raw, "#") || strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
-		return false
-	}
-	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && u.Opaque == "" && !strings.ContainsFunc(u.Path, unicode.IsControl)
-}
+func validSoundURL(raw string) bool { return sound.ValidURL(raw) }

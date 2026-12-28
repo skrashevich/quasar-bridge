@@ -146,7 +146,10 @@ func (n *Native) deferredPart(p *nativeRequest, text, voice string, last bool) e
 	if err := n.writeDeferredPart(p, base, voice, last); err != nil {
 		return err
 	}
-	n.captureDelivered(p, text, last, len(base.Directives) > 0, true)
+	if last && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "") && len(base.Directives) > 0 {
+		n.notify(p, "media.changed")
+	}
+	n.captureDelivered(p, text, last, p.afterSpeech || len(base.Directives) > 0, true)
 	return nil
 }
 func (n *Native) writeDeferredPart(p *nativeRequest, base *deferred.TDeferedAliceResponseProto_TBaseResponse, voice string, last bool) error {
@@ -186,7 +189,7 @@ func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string) er
 	p.ttsID = newID()
 	n.tts[p.ttsID] = p
 	n.mu.Unlock()
-	if err := n.deferredPart(p, text, voice, true); err != nil {
+	if err := n.deferredPart(p, text, voice, !p.afterSpeech); err != nil {
 		return err
 	}
 	return n.synthesize(p, speech)
