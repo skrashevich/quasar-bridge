@@ -60,6 +60,35 @@ func TestParseManifestAndSettings(t *testing.T) {
 	}
 }
 
+func TestInstallInstructions(t *testing.T) {
+	withInstructions := func(value string) []byte {
+		return []byte(strings.Replace(exampleManifest(), `"license":`, `"install_instructions":`+value+`,"license":`, 1))
+	}
+	for _, text := range []string{"Установите плеер.\nhttps://example.org/docs\n\nЗадайте порт.", strings.Repeat("я", 2048)} {
+		value, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := ParseManifest(withInstructions(string(value)))
+		if err != nil || m.InstallInstructions != text {
+			t.Fatalf("instructions lost during parsing: %v", err)
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := ParseManifest(raw)
+		if err != nil || saved.InstallInstructions != text {
+			t.Fatalf("instructions lost on reload: %v", err)
+		}
+	}
+	for _, value := range []string{`""`, `" \n "`, `"a\tb"`, `"a\u202eb"`, `"a\u0000b"`, `null`, `[]`, `123`, `"` + strings.Repeat("я", 2049) + `"`} {
+		if _, err := ParseManifest(withInstructions(value)); err == nil {
+			t.Errorf("accepted invalid instructions %.20s", value)
+		}
+	}
+}
+
 func TestManifestRejectsInvalidFields(t *testing.T) {
 	for _, pair := range [][2]string{
 		{`"schema":1`, `"schema":2`}, {`"schema":1`, `"schema":1,"schema":1`},

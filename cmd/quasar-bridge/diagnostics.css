@@ -403,6 +403,8 @@ footer { display:flex; gap:12px; border-top:1px solid var(--line); padding:22px 
 .plugin-rule .switch-label strong { font-size:15px; }
 .plugin-warning { background:var(--code-bg); border-inline-start:4px solid var(--code-accent); padding:12px 16px; border-radius:6px; }
 .plugin-warning strong { color:var(--code-accent); display:block; margin-bottom:4px; }
+.plugin-instructions>summary { cursor:pointer; font-weight:700; }
+.plugin-instructions>.plugin-value { margin-top:8px; color:var(--ink); }
 .plugin-preview { border-top:1px solid var(--line); padding-top:14px; }
 .plugin-preview label { flex:1 1 16rem; }
 .plugin-preview .actions { align-items:flex-end; }

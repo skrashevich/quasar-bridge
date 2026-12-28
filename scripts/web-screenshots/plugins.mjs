@@ -6,6 +6,7 @@ import { chromium } from "playwright";
 
 const assets = new URL("../../cmd/quasar-bridge/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("../../plugins/template/sh/plugin.json", import.meta.url)));
+const ytMusic = JSON.parse(await readFile(new URL("../../plugins/examples/yt-music/plugin.base.json", import.meta.url)));
 manifest.settings = {
   constructor: {type:"string", label:"Метка", default:"Без метки"},
   enabled: {type:"boolean", label:"Показывать имя", default:true},
@@ -125,6 +126,8 @@ try {
   await click("Разобрать ссылку");
   await dialog.getByText(/Сторонняя программа/).waitFor();
   await dialog.getByText("Напрямую из GitHub").waitFor();
+  const instructions = dialog.locator(".plugin-instructions");
+  assert.equal(await instructions.count(), 0);
   await click("Проверить перед установкой");
   await click("Озвучить код");
   assert.equal(challenge, undefined);
@@ -135,7 +138,19 @@ try {
   assert.equal(await dialog.getByText(/терминал|SSH|plugin-approval/).count(), 0);
   await fits();
   await click("Закрыть");
+  manifest.install_instructions = ytMusic.install_instructions;
+  const checkInstructions = async () => {
+    const text = instructions.locator(".plugin-value");
+    await text.waitFor();
+    assert.equal(await text.textContent(), ytMusic.install_instructions);
+    assert.match(await text.innerText(), /ytm-alice/);
+    const link = instructions.getByRole("link");
+    assert.equal(await link.getAttribute("href"), "https://github.com/Artem-Babich/ytm-alice");
+    assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
+    await fits();
+  };
   await click("Подробнее");
+  await checkInstructions();
   await dialog.getByLabel("Имя", {exact:true}).fill("Алиса");
   await dialog.getByLabel("Показывать имя").uncheck();
   await dialog.getByLabel("Стиль").selectOption("Подробно");
@@ -144,6 +159,8 @@ try {
   await click("Ниже — Поздороваться");
   await fits();
   await click("Проверить перед установкой");
+  await dialog.getByRole("button", {name:"Проверить маршрут"}).waitFor();
+  await checkInstructions();
   await click("Проверить маршрут");
   await dialog.getByText(/p.bridge-hello.hello/).waitFor();
   assert.equal(cancels, 1);
@@ -166,14 +183,19 @@ try {
   assert.equal(confirmed, undefined);
   await page.getByText("Доступно обновление 1.0.0 → 1.1.0").waitFor();
   await click("Управление");
-  await fits();
+  await instructions.locator("summary").click();
+  await checkInstructions();
+  manifest.install_instructions = '<img src=x onerror=alert(1)>\njavascript:alert(1)\nhttps://user@example.org/docs\nhttp://example.org/';
   await click("Обновить");
   assert.equal(await dialog.getByLabel("Новое действие", {exact:true}).isChecked(), false);
   assert.equal(await dialog.getByLabel("Метка").inputValue(), "Без метки");
   await fits();
+  assert.equal(await instructions.locator(".plugin-value").innerText(), manifest.install_instructions);
+  assert.equal(await instructions.locator("img,a").count(), 0);
   await click("Проверить перед обновлением");
   await dialog.getByLabel(/Я доверяю этой версии/).waitFor();
   assert.equal(plan.operation, "update");
+  assert.equal(await instructions.first().locator(".plugin-value").innerText(), manifest.install_instructions);
   assert.deepEqual(plan.installation.bindings, inventory.installed[0].bindings);
   assert.deepEqual(plan.installation.settings, inventory.installed[0].settings);
   await click("Закрыть");

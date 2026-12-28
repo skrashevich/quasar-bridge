@@ -68,7 +68,30 @@ const plugins = (() => {
     return manifest.uses.network?.length ? "Сеть — " + manifest.uses.network.join(", ") : "Без сети";
   }
 
-  function sourceDetails(source) {
+  function installInstructions(text, expanded) {
+    const box = element("details", "plugin-sample plugin-instructions");
+    box.open = expanded;
+    const body = element("p", "plugin-value");
+    // The manifest is untrusted. Only a standalone HTTPS URL becomes a link.
+    for (const [index, line] of text.split("\n").entries()) {
+      if (index) body.append("\n");
+      if (/^https:\/\/[^\s<>"'\\]+$/i.test(line)) {
+        const link = element("a", "text-link", line);
+        link.href = line;
+        if (link.protocol === "https:" && link.hostname && !link.username && !link.password) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          body.append(link);
+          continue;
+        }
+      }
+      body.append(line);
+    }
+    box.append(element("summary", "", "Инструкция автора по установке"), body);
+    return box;
+  }
+
+  function sourceDetails(source, operation) {
     const {manifest, pin, target, artifact} = source;
     const info = group("plugin-stack",
       group("plugin-row", element("strong", "", sourceLabel(source)), note([manifest.id, manifest.version, manifest.license].join(" · "))),
@@ -81,6 +104,9 @@ const plugins = (() => {
     if (card && card.manifest_sha256 === pin.manifest_sha256 && (card.review || card.pr)) info.append(reviewNote(card));
     if (!source.catalog) {
       info.append(element("p", "plugin-warning", "Сторонняя программа вне каталога. Проверьте автора и выбранную версию перед установкой."));
+    }
+    if (manifest.install_instructions) {
+      info.append(installInstructions(manifest.install_instructions, operation === "install" || operation === "update"));
     }
     return info;
   }
@@ -419,7 +445,7 @@ const plugins = (() => {
       review(operation, m.id, reopen, {source_id: sourceID, settings: Object.fromEntries(values), bindings});
     });
     const reopen = () => show(m.name, editor);
-    editor.append(sourceDetails(source));
+    editor.append(sourceDetails(source, operation));
     if (operation === "update") {
       const old = previous.source.manifest;
       const lost = previous.bindings.filter(b => !Object.hasOwn(m.actions, b.action)).map(b => old.actions[b.action].title);
@@ -531,7 +557,7 @@ const plugins = (() => {
       const item = plan.installation;
       const {source} = item;
       const old = inventory.installed.find(p => p.source.manifest.id === id);
-      const info = group("plugin-stack", sourceDetails(source));
+      const info = group("plugin-stack", sourceDetails(source, operation));
       if (remove(operation)) {
         info.append(element("p", "notice error", operation === "purge"
           ? "Программа, настройки и все её данные будут удалены без возможности восстановления."

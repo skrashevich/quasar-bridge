@@ -23,18 +23,19 @@ const (
 )
 
 type Manifest struct {
-	Schema      int                 `json:"schema"`
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Version     string              `json:"version"`
-	Summary     string              `json:"summary"`
-	License     string              `json:"license"`
-	Protocol    int                 `json:"protocol"`
-	DataVersion int                 `json:"data_version"`
-	Uses        Uses                `json:"uses"`
-	Actions     map[string]Action   `json:"actions"`
-	Settings    map[string]Setting  `json:"settings,omitempty"`
-	Artifacts   map[string]Artifact `json:"artifacts"`
+	Schema              int                 `json:"schema"`
+	ID                  string              `json:"id"`
+	Name                string              `json:"name"`
+	Version             string              `json:"version"`
+	Summary             string              `json:"summary"`
+	InstallInstructions string              `json:"install_instructions,omitempty"`
+	License             string              `json:"license"`
+	Protocol            int                 `json:"protocol"`
+	DataVersion         int                 `json:"data_version"`
+	Uses                Uses                `json:"uses"`
+	Actions             map[string]Action   `json:"actions"`
+	Settings            map[string]Setting  `json:"settings,omitempty"`
+	Artifacts           map[string]Artifact `json:"artifacts"`
 }
 
 type Uses struct {
@@ -111,6 +112,10 @@ func checkManifestJSON(raw []byte) error {
 				storage = true
 			}
 		case '"':
+			// Instructions may span lines. Keep the original text for display.
+			if dec.StackPointer() == "/install_instructions" && !label(strings.ReplaceAll(tok.String(), "\n", " "), 2048) {
+				return errors.New("invalid install_instructions")
+			}
 			if tok.String() == "" && dec.StackPointer().LastToken() == "classifier_hint" {
 				return errors.New("empty classifier_hint")
 			}

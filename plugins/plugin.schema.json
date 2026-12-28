@@ -9,6 +9,11 @@
     "name":{"$ref":"#/$defs/label"},
     "version":{"type":"string","pattern":"^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$","maxLength":32},
     "summary":{"type":"string","minLength":1,"maxLength":240},
+    "install_instructions":{
+      "type":"string","minLength":1,"maxLength":2048,"pattern":"\\S",
+      "not":{"pattern":"[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]"},
+      "description":"Plain text shown before installation and updates. Use LF for line breaks and put HTTPS links on separate lines."
+    },
     "license":{"$ref":"#/$defs/label"},
     "protocol":{"const":1},
     "data_version":{"type":"integer","minimum":1,"maximum":65535},
