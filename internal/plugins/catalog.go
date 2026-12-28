@@ -3,8 +3,6 @@ package plugins
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +32,6 @@ type Catalog struct {
 	github    catalogSource
 	client    *http.Client
 	url, path string
-	key       ed25519.PublicKey
 	initErr   error
 	mu        sync.RWMutex
 	index     CatalogIndex
@@ -87,12 +84,12 @@ func copyBundled(dir string, a Artifact, w io.Writer) error {
 
 func NewCatalog(root string, gh *GitHub) *Catalog {
 	c := &Catalog{github: gh, url: os.Getenv("QUASAR_PLUGIN_CATALOG_URL")}
-	c.initErr = c.init(root, os.Getenv("QUASAR_PLUGIN_CATALOG_KEY"))
+	c.initErr = c.init(root)
 	return c
 }
 
-func (c *Catalog) init(root, encoded string) error {
-	if c.url == "" && encoded == "" {
+func (c *Catalog) init(root string) error {
+	if c.url == "" {
 		c.bundled = make(map[string]string)
 		for _, dir := range bundledDirs {
 			demo, err := bundledSource(dir)
@@ -109,24 +106,19 @@ func (c *Catalog) init(root, encoded string) error {
 		return nil
 	}
 	u, err := url.Parse(c.url)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
 		return errors.New("QUASAR_PLUGIN_CATALOG_URL must be an HTTPS URL without credentials or query")
 	}
-	key, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return errors.New("invalid QUASAR_PLUGIN_CATALOG_KEY")
-	}
-	c.key = key
 	c.client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	c.path = filepath.Join(root, fmt.Sprintf("catalog-%x.json", key))
-	raw, _, err := localfile.Read(c.path, localfile.NoFollow, maxCatalogBytes)
+	c.path = filepath.Join(root, "catalog-url-"+digestOf([]byte(c.url))+".json")
+	raw, _, err := localfile.Read(c.path, localfile.NoFollow, MaxCatalogBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	index, err := openCatalog(raw, c.key)
+	index, err := openCatalog(raw)
 	if err != nil {
 		return fmt.Errorf("invalid catalog cache: %w", err)
 	}
@@ -168,7 +160,7 @@ func (c *Catalog) Status() string {
 	if !time.Now().Before(c.index.Expires) {
 		return "Срок действия каталога истёк " + date
 	}
-	return fmt.Sprintf("Подпись проверена · каталог №%d до %s", c.index.Sequence, date)
+	return fmt.Sprintf("Каталог №%d · действует до %s", c.index.Sequence, date)
 }
 
 func (c *Catalog) Revoked(digest string) bool {
@@ -178,7 +170,7 @@ func (c *Catalog) Revoked(digest string) bool {
 func (c *Catalog) RevocationReason(digest string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	// The path is set only after URL/key validation. An unreadable or
+	// The path is set only after URL validation. An unreadable or
 	// untrusted cache may have held revocations, so never silently forget it.
 	if c.initErr != nil && c.path != "" {
 		return "Не удалось проверить локальный список отзывов каталога."
@@ -202,11 +194,11 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("catalog HTTP %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxCatalogBytes+1))
 	if err != nil {
 		return err
 	}
-	next, err := openCatalog(raw, c.key)
+	next, err := openCatalog(raw)
 	if err != nil {
 		return err
 	}
@@ -296,7 +288,7 @@ func (c *Catalog) Check(s Source) error {
 	}
 	m, err := ParseManifest(s.Raw)
 	if err != nil || !reflect.DeepEqual(m, s.Manifest) {
-		return errors.New("manifest differs from signed release")
+		return errors.New("manifest differs from catalog release")
 	}
 	if reason := c.revoked[s.Artifact.SHA256]; reason != "" {
 		return errors.New("revoked: " + reason)

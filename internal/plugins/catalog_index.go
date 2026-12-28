@@ -1,7 +1,6 @@
 package plugins
 
 import (
-	"crypto/ed25519"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -61,7 +60,7 @@ type CatalogIndex struct {
 	Revocations []Revocation `json:"revocations"`
 }
 
-const maxCatalogBytes = 1 << 20
+const MaxCatalogBytes = 1 << 20
 
 func (idx CatalogIndex) Validate() error {
 	if idx.Schema != 1 || idx.Sequence == 0 || idx.Expires.IsZero() || idx.Entries == nil || idx.Revocations == nil {
@@ -115,39 +114,12 @@ func (idx CatalogIndex) Validate() error {
 	return nil
 }
 
-// Both fields are base64. Verify the exact bytes before decoding any metadata.
-type catalogEnvelope struct {
-	Payload   []byte `json:"payload"`
-	Signature []byte `json:"signature"`
-}
-
-func (idx CatalogIndex) Sign(key ed25519.PrivateKey) ([]byte, error) {
-	if err := idx.Validate(); err != nil {
-		return nil, err
-	}
-	if len(key) != ed25519.PrivateKeySize || !time.Now().Before(idx.Expires) {
-		return nil, errors.New("invalid signing key or expired catalog")
-	}
-	data, err := json.Marshal(idx)
-	if err != nil {
-		return nil, err
-	}
-	signed, err := json.Marshal(catalogEnvelope{Payload: data, Signature: ed25519.Sign(key, data)})
-	if len(signed) > maxCatalogBytes {
-		return nil, errors.New("catalog exceeds 1 MiB")
-	}
-	return signed, err
-}
-
-func openCatalog(data []byte, key ed25519.PublicKey) (CatalogIndex, error) {
-	var envelope catalogEnvelope
+func openCatalog(data []byte) (CatalogIndex, error) {
 	var index CatalogIndex
-	strict := json.RejectUnknownMembers(true)
-	if len(data) > maxCatalogBytes || len(key) != ed25519.PublicKeySize || json.Unmarshal(data, &envelope, strict) != nil ||
-		!ed25519.Verify(key, envelope.Payload, envelope.Signature) {
-		return index, errors.New("invalid catalog signature or envelope")
+	if len(data) > MaxCatalogBytes {
+		return index, errors.New("catalog exceeds 1 MiB")
 	}
-	if err := json.Unmarshal(envelope.Payload, &index, strict); err != nil {
+	if err := json.Unmarshal(data, &index, json.RejectUnknownMembers(true)); err != nil {
 		return index, err
 	}
 	return index, index.Validate()

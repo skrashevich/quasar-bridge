@@ -40,7 +40,6 @@ jobs:
       - run: go vet ./...
       - name: Build and validate standalone plugin examples
         run: |
-          go build -o ./bin/pluginctl ./plugins/cmd/pluginctl
           for example in sh go counter station-status shopping-list yt-music stopwatch; do
             dir="$RUNNER_TEMP/plugin-$example"
             sh plugins/export.sh "$example" "$dir"
@@ -49,7 +48,7 @@ jobs:
               (cd "$dir" && go test ./*.go && GITHUB_REF_TYPE= sh build.sh)
               dir="$dir/dist"
             fi
-            ./bin/pluginctl check "$dir"
+            QUASAR_TEST_PLUGIN_DIR="$dir" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
           done
       - name: Build two independent plugins from one repository
         run: |
@@ -57,9 +56,8 @@ jobs:
           sh plugins/export.sh collection "$dir"
           for id in counter yt-music; do
             GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$id-v1.0.0" python3 "$dir/build.py"
+            QUASAR_TEST_PLUGIN_DIR="$dir/dist/$id" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
           done
-          ./bin/pluginctl check "$dir/dist/counter"
-          ./bin/pluginctl check "$dir/dist/yt-music"
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge
       - name: Keep receiver and codecs out of Bridge
         run: |

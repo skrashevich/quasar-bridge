@@ -3,8 +3,6 @@ package plugins
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -20,7 +18,6 @@ import (
 
 func TestBundledPlugin(t *testing.T) {
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "")
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "")
 	c := NewCatalog(t.TempDir(), nil)
 	cards := c.List()
 	if len(cards) != 3 || cards[0].ID != "bridge-hello" || cards[1].ID != "counter" || cards[2].ID != "station-status" {
@@ -46,7 +43,6 @@ func TestBundledPlugin(t *testing.T) {
 
 func TestBundledIdentity(t *testing.T) {
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "")
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "")
 	c := NewCatalog(t.TempDir(), nil)
 	for _, card := range c.List() {
 		src, err := c.Resolve(t.Context(), card.ID)
@@ -92,18 +88,13 @@ func (f *catalogFixture) Download(_ context.Context, s Source, w io.Writer) erro
 	return errors.New("unexpected download")
 }
 
-func TestSignedCatalog(t *testing.T) {
-	pub, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestHTTPSCatalog(t *testing.T) {
 	var body atomic.Value
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(body.Load().([]byte))
 	}))
 	defer server.Close()
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", server.URL)
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", base64.StdEncoding.EncodeToString(pub))
 	root := t.TempDir()
 	source, err := bundledSource("template/sh")
 	if err != nil {
@@ -129,14 +120,14 @@ func TestSignedCatalog(t *testing.T) {
 		t.Fatal("missing catalog accepted")
 	}
 	idx := CatalogIndex{Schema: 1, Sequence: 4, Expires: time.Now().UTC().Add(time.Hour), Entries: []Card{CardFor(source)}, Revocations: []Revocation{}}
-	sign := func() []byte {
-		data, err := idx.Sign(key)
+	encode := func() []byte {
+		data, err := json.Marshal(idx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
 	}
-	first := sign()
+	first := encode()
 	body.Store(first)
 	var wg sync.WaitGroup
 	for range 5 {
@@ -151,6 +142,9 @@ func TestSignedCatalog(t *testing.T) {
 	}
 	wg.Wait()
 	c = load()
+	if !strings.Contains(c.Status(), "Каталог №4") {
+		t.Fatal(c.Status())
+	}
 	s, err := c.Resolve(t.Context(), source.Manifest.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -177,12 +171,11 @@ func TestSignedCatalog(t *testing.T) {
 	}
 	idx.Sequence = 5
 	idx.Revocations = []Revocation{{SHA256: s.Artifact.SHA256, Reason: "removed"}}
-	revoked := sign()
-	bad := bytes.Clone(revoked)
-	bad[45] ^= 1
+	revoked := encode()
+	bad := bytes.Replace(revoked, []byte(`"schema":1`), []byte(`"schema":2`), 1)
 	body.Store(bad)
 	if c.Refresh(t.Context()) == nil || c.Check(s) != nil {
-		t.Fatal("bad signature replaced good catalog")
+		t.Fatal("invalid index replaced good catalog")
 	}
 	body.Store(revoked)
 	if err := c.Refresh(t.Context()); err != nil {
@@ -192,8 +185,15 @@ func TestSignedCatalog(t *testing.T) {
 	if !c.Revoked(s.Artifact.SHA256) || c.Check(s) == nil {
 		t.Fatal("revocation not restored")
 	}
+	// A different feed must start with its own sequence and revocations.
+	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", server.URL+"/other.json")
+	other := load()
+	if len(other.List()) != 0 || other.Revoked(s.Artifact.SHA256) || other.path == c.path {
+		t.Fatal("catalog state leaked between URLs")
+	}
+	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", server.URL)
 	idx.Entries[0].PR = 3
-	for _, raw := range [][]byte{first, sign(), make([]byte, maxCatalogBytes+1)} {
+	for _, raw := range [][]byte{first, encode(), make([]byte, MaxCatalogBytes+1)} {
 		body.Store(raw)
 		if c.Refresh(t.Context()) == nil {
 			t.Fatal("rollback, conflict or oversized catalog accepted")
@@ -202,20 +202,13 @@ func TestSignedCatalog(t *testing.T) {
 	idx.Sequence++
 	prior := idx.Revocations
 	idx.Revocations = []Revocation{}
-	body.Store(sign())
+	body.Store(encode())
 	if c.Refresh(t.Context()) == nil {
 		t.Fatal("revocation removed")
 	}
 	idx.Revocations = prior
 	idx.Expires = time.Now().Add(-time.Hour)
-	payload, err := json.Marshal(idx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expired, err := json.Marshal(catalogEnvelope{Payload: payload, Signature: ed25519.Sign(key, payload)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	expired := encode()
 	body.Store(expired)
 	if c.Refresh(t.Context()) == nil {
 		t.Fatal("expired refresh accepted")
@@ -237,14 +230,31 @@ func TestSignedCatalog(t *testing.T) {
 }
 
 func TestCatalogRejectsUntrustedInput(t *testing.T) {
-	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "http://example.org/catalog.json")
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	if c := NewCatalog(t.TempDir(), nil); c.initErr == nil || len(c.List()) != 0 || c.Revoked("direct") {
-		t.Fatal("insecure URL accepted")
+	for _, address := range []string{
+		"http://example.org/catalog.json", "https:///catalog.json",
+		"https://user:pass@example.org/catalog.json", "https://example.org/catalog.json?token=1",
+		"https://example.org/catalog.json#fragment",
+	} {
+		t.Setenv("QUASAR_PLUGIN_CATALOG_URL", address)
+		if c := NewCatalog(t.TempDir(), nil); c.initErr == nil || len(c.List()) != 0 || c.Revoked("direct") {
+			t.Fatalf("accepted %q", address)
+		}
 	}
-	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "https://example.org/catalog.json")
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "broken")
-	if c := NewCatalog(t.TempDir(), nil); c.initErr == nil || len(c.List()) != 0 || c.Revoked("direct") {
-		t.Fatal("invalid public key accepted")
+}
+
+func TestCatalogStrictJSON(t *testing.T) {
+	const valid = `{"schema":1,"sequence":3,"expires":"2030-01-01T00:00:00Z","entries":[],"revocations":[]}`
+	if _, err := openCatalog([]byte(valid)); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		`{"extra":true,` + valid[1:],
+		`{"schema":1,` + valid[1:],
+		strings.Replace(valid, `"entries":[]`, `"entries":null`, 1),
+		valid + valid,
+	} {
+		if _, err := openCatalog([]byte(input)); err == nil {
+			t.Fatalf("accepted %s", input)
+		}
 	}
 }

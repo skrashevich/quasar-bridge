@@ -43,7 +43,8 @@ def build(output, tag=None, upx=False):
             "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
         }
     (output / "plugin.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
-    subprocess.run(["go", "run", "./plugins/cmd/pluginctl", "check", str(output)], cwd=ROOT, check=True)
+    subprocess.run(["go", "test", "./internal/plugins", "-count=1", "-run", "^TestBuiltPlugin$"],
+                   cwd=ROOT, env=dict(os.environ, QUASAR_TEST_PLUGIN_DIR=str(output.resolve())), check=True)
 
 
 if __name__ == "__main__":

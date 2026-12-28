@@ -15,7 +15,6 @@ import (
 )
 
 func TestPanelPlugins(t *testing.T) {
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "")
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "")
 	c := configurationFixture(t, `{"routing":{"default_route":"yandex","rules":[]}}`)
 	c.plugins = newPluginPanel(c)

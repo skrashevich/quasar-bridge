@@ -16,7 +16,6 @@ import (
 func testStore(t *testing.T) *Store {
 	t.Helper()
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "")
-	t.Setenv("QUASAR_PLUGIN_CATALOG_KEY", "")
 	return Open(filepath.Join(t.TempDir(), "config.json"))
 }
 

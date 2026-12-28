@@ -1,7 +1,7 @@
 package plugins
 
 import (
-	"crypto/ed25519"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -118,15 +118,11 @@ func TestCollectionReleases(t *testing.T) {
 	}
 
 	idx := CatalogIndex{Schema: 1, Sequence: 1, Expires: time.Now().UTC().Add(time.Hour), Entries: cards, Revocations: []Revocation{}}
-	pub, key, err := ed25519.GenerateKey(nil)
+	raw, err := json.Marshal(idx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := idx.Sign(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verified, err := openCatalog(signed, pub)
+	verified, err := openCatalog(raw)
 	if err != nil {
 		t.Fatal(err)
 	}

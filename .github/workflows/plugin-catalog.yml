@@ -1,9 +1,15 @@
 name: Plugin catalog
 on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/catalog/**'
+      - '.github/workflows/plugin-catalog.yml'
   pull_request:
     paths:
       - 'plugins/catalog/**'
-      - 'plugins/cmd/pluginctl/**'
+      - 'internal/plugins/**'
       - '.github/workflows/plugin-catalog.yml'
 permissions:
   contents: read
@@ -21,6 +27,13 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Preserve previous revocations
+        if: github.event_name == 'pull_request'
         run: git diff --exit-code --no-renames --diff-filter=D HEAD^ HEAD -- 'plugins/catalog/revocations/*.json'
       - name: Verify release metadata, formats and SHA-256 without executing plugins
-        run: go run ./plugins/cmd/pluginctl verify plugins/catalog
+        run: go run ./plugins/catalog > catalog.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: plugin-catalog
+          path: catalog.json
+          if-no-files-found: error

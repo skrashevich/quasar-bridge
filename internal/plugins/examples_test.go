@@ -2,12 +2,14 @@ package plugins
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
+	"github.com/skrashevich/quasar-bridge/internal/localfile"
 )
 
 func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
@@ -89,5 +91,60 @@ func TestOfflineExamples(t *testing.T) {
 		if err != nil || r.Route != "command" || r.Answer == "" || !strings.Contains(r.Answer, tc.answer) {
 			t.Errorf("%s: %+v, %v", tc.text, r, err)
 		}
+	}
+}
+
+// The package builds in CI supply an absolute directory for each export.
+func TestBuiltPlugin(t *testing.T) {
+	dir := os.Getenv("QUASAR_TEST_PLUGIN_DIR")
+	if dir == "" {
+		t.Skip("no external build to check")
+	}
+	if err := checkBuiltPlugin(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkBuiltPlugin(dir string) error {
+	raw, _, err := localfile.Read(filepath.Join(dir, "plugin.json"), localfile.NoFollow, maxManifestBytes)
+	if err != nil {
+		return err
+	}
+	m, err := ParseManifest(raw)
+	if err != nil {
+		return err
+	}
+	for target, a := range m.Artifacts {
+		f, _, err := localfile.Open(filepath.Join(dir, a.File), localfile.NoFollow)
+		if err != nil {
+			return err
+		}
+		err = a.Verify(target, f)
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", target, err)
+		}
+	}
+	return nil
+}
+
+func TestCheckOffline(t *testing.T) {
+	path := filepath.Join("..", "..", "plugins", "template", "sh")
+	if err := checkBuiltPlugin(path); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	data, err := os.ReadFile(filepath.Join(path, "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hello.sh"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if checkBuiltPlugin(dir) == nil {
+		t.Fatal("accepted changed file")
 	}
 }

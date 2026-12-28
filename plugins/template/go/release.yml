@@ -19,6 +19,15 @@ jobs:
           cache: false
       - run: go test ./*.go
       - run: sh build.sh
+      - name: Show optional community catalog entry
+        if: github.ref_type == 'tag'
+        run: |
+          digest=$(sha256sum dist/plugin.json | cut -d ' ' -f 1)
+          {
+            echo '```json'
+            printf '{"repository":"%s","tag":"%s","manifest_sha256":"%s"}\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$digest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: plugin-release
