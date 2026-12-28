@@ -54,7 +54,6 @@ type nativeRequest struct {
 	audioInputDone                  bool
 	inputWhisper                    bool
 	whisperDone                     chan struct{}
-	whisperEarlyDone                bool
 	streaming                       bool
 	listenOnStreamStart             bool
 	partial                         uint32
@@ -634,53 +633,31 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 	p.audioInput = nil
 	p.audioInputDone = true
 	text := p.text
+	var whisperDone chan struct{}
+	if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
+		whisperDone = make(chan struct{})
+		p.whisperDone = whisperDone
+	}
 	n.mu.Unlock()
+	if whisperDone != nil {
+		rawAudio := audioInput
+		audioInput = nil
+		n.wg.Go(func() {
+			defer close(whisperDone)
+			inputBytes := len(rawAudio)
+			pcm, err := decodeWhisperOpus(rawAudio)
+			if err == nil {
+				m := acousticWhisper(pcm)
+				n.mu.Lock()
+				p.inputWhisper = m.Whisper
+				n.mu.Unlock()
+				slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced)
+			} else {
+				slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", inputBytes, "reason", err.Error())
+			}
+		})
+	}
 	n.wg.Go(func() {
-		startParallelWhisper := func() {
-			if os.Getenv("QUASAR_AUTO_WHISPER") != "1" || strings.TrimSpace(text) == "" || len(audioInput) == 0 {
-				audioInput = nil
-				return
-			}
-			n.mu.Lock()
-			existingDone := p.whisperDone
-			earlyReady := p.whisperEarlyDone
-			n.mu.Unlock()
-			if existingDone != nil {
-				select {
-				case <-existingDone:
-					n.mu.Lock()
-					earlyReady = p.whisperEarlyDone
-					n.mu.Unlock()
-				default:
-					audioInput = nil
-					return
-				}
-			}
-			if existingDone != nil && (earlyReady || len(audioInput) <= earlyWhisperThresholdBytes) {
-				audioInput = nil
-				return
-			}
-			rawAudio := audioInput
-			audioInput = nil
-			done := make(chan struct{})
-			n.mu.Lock()
-			p.whisperDone = done
-			n.mu.Unlock()
-			n.wg.Go(func() {
-				defer close(done)
-				inputBytes := len(rawAudio)
-				pcm, err := decodeWhisperOpus(rawAudio)
-				if err == nil {
-					m := acousticWhisper(pcm)
-					n.mu.Lock()
-					p.inputWhisper = m.Whisper
-					n.mu.Unlock()
-					slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced)
-				} else {
-					slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", inputBytes, "reason", err.Error())
-				}
-			})
-		}
 		if n.DecisionDelay > 0 {
 			select {
 			case <-time.After(n.DecisionDelay):
@@ -694,11 +671,6 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
-				if decision.Route != "yandex" {
-					startParallelWhisper()
-				} else {
-					audioInput = nil
-				}
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true
@@ -707,7 +679,6 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				result, err = routed.ResolveDecision(p.ctx, text, decision)
 				stop()
 			} else {
-				startParallelWhisper()
 				result, err = n.resolver.Resolve(p.ctx, text)
 			}
 		}
@@ -876,7 +847,6 @@ func (n *Native) waitWhisperReady(p *nativeRequest) {
 	select {
 	case <-done:
 	case <-p.ctx.Done():
-	case <-time.After(250 * time.Millisecond):
 	}
 }
 
