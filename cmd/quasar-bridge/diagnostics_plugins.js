@@ -8,11 +8,6 @@ const plugins = (() => {
   };
   let inventory, catalog, planID = "", expiryTimer = 0, busy = false, installedTab = false;
   let selectedFile;
-  const receiver = {
-    id: "airplay", name: "AirPlay", repository: "skrashevich/quasar-bridge",
-    summary: "Приём звука с телефона или компьютера по локальной сети. Запускается по команде.",
-    targets: ["linux-arm64", "linux-armv7"]
-  };
   let loadNumber = 0, commandLoad = 0;
 
   function api(path, body) {
@@ -141,9 +136,7 @@ const plugins = (() => {
       installedTab && installed.length > 1 && "При совпадении фраз первым сработает расширение выше в списке."
     ].filter(Boolean).join(" · ");
     const query = byId("plugin-search").value.trim().toLocaleLowerCase("ru-RU");
-    const rows = installedTab ? installed : [...(catalog?.entries || [])];
-    // This shortcut uses normal GitHub verification and approval, never bundled trust.
-    if (!installedTab && !rows.some(m => m.id === receiver.id)) rows.push(receiver);
+    const rows = installedTab ? installed : (catalog?.entries || []);
     rows.forEach((item, index) => {
       const m = installedTab ? item.source.manifest : item;
       const repo = installedTab ? item.source.pin.repository : item.repository;
@@ -151,7 +144,7 @@ const plugins = (() => {
       const example = installedTab && item.bindings?.find(b => b.prefixes?.length)?.prefixes[0];
       if (![m.name, m.id, repo, m.summary, example].join(" ").toLocaleLowerCase("ru-RU").includes(query)) return;
       const card = element("article", "surface plugin-card");
-      const badge = current ? (current.problem ? "Недоступно" : current.enabled ? "Включено" : "Выключено") : item === receiver ? "GitHub" : isBuiltin(item) ? "В комплекте" : "Каталог";
+      const badge = current ? (current.problem ? "Недоступно" : current.enabled ? "Включено" : "Выключено") : isBuiltin(item) ? "В комплекте" : "Каталог";
       const title = group("", element("h3", "plugin-value", m.name), note(repo));
       card.append(group("plugin-row", title, element("span", current?.enabled && !current.problem ? "badge pending" : "badge", badge)),
         element("p", "plugin-value", m.summary));
@@ -160,7 +153,7 @@ const plugins = (() => {
         const entry = catalogEntry(current.source);
         if (entry && newerVersion(entry.version, current.source.manifest.version)) {
           card.append(element("p", "plugin-sample", "Доступно обновление " + current.source.manifest.version + " → " + entry.version));
-        } else if (!installedTab && !entry && item !== receiver) {
+        } else if (!installedTab && !entry) {
           card.append(note("Этот ID уже занят расширением из другого источника."));
         }
       }
@@ -170,7 +163,6 @@ const plugins = (() => {
       if (installedTab && installed.length > 1) info.unshift("№ " + (index + 1));
       card.append(group("plugin-row", note(info.join(" · ")), current
         ? button("Управление", () => manage(current))
-        : item === receiver ? button("Установить из GitHub", () => resolve({repository: receiver.repository}))
         : button("Подробнее", () => resolve({catalog_id: m.id}))));
       cards.append(card);
     });
@@ -191,6 +183,17 @@ const plugins = (() => {
       const entries = await api(refresh ? "refresh" : "catalog", refresh ? {} : undefined);
       if (number !== loadNumber) return;
       catalog = entries;
+      if (!refresh && !installedTab && entries.refresh_due) {
+        // Show the last known catalog immediately, even when GitHub is offline.
+        render();
+        byId("plugin-cards").inert = false;
+        byId("plugin-add").disabled = byId("plugin-files").disabled = false;
+        message("plugin-message", "Обновляем каталог…");
+        const updated = await api("refresh", {});
+        if (number !== loadNumber) return;
+        catalog = updated;
+        refresh = true;
+      }
       // A refresh can revoke installed packages and change the routing revision.
       if (refresh) {
         const latest = await api("installed");
@@ -377,9 +380,6 @@ const plugins = (() => {
         const matching = files.filter(f => f.name === file && f.size === size);
         if (matching.length !== 1) throw new Error("Выберите вместе с plugin.json файл " + file + " (" + bytes(size) + ").");
         selectedFile = matching[0];
-      }
-      if (body.repository === receiver.repository && !result.choices && (!result.source.manifest.service || result.source.manifest.id !== receiver.id)) {
-        throw new Error("В выпуске нет приёмника AirPlay.");
       }
       if (result.choices) {
         choosePlugin(body, result.choices);
@@ -772,8 +772,7 @@ const plugins = (() => {
 
   const panels = new Map();
   let currentPanel, settingsFor;
-  const slot = m => document.querySelector('[data-service-slot="' + m.id + '"]');
-  const panelId = m => slot(m)?.id || "service-" + m.id;
+  const panelId = m => "service-" + m.id;
   function openPanel(m) {
     return button("Открыть " + m.panel.title, () => {
       close();
@@ -788,7 +787,9 @@ const plugins = (() => {
       if (loadNumber !== version) return;
       inventory = data;
       syncPanels(data);
-      if (panels.has(location.hash.slice(1))) navigate();
+      const hash = location.hash.slice(1);
+      if (panels.has(hash)) navigate();
+      else if (!Object.hasOwn(pageNames, hash) && panels.has("service-" + hash)) location.hash = "#service-" + hash;
     } catch (_) {
       // The rest of the dashboard also works without the registry.
     }
@@ -798,36 +799,27 @@ const plugins = (() => {
     currentPanel = undefined;
     for (const [id, view] of panels) {
       view.root.remove();
-      if (view.link) {
-        view.link.remove();
-        delete pageNames[id];
-      }
+      view.link.remove();
+      delete pageNames[id];
     }
     panels.clear();
-    for (const node of document.querySelectorAll("[data-service-slot]")) node.querySelector(".surface").hidden = false;
     for (const item of data.installed || []) {
       const m = item.source.manifest;
       if (!item.service_key || !m.panel || !item.enabled || item.problem) continue;
       const id = panelId(m);
-      let link;
       const root = element("section", "service-view");
-      if (slot(m)) {
-        slot(m).querySelector(".surface").hidden = true;
-        byId(id).append(root);
-      } else {
-        pageNames[id] = m.panel.title;
-        root.id = id;
-        root.classList.add("page");
-        root.hidden = true;
-        root.setAttribute("aria-label", m.panel.title);
-        byId("plugins").before(root);
-        link = element("a", "nav-link");
-        link.href = "#" + id;
-        const icon = element("span", "", "◇");
-        icon.setAttribute("aria-hidden", "true");
-        link.append(icon, " " + m.panel.title);
-        document.querySelector('a[href="#history"].nav-link').before(link);
-      }
+      pageNames[id] = m.panel.title;
+      root.id = id;
+      root.classList.add("page");
+      root.hidden = true;
+      root.setAttribute("aria-label", m.panel.title);
+      byId("plugins").before(root);
+      const link = element("a", "nav-link");
+      link.href = "#" + id;
+      const icon = element("span", "", "◇");
+      icon.setAttribute("aria-hidden", "true");
+      link.append(icon, " " + m.panel.title);
+      document.querySelector('a[href="#history"].nav-link').before(link);
       panels.set(id, { item, root, link });
     }
   }
@@ -926,11 +918,6 @@ const plugins = (() => {
 
 
   function setup() {
-    byId("airplay-plugins").addEventListener("click", () => {
-      byId("plugin-search").value = receiver.id;
-      installedTab = false;
-      location.hash = "#plugins";
-    });
     byId("plugin-files").addEventListener("click", () => localFiles());
     byId("plugin-add").addEventListener("click", () => github());
     byId("plugin-refresh").addEventListener("click", () => load(!installedTab));
@@ -940,6 +927,7 @@ const plugins = (() => {
         installedTab = id === "plugin-installed";
         byId("plugin-search").value = "";
         render();
+        if (!installedTab && catalog?.refresh_due && !byId("plugin-refresh").disabled) load();
       });
     }
     byId("plugin-close").addEventListener("click", close);

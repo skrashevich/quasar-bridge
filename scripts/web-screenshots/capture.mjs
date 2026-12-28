@@ -193,10 +193,8 @@ async function checkPlugins(page, output, binary, config) {
     await dialog.getByRole("button", {name: operation, exact: true}).click();
     await click("Готово");
   };
-  await page.getByRole("link", { name: "AirPlay", exact:true }).click();
-  await page.locator("#airplay-plugins").click();
-  await page.getByRole("button", {name: "Установить из GitHub", exact: true}).waitFor();
-  await page.locator("#plugin-search").fill("");
+  await page.getByRole("link", {name: "Расширения", exact:true}).click();
+  assert.equal(await page.getByRole("link", {name: "AirPlay", exact:true}).count(), 0);
   const cards = page.locator("#plugin-cards article");
   await cards.filter({hasText: "builtin/counter"}).waitFor();
   await cards.filter({hasText: "builtin/station-status"}).waitFor();
@@ -313,7 +311,7 @@ done
     await click("Проверить перед установкой");
     await approve("Установить", true);
     await page.getByRole("link", {name:"AirPlay", exact:true}).click();
-    const player = page.locator("#airplay");
+    const player = page.locator("#service-airplay");
     await player.getByRole("button", {name:"Включить AirPlay"}).click();
     await player.locator('[data-field="connected"]').filter({hasText:/^Подключён$/}).waitFor();
     await player.getByLabel("Громкость, %").fill("40");

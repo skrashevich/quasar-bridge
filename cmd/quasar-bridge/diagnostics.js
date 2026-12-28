@@ -1,7 +1,7 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const pageNames = { overview: "Обзор", routing: "Маршрутизация", plugins: "Расширения", account: "ChatGPT", settings: "Настройки", query: "Чат", airplay: "AirPlay", history: "История", logs: "Журнал событий" };
+const pageNames = { overview: "Обзор", routing: "Маршрутизация", plugins: "Расширения", account: "ChatGPT", settings: "Настройки", query: "Чат", history: "История", logs: "Журнал событий" };
 const state = { page: "overview", status: null, config: null, restartRun: "", settings: new Map(), drafts: new Map(), configBusy: false, statusBusy: false, historyBusy: false, queryBusy: false, queryDialog: storedQueryDialog(), queryMessages: [], queryExpired: false };
 function storedQueryDialog() {
   try { return sessionStorage.getItem("quasarBridge.queryDialog") || ""; } catch (_) { return ""; }

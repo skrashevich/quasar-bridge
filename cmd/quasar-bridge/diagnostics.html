@@ -25,7 +25,6 @@
       <a href="#account" class="nav-link"><span aria-hidden="true">◎</span> ChatGPT</a>
       <a href="#settings" class="nav-link"><span aria-hidden="true">≡</span> Настройки <span id="nav-dirty" class="nav-count" hidden></span></a>
       <a href="#query" class="nav-link"><span aria-hidden="true">↗</span> Чат</a>
-      <a href="#airplay" class="nav-link"><span aria-hidden="true">♫</span> AirPlay</a>
       <a href="#history" class="nav-link"><span aria-hidden="true">◷</span> История</a>
       <a href="#logs" class="nav-link"><span aria-hidden="true">▤</span> Журнал событий</a>
     </nav>
@@ -201,7 +200,7 @@
       <p id="config-message" class="notice" role="status" hidden></p><p id="config-summary" class="muted small">Загружаем каталог настроек…</p>
       <form id="settings-form" novalidate><div id="settings-fields"></div><div class="save-bar"><div><strong id="dirty-summary">Нет несохранённых изменений</strong><span id="pending-summary" class="muted small"></span></div><div class="actions"><button id="discard-config" type="button" class="quiet" disabled>Отменить правки</button><button id="save-config" type="submit" class="primary" disabled>Сохранить в файл</button></div></div></form>
       <section class="apply-section" aria-labelledby="apply-title"><div><h3 id="apply-title">Применение настроек</h3><p id="apply-help" class="muted">После сохранения здесь появится способ применения.</p></div><div class="actions"><button id="reload-config" type="button" disabled>Применить без перезапуска</button><button id="restart-config" type="button" disabled>Перезапустить Bridge…</button></div></section>
-      <div id="restart-confirmation" class="confirmation" hidden><div><strong>Перезапустить Bridge сейчас?</strong><p>Текущие запросы и AirPlay прервутся. Панель попробует подключиться к новому процессу автоматически.</p></div><div class="actions"><button id="cancel-restart" type="button">Отмена</button><button id="confirm-restart" type="button" class="danger">Перезапустить</button></div></div>
+      <div id="restart-confirmation" class="confirmation" hidden><div><strong>Перезапустить Bridge сейчас?</strong><p>Текущие запросы и работа расширений прервутся. Панель попробует подключиться к новому процессу автоматически.</p></div><div class="actions"><button id="cancel-restart" type="button">Отмена</button><button id="confirm-restart" type="button" class="danger">Перезапустить</button></div></div>
     </section>
     <section id="query" class="page" aria-labelledby="query-title" hidden>
       <h2 id="query-title" class="visually-hidden">Чат с колонкой</h2>
@@ -216,14 +215,6 @@
       </section>
       <p id="execute-help" class="chat-footnote">Ответы приходят без озвучивания. Воспроизведение имитируется. Внешние команды, команды умного дома и изменения настроек выполняются.</p>
       <details id="query-diagnostics" class="surface technical-details query-diagnostics"><summary>Проверка маршрутизации</summary><p class="muted small">Введите фразу в поле чата и проверьте, кто её обработает. Эти проверки не отправляют сообщение и не выполняют команду.</p><div class="query-actions"><button id="decide-query" type="button">Проверить маршрут</button><button id="preview-query" type="button">Сравнить правила</button></div><p id="query-message" class="notice" role="status" hidden></p><div id="route-result" class="route-result" hidden></div><section id="decision-section" aria-labelledby="decision-title" hidden><div class="section-heading"><h3 id="decision-title">Выбранный маршрут</h3><span id="decision-meta" class="muted small"></span></div><p id="decision-route" class="route-name"></p><p id="decision-source" class="route-explanation"></p><details class="raw-state"><summary>Результат в JSON</summary><pre id="decision-json" tabindex="0" aria-label="Результат проверки маршрута в JSON"></pre></details></section></details>
-    </section>
-    <section id="airplay" data-service-slot="airplay" class="page" aria-labelledby="airplay-title" hidden>
-      <h2 id="airplay-title" class="visually-hidden">Управление AirPlay</h2>
-      <section id="airplay-install" class="surface" hidden>
-        <h3>Расширение AirPlay</h3>
-        <p>Чтобы принимать звук с телефона или компьютера, установите или включите расширение AirPlay. Приёмник запускается только по команде.</p>
-        <button id="airplay-plugins" type="button" class="primary">Открыть AirPlay в расширениях</button>
-      </section>
     </section>
     <section id="history" class="page" aria-labelledby="history-title" hidden>
       <h2 id="history-title" class="visually-hidden">История диалогов</h2>
