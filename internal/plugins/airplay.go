@@ -10,6 +10,7 @@ import (
 	"time"
 
 	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/localfile"
 )
 
@@ -113,7 +114,7 @@ func (m Manifest) serviceRequest(r Request) any {
 // ImportReceiverSettings runs only after the upgrade or the approved install
 // has staged the reviewed receiver. An arbitrary plugin with the same ID must
 // never get an old config section or be executed as a migration.
-func (s *Store) ImportReceiverSettings(ctx context.Context, plan *Plan, stage string, legacy any) error {
+func (s *Store) ImportReceiverSettings(ctx context.Context, plan *Plan, stage string, legacy any, base bridge.RoutingConfig) error {
 	item := plan.Item
 	pkg := item.Package
 	if !plan.Downloads() || !isReceiver(pkg.Manifest) || pkg.Pin.ManifestSHA256 != receiverManifestSHA ||
@@ -129,12 +130,12 @@ func (s *Store) ImportReceiverSettings(ctx context.Context, plan *Plan, stage st
 	if stage == "" || digestOf(pkg.Raw) != receiverManifestSHA {
 		return errors.New("Не удалось проверить пакет для переноса настроек.")
 	}
-	return s.importSettings(ctx, plan, stage, legacy)
+	return s.importSettings(ctx, plan, stage, legacy, base)
 }
 
 // Invoke the installed program in its own data directory, with the same
 // restricted environment and bounded JSON transport as a service call.
-func (s *Store) importSettings(ctx context.Context, plan *Plan, stage string, legacy any) error {
+func (s *Store) importSettings(ctx context.Context, plan *Plan, stage string, legacy any, base bridge.RoutingConfig) error {
 	item := plan.Item
 	dir := filepath.Join(s.root, "data", item.Instance)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -169,5 +170,12 @@ func (s *Store) importSettings(ctx context.Context, plan *Plan, stage string, le
 	}
 	plan.Item = item
 	plan.next.Installed[plan.next.index(item.Package.Manifest.ID)] = item
+	// Commands capture the settings path and snapshot key when compiled.
+	// Rebuild before commit, so the very first voice call matches the service.
+	policy, err := bridge.CompileRouting(s.compose(base, plan.next, item.Package.Manifest.ID))
+	if err != nil {
+		return err
+	}
+	plan.Policy = policy
 	return nil
 }

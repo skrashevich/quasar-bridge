@@ -87,7 +87,7 @@ func (p *pluginPanel) installAirPlay(ctx context.Context, generation uint64, pkg
 	}
 	// Commit rechecks the registry generation, disk contents and revocations.
 	// Recompose against current rules to preserve concurrent edits.
-	if err := p.store.ImportReceiverSettings(ctx, plan, stage, p.c.active.AirPlay); err != nil {
+	if err := p.store.ImportReceiverSettings(ctx, plan, stage, p.c.active.AirPlay, p.c.active.Routing); err != nil {
 		return fmt.Errorf("перенос настроек AirPlay: %w", err)
 	}
 	if err := p.store.Commit(plan, stage); err != nil {
@@ -119,7 +119,7 @@ func (p *pluginPanel) importLegacySettings(ctx context.Context, plan *plugins.Pl
 			return err
 		}
 	}
-	return p.store.ImportReceiverSettings(ctx, plan, stage, cfg)
+	return p.store.ImportReceiverSettings(ctx, plan, stage, cfg, p.c.active.Routing)
 }
 
 // Only the original service and 1.1 used host settings at runtime.

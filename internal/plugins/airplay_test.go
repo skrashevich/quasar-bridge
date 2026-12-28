@@ -88,7 +88,11 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 func TestImportSettingsBelongsToReceiver(t *testing.T) {
 	const script = `#!/bin/sh
 read -r input
-case "$input" in *'"method":"migrate"'*) ;; *) exit 2;; esac
+case "$input" in
+ *'"method":"migrate"'*) ;;
+ *'"method":"start"'*'"delay_ms":"0"'*|*'"delay_ms":"0"'*'"method":"start"'*) echo '{"status":{"state":"running"},"message":"started"}'; exit 0 ;;
+ *) exit 2;;
+esac
 printf '%s\n' '{"status":{"state":"stopped","settings":{"name":"Kitchen","volume_db":"-18.25","delay_ms":"0"}}}'
 `
 	s := testStore(t)
@@ -104,14 +108,22 @@ printf '%s\n' '{"status":{"state":"stopped","settings":{"name":"Kitchen","volume
 	defer os.RemoveAll(stage)
 	old := map[string]any{"name": "Kitchen"}
 	// A different upload claiming the airplay ID cannot receive the config.
-	if err = s.ImportReceiverSettings(t.Context(), plan, stage, old); err != nil || plan.Item.Settings["delay_ms"] != "" {
+	if err = s.ImportReceiverSettings(t.Context(), plan, stage, old, bridge.DefaultRoutingConfig()); err != nil || plan.Item.Settings["delay_ms"] != "" {
 		t.Fatal("ID-only import", err)
 	}
-	if err = s.importSettings(t.Context(), plan, stage, old); err != nil {
+	if err = s.importSettings(t.Context(), plan, stage, old, bridge.DefaultRoutingConfig()); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Commit(plan, stage); err != nil {
 		t.Fatal(err)
+	}
+	s.SyncServices(bridge.DefaultRoutingConfig(), nil)
+	defer s.CloseServices()
+	engine := bridge.Engine{Services: s}
+	engine.PublishRouting(plan.Policy)
+	answer, err := engine.Resolve(t.Context(), "включи эйрплей")
+	if err != nil || answer.Answer != "started" {
+		t.Fatalf("first voice command after import failed: %v %s", err, answer.Answer)
 	}
 	reopened := Open(filepath.Join(filepath.Dir(s.root), "config.json"))
 	if reopened.Problem != "" || len(reopened.State().Installed) != 1 {
@@ -139,7 +151,7 @@ echo '{"status":{"state":"stopped","settings":{"unknown":true}}}'
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(stage)
-	if err = s.importSettings(t.Context(), plan, stage, map[string]any{}); err == nil || s.State().Generation != 0 {
+	if err = s.importSettings(t.Context(), plan, stage, map[string]any{}, bridge.DefaultRoutingConfig()); err == nil || s.State().Generation != 0 {
 		t.Fatal("invalid result accepted")
 	}
 }
