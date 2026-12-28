@@ -395,24 +395,11 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if !p.classifierEnabled {
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}
 	}
-	failed := RouteDecision{Route: p.classifier.OnError, Source: "classifier_error"}
-	if ctx.Err() != nil {
-		return failed
-	}
-	if cfg := p.classifier; cfg.Local != "" {
-		local := e.localDecision(ctx, cfg, text, snapshot.PrivateHistory)
-		if ctx.Err() != nil {
-			return failed
-		}
-		if local.Route != "" {
-			return local
-		}
-		// Attach the reason for declining even when the LLM cache answers.
-		defer func() { decision.LocalIssue = local.LocalIssue; decision.Confidence = local.Confidence }()
-		if cfg.LocalFallback == "on_error" {
-			return RouteDecision{Route: cfg.OnError, Source: "classifier_fallback"}
-		}
-	}
+	return e.classify(ctx, p, text, snapshot)
+}
+
+func (e *Engine) llmDecision(ctx context.Context, p *RoutingPolicy, text string, snapshot dialogue.Snapshot, threshold float64) RouteDecision {
+	failed := RouteDecision{Source: "classifier_error", LocalIssue: "unavailable"}
 	client, model := e.LLM, ""
 	if e.Classifier != nil {
 		client, model = e.Classifier(p.classifier.ClassifierSettings)
@@ -428,8 +415,12 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	var key routeKey
 	if cache != nil {
 		key = classifierKey(model, text)
-		if route := cache.get(key, time.Now()); route != "" {
-			return RouteDecision{Route: route, Source: "classifier_cache"}
+		if entry := cache.get(key, time.Now()); entry.route != "" {
+			d := RouteDecision{Route: entry.route, Source: "classifier_cache"}
+			if threshold > 0 {
+				d.Confidence = &entry.confidence
+			}
+			return d
 		}
 	}
 	if n := p.classifier.ContextMessages; n != nil && len(history) > *n {
@@ -437,32 +428,65 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	}
 	classCtx, cancel := context.WithTimeout(ctx, time.Duration(p.classifier.TimeoutMS)*time.Millisecond)
 	defer cancel()
-	messages := []llm.Message{{Role: "system", Content: p.classifier.Prompt}}
+	prompt := p.classifier.Prompt
+	if threshold > 0 {
+		prompt += `
+В каждый вариант JSON, включая команду, обязательно добавь числовое поле "confidence" от 0 до 1 с оценкой уверенности в выборе маршрута. Пример формата {"route":"yandex","confidence":0.85}.`
+	}
+	messages := []llm.Message{{Role: "system", Content: prompt}}
 	messages = append(messages, history...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	answer, err := client.Complete(classCtx, messages, true)
-	if err != nil || classCtx.Err() != nil {
+	if classCtx.Err() != nil {
+		failed.LocalIssue = "timeout"
 		return failed
 	}
+	if err != nil {
+		return failed
+	}
+	failed.LocalIssue = "invalid"
+	data := []byte(answer)
 	var choice struct {
 		Route string `json:"route"`
 	}
-	data := []byte(answer)
 	if json.Unmarshal(data, &choice) != nil {
 		return failed
 	}
-	if directRoute(choice.Route) {
-		if cache != nil {
-			cache.put(key, choice.Route, time.Now())
+	d := RouteDecision{Route: choice.Route, Source: "classifier"}
+	var score float64
+	if threshold > 0 {
+		var scored struct {
+			Route      string   `json:"route"`
+			Command    string   `json:"command"`
+			Confidence *float64 `json:"confidence"`
 		}
-		return RouteDecision{Route: choice.Route, Source: "classifier"}
+		if json.Unmarshal(data, &scored, json.RejectUnknownMembers(true)) != nil || scored.Confidence == nil || *scored.Confidence < 0 || *scored.Confidence > 1 {
+			return failed
+		}
+		score, d.Command, d.Confidence = *scored.Confidence, scored.Command, scored.Confidence
+	} else if choice.Route == "command" {
+		// Preserve the strict route-only command schema for existing installations.
+		var command struct {
+			Route   string `json:"route"`
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(data, &command, json.RejectUnknownMembers(true)) != nil {
+			return failed
+		}
+		d.Command = command.Command
 	}
-	var command struct {
-		Route   string `json:"route"`
-		Command string `json:"command"`
-	}
-	if choice.Route != "command" || json.Unmarshal(data, &command, json.RejectUnknownMembers(true)) != nil || p.classifier.Commands[command.Command] == "" {
+	if d.Route == "command" {
+		if p.classifier.Commands[d.Command] == "" {
+			return failed
+		}
+	} else if !directRoute(d.Route) || d.Command != "" {
 		return failed
 	}
-	return RouteDecision{Route: "command", Command: command.Command, Source: "classifier"}
+	if score < threshold {
+		return RouteDecision{Source: "classifier", Confidence: d.Confidence, LocalIssue: "uncertain"}
+	}
+	if cache != nil {
+		cache.put(key, choice.Route, score, time.Now())
+	}
+	return d
 }

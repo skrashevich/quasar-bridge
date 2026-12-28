@@ -57,6 +57,7 @@ type nativeRequest struct {
 	audioInput                      []byte
 	audioInputDone                  bool
 	inputWhisper                    bool
+	whisperDone                     chan struct{} // closed after publishing inputWhisper, nil when disabled
 	streaming                       bool
 	listenOnStreamStart             bool
 	partial                         uint32
@@ -242,7 +243,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		p.input = append([]byte{}, data...)
 		p.gated = !p.isText || n.GateText
 
-		slog.Info("native_request_shape", "request", requestTag(id), "text_bytes", len(p.text), "event_type", req.GetRequest().GetEvent().GetType().String(), "stream", e.GetHeader().GetStreamId(), "unknown_request_bytes", len(req.ProtoReflect().GetUnknown()), "payload_bytes", len(req.GetRequest().GetEvent().GetPayloadRaw()))
+		slog.Info("native_request_shape", "request", requestTag(id), "has_spotter", req.GetSpotterPhrase() != "", "text_bytes", len(p.text), "event_type", req.GetRequest().GetEvent().GetType().String(), "stream", e.GetHeader().GetStreamId(), "unknown_request_bytes", len(req.ProtoReflect().GetUnknown()), "payload_bytes", len(req.GetRequest().GetEvent().GetPayloadRaw()))
 		n.mu.Lock()
 		if n.requests[id] != nil {
 			n.mu.Unlock()
@@ -728,6 +729,16 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 		}
 	}
 	n.maybeResolve(p)
+	// Limit policy changes to replies correlated to this input. Unknown
+	// events, pushes and unmodified frames pass through byte-for-byte.
+	if !n.ShouldListen && suppressCloudListen(e) {
+		out, err := f.Marshal()
+		if err != nil {
+			return err
+		}
+		data = out
+		slog.Info("native_cloud_listen_suppressed", "request", requestTag(p.id), "event", f.Kind())
+	}
 	if err := n.down(ctx, k, data); err != nil {
 		return err
 	}
@@ -748,19 +759,9 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 	n.mu.Unlock()
 	n.wg.Go(func() {
 		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
-			inputBytes := len(audioInput)
-			pcm, err := decodeWhisperOpus(audioInput)
-			audioInput = nil
-			if err == nil {
-				m := acousticWhisper(pcm)
-				n.mu.Lock()
-				p.inputWhisper = m.Whisper
-				n.mu.Unlock()
-				slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced)
-			} else {
-				slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", inputBytes, "reason", err.Error())
-			}
+			n.startWhisper(p, audioInput)
 		}
+		audioInput = nil
 		if n.DecisionDelay > 0 {
 			select {
 			case <-time.After(n.DecisionDelay):
@@ -780,7 +781,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		} else if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
-				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
+				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "attempts", decision.Attempts)
 				stop := func() {}
 				if p.speech == nil && decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true
@@ -1024,6 +1025,18 @@ func (n *Native) synthesize(p *nativeRequest, text string) error {
 			if sent, sendErr := n.pluginSpeech(p, audio); sent {
 				return sendErr
 			}
+		}
+	}
+	// Only synthesis needs the acoustic result. Routing (including the
+	// Yandex pass-through), tools and text generation must not wait for it.
+	if p.whisperDone != nil {
+		select {
+		case <-p.ctx.Done():
+			return p.ctx.Err()
+		case <-p.whisperDone:
+		}
+		if err := p.ctx.Err(); err != nil {
+			return err
 		}
 	}
 	if p.inputWhisper {

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"math"
 	"os"
 	"slices"
+	"time"
 
 	opus "github.com/skrashevich/go-opus"
 )
@@ -37,6 +39,30 @@ func (n *Native) collectWhisperAudio(data []byte) {
 		p.audioInput = append(p.audioInput, data[4:]...)
 		return
 	}
+}
+
+// Start before handing the request to any resolver. The audio buffer has
+// been detached under n.mu. No other goroutine appends to it after this point.
+func (n *Native) startWhisper(p *nativeRequest, audio []byte) {
+	p.whisperDone = make(chan struct{})
+	n.wg.Go(func() {
+		defer close(p.whisperDone)
+		if p.ctx.Err() != nil {
+			return
+		}
+		start := time.Now()
+		pcm, err := decodeWhisperOpus(audio)
+		if err != nil {
+			slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", len(audio), "reason", err.Error())
+			return
+		}
+		if p.ctx.Err() != nil {
+			return
+		}
+		m := acousticWhisper(pcm)
+		p.inputWhisper = m.Whisper
+		slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced, "elapsed_ms", time.Since(start).Milliseconds())
+	})
 }
 
 func decodeWhisperOpus(b []byte) (pcm []float32, err error) {

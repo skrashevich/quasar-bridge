@@ -68,7 +68,7 @@
         <div class="test-inputs"><label>Пробная фраза<input id="routing-phrase" placeholder="Например, включи свет на кухне" required maxlength="8000"></label><label>ID слова активации <span class="optional">(необязательно)</span><input id="routing-wake" placeholder="Например, alice"></label><button type="submit" class="primary">Проверить</button></div>
         <p id="routing-test-message" class="notice" role="status" hidden></p><div id="routing-result" class="route-result" aria-live="polite" hidden></div>
         <details id="routing-live" hidden><summary>Проверить выбор Bridge</summary>
-          <p class="muted small">Bridge учтёт доступность обработчиков и команды плеера. Если потребуется классификация, он отправит фразу настроенной модели. Сама команда не выполняется.</p>
+          <p class="muted small">Bridge учтёт доступность обработчиков и команды плеера. Если потребуется классификация, Bridge проверит фразу по очереди на включённых этапах. Плагин и языковая модель могут передать её на сервер. Сама команда не выполняется.</p>
           <button type="button" id="routing-decide">Определить маршрут</button><p id="routing-live-result" class="notice" role="status" hidden></p>
         </details>
       </form>
@@ -87,25 +87,17 @@
       <form id="routing-options" class="surface"><h2>Если правила не подошли</h2><fieldset disabled><label class="switch-label"><input id="classifier-enabled" type="checkbox"> Включить классификатор запросов</label>
         <label>Маршрут при выключенном классификаторе<select id="default-route"></select></label><p id="classifier-help" class="muted small"></p>
         <div id="classifier-settings">
-          <label>Способ выбора маршрута<select id="classifier-local">
-            <option value="">Языковая модель</option>
-            <option value="builtin">На устройстве · n-граммы</option>
-            <option value="plugin">Плагин классификации</option>
-          </select></label>
-          <div id="classifier-local-settings" hidden>
-            <p id="classifier-local-help" class="muted small"></p>
-            <div class="rule-grid">
-              <label>Минимальная уверенность, %<input type="number" min="1" max="100" step="any" id="classifier-confidence" required></label>
-              <label id="classifier-local-time-label">Тайм-аут плагина, мс<input type="number" min="1" max="10000" id="classifier-local-time" required></label>
-              <label>При низкой уверенности или ошибке<select id="classifier-fallback">
-                <option value="llm">Спросить языковую модель</option>
-                <option value="on_error">Использовать резервный маршрут</option>
-              </select></label>
-            </div>
+          <h3>Порядок классификации</h3>
+          <p class="muted small">Включите нужные этапы и задайте порог для каждого. Первый уверенный ответ определит маршрут. При ошибке или низкой оценке Bridge перейдёт к следующему этапу.</p>
+          <ol id="classifier-stages" class="rules" aria-label="Этапы классификации"></ol>
+          <p id="classifier-path" class="small" aria-live="polite"></p>
+          <div id="classifier-plugin-settings" hidden>
+            <p class="muted small">Разрешите одному сервису классификацию в разделе «Расширения». Он получит фразу и описания разрешённых команд. Сетевой плагин может передать их своему серверу.</p>
+            <label>Тайм-аут плагина, мс<input type="number" min="1" max="10000" id="classifier-local-time" required></label>
           </div>
           <div id="classifier-llm-settings">
           <h3 id="classifier-llm-title">Языковая модель</h3>
-          <p class="muted small">Выбирает маршрут. Ответы и инструменты остаются у основной модели.</p>
+          <p class="muted small">При пороге 0% достаточно корректного маршрута. Выше 0% модель должна также оценить свою уверенность. Если оценки нет, Bridge перейдёт дальше. Ответы и инструменты остаются у основной модели.</p>
           <div class="rule-grid">
             <label>Провайдер<select id="classifier-provider"><option value="inherit">Как у основной модели</option><option value="chat_completions">Отдельный сервер · Chat Completions</option><option value="responses">Отдельный сервер · Responses</option></select></label>
             <label>Модель<input id="classifier-model" list="classifier-models" maxlength="256" autocomplete="off" placeholder="Основная модель"></label>

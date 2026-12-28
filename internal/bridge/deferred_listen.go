@@ -15,6 +15,20 @@ import (
 	endpoint "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/endpoint"
 )
 
+// Both the initial envelope and later streaming parts may ask the SDK
+// to reopen the microphone. Preserve all text, directives and unknown fields.
+func suppressCloudListen(e *server.TServerMessage_TEvent) bool {
+	if v := e.GetAliceResponse().GetVoiceResponse(); v.GetShouldListen() {
+		v.ShouldListen = false
+		return true
+	}
+	if b := e.GetDeferredAliceResponse().GetBaseResponse(); b.GetShouldListen() {
+		b.ShouldListen = false
+		return true
+	}
+	return false
+}
+
 func invalidateAutoListen() *directive.TDirective {
 	return &directive.TDirective{Type: "client_action", Name: "invalidate_auto_listen_directive",
 		DirectiveType: endpoint.TCapability_InvalidateAutoListenDirectiveType, IsParallel: true,

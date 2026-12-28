@@ -62,12 +62,13 @@ type RouteDecision struct {
 	ticket     dialogue.Ticket
 	prepared   bool
 	handler    *RoutingCommand
-	Route      string   `json:"route"`
-	Command    string   `json:"command,omitempty"`
-	Rule       string   `json:"rule,omitempty"`
-	Source     string   `json:"source"`
-	Confidence *float64 `json:"confidence,omitempty"`
-	LocalIssue string   `json:"local_issue,omitempty"`
+	Route      string              `json:"route"`
+	Command    string              `json:"command,omitempty"`
+	Rule       string              `json:"rule,omitempty"`
+	Source     string              `json:"source"`
+	Confidence *float64            `json:"confidence,omitempty"`
+	LocalIssue string              `json:"local_issue,omitempty"`
+	Attempts   []ClassifierAttempt `json:"attempts,omitempty"`
 }
 type compiledRule struct {
 	exact                bool
@@ -97,6 +98,7 @@ type RoutingPolicy struct {
 	commands                        map[string]*RoutingCommand
 	defaultRoute                    string
 	classifier                      ClassifierConfig
+	stages                          []ClassifierStage
 	cache                           *routeCache
 	classifierEnabled               bool
 	refusalEnabled                  bool
@@ -218,6 +220,7 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	if err := cfg.Classifier.validate(); err != nil {
 		return nil, err
 	}
+	cfg.Classifier.Cascade = slices.Clone(cfg.Classifier.Cascade)
 	if n := cfg.Classifier.ContextMessages; n != nil {
 		cfg.Classifier.ContextMessages = new(*n)
 	}
@@ -225,6 +228,7 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		cfg.Classifier.Cache = new(*cache)
 	}
 	p := &RoutingPolicy{cache: newRouteCache(cfg.Classifier.Cache), defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
+	p.stages = p.classifier.stages()
 	if err := p.compileCommands(cfg); err != nil {
 		return nil, err
 	}

@@ -50,7 +50,7 @@ func TestClassifierPanelSettings(t *testing.T) {
 	post := func(fields string) *httptest.ResponseRecorder {
 		return diagnosticAPIRequest(mux, "POST", "routing/options", `{"expected_revision":"`+c.engine.RoutingStatus().Revision+`","classifier_enabled":true,"classifier":{"timeout_ms":7000,`+fields+`}}`, "application/json")
 	}
-	for _, bad := range []string{`"local":"bogus"`, `"min_confidence":1.1`, `"local_timeout_ms":10001`, `"local_fallback":"bad"`, `"provider":"bogus"`, `"provider":"inherit","base_url":"http://server"`, `"provider":"responses","model":"x","base_url":"https://user:pass@example.com"`, `"cache":{"enabled":true,"max_entries":99999,"ttl_seconds":20}`, `"context_messages":-1`} {
+	for _, bad := range []string{`"cascade":[]`, `"cascade":[{"type":"llm"}],"local":"builtin"`, `"cascade":[{"type":"plugin","min_confidence":0.8},{"type":"plugin","min_confidence":0.7}]`, `"local":"bogus"`, `"min_confidence":1.1`, `"local_timeout_ms":10001`, `"local_fallback":"bad"`, `"provider":"bogus"`, `"provider":"inherit","base_url":"http://server"`, `"provider":"responses","model":"x","base_url":"https://user:pass@example.com"`, `"cache":{"enabled":true,"max_entries":99999,"ttl_seconds":20}`, `"context_messages":-1`} {
 		if r := post(bad); r.Code == 200 {
 			t.Fatal(bad)
 		}
@@ -76,10 +76,20 @@ func TestClassifierPanelSettings(t *testing.T) {
 	if err != nil || saved.Routing.Classifier.Local != "builtin" || saved.Routing.Classifier.LocalFallback != "on_error" || saved.Routing.Classifier.MinConfidence != .75 || saved.Routing.Classifier.Model != "mini" {
 		t.Fatal("local settings not persisted", err)
 	}
+	if r := post(`"cascade":[{"type":"plugin","min_confidence":0.87},{"type":"builtin","min_confidence":0.78},{"type":"llm","min_confidence":0.5}],"model":"mini"`); r.Code != 200 {
+		t.Fatal(r.Code, r.Body)
+	}
+	saved, err = readConfig(c.path)
+	if err != nil || saved.Routing.Classifier.Local != "" || len(saved.Routing.Classifier.Cascade) != 3 || saved.Routing.Classifier.Cascade[1].MinConfidence != .78 {
+		t.Fatal("cascade not persisted", err)
+	}
+	if got := c.engine.Decide(t.Context(), "Сочини короткую сказку о роботе"); got.Source != "classifier_builtin" || len(got.Attempts) != 2 || got.Attempts[0].Type != "plugin" {
+		t.Fatal(got)
+	}
 	if r := post(`"provider":"inherit","model":""`); r.Code != 200 {
 		t.Fatal(r.Code, r.Body)
 	}
-	if c.active.Routing.Classifier.Local != "" || c.active.Routing.Classifier.Model != "" || c.active.Routing.Classifier.Cache != nil {
+	if c.active.Routing.Classifier.Cascade != nil || c.active.Routing.Classifier.Local != "" || c.active.Routing.Classifier.Model != "" || c.active.Routing.Classifier.Cache != nil {
 		t.Fatal("cannot reset classifier")
 	}
 }

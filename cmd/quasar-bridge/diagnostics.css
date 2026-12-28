@@ -308,6 +308,26 @@ footer { display:flex; gap:12px; border-top:1px solid var(--line); padding:22px 
 #classifier-settings .rule-grid { margin-top:12px; }
 #classifier-settings input:not([type=checkbox]),#classifier-settings select { width:100%; min-width:0; }
 #classifier-settings label { min-width:0; }
+#classifier-stages { margin:14px 0 8px; }
+.classifier-stage { display:grid; grid-template-columns:2ch minmax(0,1fr) 158px auto; align-items:center; gap:14px; padding:12px 16px; }
+.classifier-stage + .classifier-stage { border-top:1px solid var(--line); }
+.classifier-stage .switch-label { margin:0; }
+#routing .stage-threshold { display:grid; grid-template-columns:auto 82px; gap:8px; align-items:center; }
+.stage-moves { display:flex; gap:6px; }
+.stage-moves button { padding:8px 12px; }
+.stage-result { display:block; margin-top:6px; font-size:13px; }
+#classifier-path { margin:0 0 16px; color:var(--muted); overflow-wrap:anywhere; }
+@media (max-width:740px) {
+  .classifier-stage { grid-template-columns:2ch minmax(0,1fr) auto; gap:8px; padding:12px; }
+  .classifier-stage .rule-order { grid-row:1; }
+  .classifier-stage .switch-label { grid-column:2/4; }
+  .classifier-stage .stage-threshold { grid-column:2; grid-template-columns:minmax(0,1fr) 68px; }
+  .classifier-stage .stage-moves button { padding:8px; font-size:12px; }
+}
+@media (max-width:420px) {
+  .classifier-stage .stage-threshold,.classifier-stage .stage-moves { grid-column:2/4; }
+  .stage-moves button { flex:1; }
+}
 #classifier-help { margin:10px 0 16px; }
 #routing dialog,#plugin-dialog { padding:22px 24px; border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--ink); width:min(680px,94vw); max-height:92dvh; }
 #routing dialog::backdrop,#plugin-dialog::backdrop { background:rgba(15,40,53,.55); }

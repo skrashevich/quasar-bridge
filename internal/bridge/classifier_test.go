@@ -13,18 +13,18 @@ func TestRouteCacheLifetimeAndEviction(t *testing.T) {
 	c := newRouteCache(&ClassifierCacheConfig{true, 2, 10})
 	now := time.Now()
 	a, b, d := classifierKey("one", "Привет!"), classifierKey("one", "пока"), classifierKey("two", "Привет!")
-	c.put(a, "llm", now)
-	c.put(b, "yandex", now)
-	if c.get(classifierKey("one", "  ПРИВЕТ... "), now.Add(9*time.Second)) != "llm" {
+	c.put(a, "llm", 0, now)
+	c.put(b, "yandex", 0, now)
+	if c.get(classifierKey("one", "  ПРИВЕТ... "), now.Add(9*time.Second)).route != "llm" {
 		t.Fatal("miss")
 	}
-	c.put(d, "yandex", now)
-	if c.get(b, now) != "" || c.get(a, now.Add(10*time.Second)) != "" || c.get(d, now) != "yandex" {
+	c.put(d, "yandex", 0, now)
+	if c.get(b, now).route != "" || c.get(a, now.Add(10*time.Second)).route != "" || c.get(d, now).route != "yandex" {
 		t.Fatal("expected absolute TTL and LRU eviction")
 	}
 	for _, route := range []string{"command", "home", "classifier_error"} {
-		c.put(a, route, now)
-		if c.get(a, now) != "" {
+		c.put(a, route, 0, now)
+		if c.get(a, now).route != "" {
 			t.Fatal(route)
 		}
 	}

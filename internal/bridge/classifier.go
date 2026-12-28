@@ -16,6 +16,7 @@ import (
 
 // ClassifierSettings apply only to routing, never to a dialogue or tool call.
 type ClassifierSettings struct {
+	Cascade         []ClassifierStage      `json:"cascade,omitzero"`
 	Local           string                 `json:"local,omitempty"`
 	MinConfidence   float64                `json:"min_confidence,omitzero"`
 	LocalFallback   string                 `json:"local_fallback,omitempty"`
@@ -35,6 +36,26 @@ type ClassifierCacheConfig struct {
 }
 
 func (c ClassifierSettings) validate() error {
+	if c.Cascade != nil {
+		if len(c.Cascade) < 1 || len(c.Cascade) > 3 || c.Local != "" || c.MinConfidence != 0 || c.LocalFallback != "" {
+			return errors.New("classifier cascade requires 1..3 stages without legacy local, min_confidence or local_fallback")
+		}
+		seen := map[string]bool{}
+		for _, stage := range c.Cascade {
+			switch stage.Type {
+			case "builtin", "plugin", "llm":
+			default:
+				return errors.New("unknown classifier cascade stage")
+			}
+			if seen[stage.Type] {
+				return errors.New("duplicate classifier cascade stage")
+			}
+			seen[stage.Type] = true
+			if v := stage.MinConfidence; !(v >= .01 && v <= 1 || stage.Type == "llm" && v == 0) {
+				return errors.New("classifier stage confidence must be 0.01..1 or 0 for unscored LLM")
+			}
+		}
+	}
 	if c.Local != "" && c.Local != "builtin" && c.Local != "plugin" {
 		return errors.New("invalid classifier local mode")
 	}
@@ -78,9 +99,10 @@ func (c ClassifierSettings) validate() error {
 // session tickets, actions or service callbacks in a shared entry.
 type routeKey [sha256.Size]byte
 type routeEntry struct {
-	key     routeKey
-	route   string
-	expires time.Time
+	key        routeKey
+	route      string
+	confidence float64
+	expires    time.Time
 }
 type routeCache struct {
 	mu      sync.Mutex
@@ -107,20 +129,20 @@ func (c *routeCache) remove(e *list.Element) {
 	delete(c.entries, e.Value.(routeEntry).key)
 	c.recent.Remove(e)
 }
-func (c *routeCache) get(key routeKey, now time.Time) string {
+func (c *routeCache) get(key routeKey, now time.Time) routeEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.entries[key]; e != nil {
 		v := e.Value.(routeEntry)
 		if now.Before(v.expires) {
 			c.recent.MoveToFront(e)
-			return v.route
+			return v
 		}
 		c.remove(e)
 	}
-	return ""
+	return routeEntry{}
 }
-func (c *routeCache) put(key routeKey, route string, now time.Time) {
+func (c *routeCache) put(key routeKey, route string, confidence float64, now time.Time) {
 	if route != "yandex" && route != "llm" {
 		return
 	}
@@ -132,7 +154,7 @@ func (c *routeCache) put(key routeKey, route string, now time.Time) {
 	if c.recent.Len() >= c.limit {
 		c.remove(c.recent.Back())
 	}
-	c.entries[key] = c.recent.PushFront(routeEntry{key, route, now.Add(c.ttl)})
+	c.entries[key] = c.recent.PushFront(routeEntry{key, route, confidence, now.Add(c.ttl)})
 }
 
 // ClassifierProvider receives only the current utterance and the descriptions

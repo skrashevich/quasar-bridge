@@ -21,20 +21,89 @@ function routeOptions(select, routes) {
   select.replaceChildren(...routes.map(route => new Option(routeName(route), route)));
 }
 
+const stageNames = {builtin: "Встроенные n-граммы", plugin: "Плагин классификации", llm: "Языковая модель"};
+
+function renderStages(c) {
+  const stages = c.cascade ? [...c.cascade] : [];
+  if (!c.cascade) {
+    if (c.local) stages.push({type: c.local, min_confidence: c.min_confidence || .8});
+    if (!c.local || c.local_fallback !== "on_error") stages.push({type: "llm", min_confidence: 0});
+  }
+  const activeCount = stages.length;
+  for (const type of Object.keys(stageNames)) {
+    if (!stages.some(stage => stage.type === type)) stages.push({type, min_confidence: type === "llm" ? 0 : .8});
+  }
+  const list = byId("classifier-stages");
+  list.replaceChildren(...stages.map(({type, min_confidence}, index) => {
+    const row = element("li", "classifier-stage");
+    row.dataset.type = type;
+    const toggle = element("input");
+    toggle.type = "checkbox";
+    toggle.checked = index < activeCount;
+    const label = element("label", "switch-label");
+    label.append(toggle, stageNames[type]);
+    const score = element("input");
+    Object.assign(score, {type: "number", min: type === "llm" ? "0" : "1", max: "100", step: "any", required: true,
+      value: Number(((min_confidence || 0) * 100).toFixed(6))});
+    if (type === "llm") score.addEventListener("input", () => {
+      const value = score.valueAsNumber;
+      score.setCustomValidity(value > 0 && value < 1 ? "Укажите 0 или значение от 1 до 100." : "");
+    });
+    score.setAttribute("aria-label", stageNames[type] + " · порог уверенности, %");
+    const threshold = element("label", "stage-threshold", "Порог, %");
+    threshold.append(score);
+    const moves = element("div", "stage-moves");
+    for (const [label, up] of [["Выше", true], ["Ниже", false]]) {
+      const button = element("button", "quiet", label);
+      button.type = "button";
+      button.setAttribute("aria-label", stageNames[type] + " · " + label);
+      button.addEventListener("click", () => {
+        if (up) row.previousElementSibling.before(row);
+        else row.nextElementSibling.after(row);
+        updateClassifierFields();
+        (button.disabled ? moves.querySelector("button:enabled") : button)?.focus();
+      });
+      moves.append(button);
+    }
+    toggle.addEventListener("change", () => {
+      const firstOff = [...list.children].find(el => el !== row && !el.querySelector("input").checked);
+      list.insertBefore(row, toggle.checked ? firstOff || null : null);
+      updateClassifierFields();
+      toggle.focus();
+    });
+    row.append(element("span", "rule-order"), label, threshold, moves);
+    return row;
+  }));
+}
+
+function readStages() {
+  return [...byId("classifier-stages").children].filter(row => row.querySelector("input").checked).map(row => ({
+    type: row.dataset.type, min_confidence: row.querySelector("input[type=number]").valueAsNumber / 100
+  }));
+}
+
 function updateClassifierFields() {
-  const local = byId("classifier-local").value;
-  const plugin = local === "plugin";
-  const remote = !local || byId("classifier-fallback").value === "llm";
-  byId("classifier-local-settings").hidden = !local;
-  byId("classifier-confidence").disabled = !local;
-  byId("classifier-local-time-label").hidden = !plugin;
+  const types = readStages().map(stage => stage.type);
+  const plugin = types.includes("plugin");
+  const remote = types.includes("llm");
+  for (const [index, row] of [...byId("classifier-stages").children].entries()) {
+    const toggle = row.querySelector("input");
+    toggle.setCustomValidity(types.length ? "" : "Включите хотя бы один этап.");
+    row.querySelector(".rule-order").textContent = toggle.checked ? index + 1 : "–";
+    row.querySelector(".stage-threshold").hidden = row.querySelector("input[type=number]").disabled = !toggle.checked;
+    const moves = row.querySelector(".stage-moves");
+    moves.hidden = !toggle.checked;
+    moves.firstChild.disabled = index === 0;
+    moves.lastChild.disabled = index >= types.length - 1;
+  }
+  const end = routeName(routingView.data.active.classifier.on_error);
+  byId("classifier-path").textContent = types.length
+    ? [...types.map(type => stageNames[type]), "Резервный маршрут · " + end].join(" → ")
+    : "Включите хотя бы один этап.";
+  byId("classifier-plugin-settings").hidden = !plugin;
   byId("classifier-local-time").disabled = !plugin;
-  byId("classifier-local-help").textContent = plugin
-    ? "Разрешите одному сервису классификацию в разделе «Расширения». Он получит фразу и описания разрешённых команд. Сетевой плагин может передать их своему серверу."
-    : "Встроенная модель различает запросы к Алисе, языковой модели и умному дому. Для остальных случаев выберите резервный вариант.";
   byId("classifier-llm-settings").hidden = !remote;
   for (const field of byId("classifier-llm-settings").querySelectorAll("input,select")) field.disabled = !remote;
-  byId("classifier-llm-title").textContent = local ? "Резервная языковая модель" : "Языковая модель";
   const separate = byId("classifier-provider").value !== "inherit";
   const model = byId("classifier-model");
   model.required = remote && separate;
@@ -53,10 +122,8 @@ function readClassifierSettings() {
   const provider = byId("classifier-provider").value;
   const context = byId("classifier-context").value;
   return {
-    local: byId("classifier-local").value || undefined,
-    local_fallback: byId("classifier-local").value ? byId("classifier-fallback").value : undefined,
-    min_confidence: byId("classifier-local").value ? byId("classifier-confidence").valueAsNumber / 100 : undefined,
-    local_timeout_ms: byId("classifier-local").value === "plugin" ? byId("classifier-local-time").valueAsNumber : undefined,
+    cascade: readStages(),
+    local_timeout_ms: byId("classifier-local-time").valueAsNumber || 1500,
     provider, model: byId("classifier-model").value.trim(),
     base_url: provider === "inherit" ? "" : byId("classifier-url").value.trim(),
     reasoning_effort: byId("classifier-effort").value,
@@ -84,9 +151,7 @@ function showRouting() {
   byId("classifier-enabled").checked = data.active_behavior.classifier_enabled;
   byId("default-route").value = data.active_behavior.default_route;
   const classifier = data.active.classifier;
-  byId("classifier-local").value = classifier.local || "";
-  byId("classifier-confidence").value = Number(((classifier.min_confidence || .8) * 100).toFixed(6));
-  byId("classifier-fallback").value = classifier.local_fallback || "llm";
+  renderStages(classifier);
   byId("classifier-local-time").value = classifier.local_timeout_ms || 1500;
   byId("classifier-provider").value = classifier.provider || "inherit";
   byId("classifier-model").value = classifier.model || "";
@@ -142,7 +207,7 @@ function showRouting() {
 
 function showClassifierHelp() {
   byId("classifier-help").textContent = byId("classifier-enabled").checked
-    ? "Если классификатор недоступен, запрос получит " + routeName(routingView.data.active.classifier.on_error) + "."
+    ? "Если ни один этап не выберет маршрут, запрос получит " + routeName(routingView.data.active.classifier.on_error) + "."
     : "Запрос без совпадения сразу получит выбранный обработчик.";
 }
 
@@ -198,9 +263,15 @@ async function testLiveRoute() {
     const result = await post("api/decide", { text: byId("routing-phrase").value.trim(), wake_word: byId("routing-wake").value.trim() }, 80000);
     if (version !== routingView.testVersion) return;
     const source = sourceNames[result.source] || result.source;
-    const issue = {uncertain:"Недостаточно уверенности", unavailable:"Классификатор недоступен", timeout:"Истекло время ожидания", invalid:"Некорректный ответ классификатора"}[result.local_issue];
-    const score = result.confidence == null ? "" : "Оценка классификатора " + (100 * result.confidence).toFixed(1) + "%";
-    message("routing-live-result", [routeName(result.route, result.command), source, score, issue, result.rule && ruleLabel(result.rule), result.elapsed_ms + " мс"].filter(Boolean).join(" · "));
+    const issues = {uncertain:"Ниже порога или нет решения", unavailable:"Недоступен", timeout:"Тайм-аут", invalid:"Некорректный ответ"};
+    message("routing-live-result", [routeName(result.route, result.command), source, result.rule && ruleLabel(result.rule), result.elapsed_ms + " мс"].filter(Boolean).join(" · "));
+    for (const [index, attempt] of (result.attempts || []).entries()) {
+      const score = attempt.confidence == null ? "" : (100 * attempt.confidence).toFixed(1) + "%";
+      const threshold = attempt.min_confidence ? "порог " + Number((100 * attempt.min_confidence).toFixed(6)) + "%" : "";
+      const reason = attempt.issue ? issues[attempt.issue] || attempt.issue : "Маршрут выбран";
+      const line = [stageNames[attempt.type], attempt.cached && "Кеш", score, threshold, reason, attempt.elapsed_ms + " мс"].filter(Boolean).join(" · ");
+      byId("routing-live-result").append(element("span", "stage-result", (index + 1) + ". " + line));
+    }
   } catch (error) { if (version === routingView.testVersion) message("routing-live-result", error.message, true); }
   finally { button.disabled = false; }
 }
@@ -213,7 +284,7 @@ function renderRouteComparison(id, { active, saved }) {
     const section = element("section", "test-decision");
     let reason = sourceNames[decision.source] || decision.source;
     if (decision.rule) reason = "Совпало правило «" + ruleLabel(decision.rule) + "».";
-    else if (decision.route === "classify") reason = "В реальном запросе обработчика выберет модель.";
+    else if (decision.route === "classify") reason = "В реальном запросе Bridge проверит включённые этапы классификации.";
     section.append(element("h3", "", title), element("strong", "", routeName(decision.route, decision.command)), element("p", "small muted", reason));
     return section;
   }));
@@ -424,8 +495,6 @@ function setupRouting() {
       changeRouting("rule", { action: "delete", name, expected_revision: routingView.revision });
     }
   });
-  byId("classifier-local").addEventListener("change", updateClassifierFields);
-  byId("classifier-fallback").addEventListener("change", updateClassifierFields);
   byId("classifier-provider").addEventListener("change", updateClassifierFields);
   byId("classifier-cache").addEventListener("change", updateClassifierFields);
   byId("classifier-model").addEventListener("focus", async () => {
