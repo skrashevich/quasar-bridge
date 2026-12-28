@@ -24,6 +24,7 @@ type Manifest struct {
 	Autostart           bool                `json:"autostart,omitzero"`
 	Context             bool                `json:"context,omitzero"`
 	Events              []string            `json:"events,omitempty"`
+	STT                 *STTSpec            `json:"stt,omitempty"`
 	Providers           []string            `json:"providers,omitempty"`
 	Playback            bool                `json:"playback,omitzero"`
 	Service             string              `json:"service,omitempty"`
@@ -258,7 +259,7 @@ func ParseManifest(raw []byte) (Manifest, error) {
 			return Manifest{}, errors.New("unsupported plugin target or invalid bundle")
 		}
 		name := strings.ToLower(a.File)
-		if !artifactFileRE.MatchString(a.File) || names[name] || a.Size < 1 || a.Size > maxArtifactBytes || !ValidSHA256(a.SHA256) {
+		if !artifactFileRE.MatchString(a.File) || names[name] || a.Size < 1 || a.Size > a.maxSize() || !ValidSHA256(a.SHA256) {
 			return Manifest{}, errors.New("invalid or duplicate plugin artifact")
 		}
 		names[name] = true

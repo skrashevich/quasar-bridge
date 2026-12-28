@@ -589,6 +589,7 @@ const plugins = (() => {
   const providerLabels = {
     llm: "Модель — получает диалог и список инструментов, может вызывать их",
     tts: "Озвучивание — получает текст ответа",
+    stt: "Распознавание речи — получает аудио для расшифровки",
     memory: "Память — получает вопросы и ответы, может сохранять их"
   };
 
@@ -639,6 +640,7 @@ const plugins = (() => {
     if (m.providers?.length) {
       editor.append(element("h3", "", "Участие в диалоге"), note("Для каждой роли можно включить одно расширение. Разрешайте доступ только доверенным разработчикам."));
       for (const id of m.providers) grants.providers.push([id, option(providerLabels[id], previous?.providers?.includes(id))]);
+      if (m.stt) editor.append(note("Языки распознавания — " + m.stt.languages.join(", ") + ". Роль позволяет проверить запись в панели. Штатная обработка голосовых запросов Станции останется прежней."));
     }
     if (operation === "update") {
       const old = previous.source.manifest;
@@ -737,8 +739,59 @@ const plugins = (() => {
     info.append(note([item.enabled ? "Включено" : "Выключено", item.previous && "Можно вернуть версию " + item.previous.source.manifest.version].filter(Boolean).join(" · ")),
       controls, summary(item));
     if (item.enabled && !item.problem && item.bindings?.length) info.append(preview(item));
+    if (item.enabled && !item.problem && item.service_key && manifest.stt && item.providers?.includes("stt")) info.append(sttTest(item));
     info.append(group("dialog-actions", op("remove"), op("purge")));
     show(manifest.name, info);
+  }
+
+  function sttTest(item) {
+    const m = item.source.manifest;
+    const language = element("select");
+    for (const code of m.stt.languages) language.add(new Option(code, code));
+    const file = element("input");
+    file.type = "file";
+    file.accept = "audio/*";
+    const result = element("p", "plugin-value");
+    result.setAttribute("role", "status");
+    const run = button("Распознать запись", async () => {
+      const clip = file.files[0];
+      if (!clip || clip.size > 10 * 1024 * 1024) {
+        result.textContent = "Выберите аудиофайл до 10 МиБ.";
+        return;
+      }
+      file.disabled = language.disabled = run.disabled = true;
+      result.textContent = "Подготовка звука…";
+      try {
+        const decoder = new OfflineAudioContext(1, 1, 16000);
+        const buffer = await decoder.decodeAudioData(await clip.arrayBuffer());
+        if (!buffer.length || buffer.length > 30 * 16000) {
+          result.textContent = "Выберите запись длительностью до 30 секунд.";
+          return;
+        }
+        const mono = new Float32Array(buffer.length);
+        for (let c = 0; c < buffer.numberOfChannels; c++) {
+          const data = buffer.getChannelData(c);
+          for (let i = 0; i < data.length; i++) mono[i] += data[i] / buffer.numberOfChannels;
+        }
+        const pcm = new DataView(new ArrayBuffer(mono.length * 2));
+        mono.forEach((x, i) => pcm.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(x * 32768))), true));
+        if (!run.isConnected) return;
+        result.textContent = "Распознаём…";
+        const response = await request("api/plugins/recognize", {
+          method: "POST", mode: "same-origin", body: pcm.buffer,
+          headers: {"Content-Type": "application/octet-stream", "X-Quasar-CSRF": inventory.csrf_token,
+            "X-Quasar-Plugin": m.id, "X-Quasar-Service": item.service_key, "X-Quasar-Language": language.value}
+        }, 65000);
+        result.textContent = response.text || "Речь не обнаружена.";
+      } catch (error) {
+        result.textContent = error instanceof DOMException ? "Браузер не смог прочитать запись. Попробуйте WAV." : error.message;
+      } finally {
+        file.disabled = language.disabled = run.disabled = false;
+      }
+    });
+    return group("plugin-stack", element("h3", "", "Проверка распознавания"),
+      note("Аудио получит расширение «" + m.name + "». Bridge только покажет текст. Команда не выполнится."),
+      field("Язык записи", language), field("Аудиофайл до 30 секунд", file), run, result);
   }
 
   function preview(item, id) {

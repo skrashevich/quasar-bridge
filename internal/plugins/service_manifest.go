@@ -123,8 +123,11 @@ func (m *Manifest) validateService() error {
 		return errors.New("background features require a stdio service")
 	}
 	if !subset(m.Events, []string{"listening.started", "listening.finished", "speech.started", "speech.finished", "media.changed"}) ||
-		!subset(m.Providers, []string{"llm", "memory", "tts"}) {
+		!subset(m.Providers, []string{"llm", "memory", "tts", "stt"}) {
 		return errors.New("invalid or duplicate event or provider")
+	}
+	if (m.STT != nil) != slices.Contains(m.Providers, "stt") || m.STT != nil && !m.STT.valid() {
+		return errors.New("stt requires a matching provider, language list and mono 16 kHz s16le input")
 	}
 	if m.Service != "" && m.Service != "stdio" {
 		if err := legacyManifest(m); err != nil {

@@ -173,6 +173,27 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		writeDiagnosticError(w, 403, "Обновите страницу расширений.")
 		return
 	}
+	if action == "recognize" {
+		// This is a transcription test only. Do not route, journal or log
+		// the sample, transcript or provider error.
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Header.Get("Content-Type") != "application/octet-stream" {
+			writeDiagnosticError(w, http.StatusUnsupportedMediaType, "Ожидается звук PCM 16 кГц, моно.")
+			return
+		}
+		pcm, err := io.ReadAll(http.MaxBytesReader(w, r.Body, plugins.MaxSTTBytes))
+		if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {
+			writeDiagnosticError(w, 400, "Выберите запись длительностью до 30 секунд.")
+			return
+		}
+		text, err := p.store.RecognizeSample(r.Context(), r.Header.Get("X-Quasar-Plugin"), r.Header.Get("X-Quasar-Service"), r.Header.Get("X-Quasar-Language"), pcm)
+		if err != nil {
+			writeDiagnosticError(w, http.StatusConflict, "Не удалось распознать речь. Проверьте настройки и состояние расширения.")
+			return
+		}
+		writeDiagnosticJSON(w, 200, map[string]string{"text": text})
+		return
+	}
 	if action == "service" {
 		var req struct {
 			ID        string         `json:"id"`
@@ -532,7 +553,7 @@ func (p *pluginPanel) makePlan(ctx context.Context, e plugins.Edit, pkg plugins.
 }
 
 func (p *pluginPanel) execute(job *pluginJob, plan *pendingInstall, upload io.Reader) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	err := p.apply(ctx, plan, upload)
 	p.mu.Lock()

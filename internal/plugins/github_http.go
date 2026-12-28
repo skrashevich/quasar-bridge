@@ -55,7 +55,7 @@ func NewGitHub() *GitHub {
 		DisableCompression:     true,
 	}
 	return &GitHub{
-		client:   &http.Client{Transport: tr, Timeout: 90 * time.Second, CheckRedirect: githubRedirect},
+		client:   &http.Client{Transport: tr, Timeout: 5 * time.Minute, CheckRedirect: githubRedirect},
 		metadata: make(map[string]githubMetadata),
 	}
 }

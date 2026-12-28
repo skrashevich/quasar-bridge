@@ -261,7 +261,7 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 	transport := ctx
-	if m.Media {
+	if m.Media && req.SessionID == "" {
 		// A cancelled caller must not close shared pipes. Keep a separate
 		// hard limit for a genuinely unresponsive plugin and honour shutdown.
 		action, ok := m.Actions[req.Method]
@@ -289,6 +289,8 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 	if containsSecret(res, r.item.secretValues()) {
 		res = Response{}
 		err = errors.New("Ответ расширения содержит секретное значение.")
+	} else if (res.Recognition != nil && req.SessionID == "") || (req.SessionID != "" && res.Playback != nil) {
+		err = errAction
 	} else if res.Audio != nil && req.Method != "tts.synthesize" || res.Completion != nil && req.Method != "llm.chat" {
 		err = errAction
 	} else if res.Error != "" {
@@ -304,6 +306,16 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 		if err != nil {
 			r.failure = err.Error()
 		}
+	}
+	if req.SessionID != "" {
+		// A failed audio exchange may have left unread samples on the
+		// separate pipe. Never use that pipe for the next utterance.
+		if err != nil && r.child != nil {
+			r.clearTrack()
+			r.child.close(true)
+			r.child = nil
+		}
+		return res, err
 	}
 	if res.Playback != nil {
 		p := res.Playback

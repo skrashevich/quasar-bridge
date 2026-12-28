@@ -297,6 +297,52 @@ async function checkPlugins(page, output, binary, config) {
     await click("Удалить с данными");
     await approve("Удалить с данными", false);
 
+    // Test an explicitly granted recognizer via the real host and PCM pipe.
+    const stt = JSON.parse(await readFile(stopwatch[0]));
+    stt.id = "test-speech";
+    stt.name = "Проверка STT";
+    delete stt.panel;
+    stt.actions = Object.fromEntries(["start", "status", "stop"].map(k => [k, stt.actions[k]]));
+    stt.providers = ["stt"];
+    stt.stt = {languages:["ru","en"], format:"s16le", sample_rate:16000, channels:1};
+    const recognizer = Buffer.from(`#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"stt.push"'*)
+      test "$QUASAR_PLUGIN_STT_FD" = 3 || exit 1
+      test "$(dd bs=1 count=3200 <&3 2>/dev/null | wc -c)" -eq 3200 || exit 1 ;;
+    *'"method":"stt.finish"'*)
+      echo '{"status":{"state":"running"},"recognition":{"text":"Тестовая запись","final":true}}'; continue ;;
+  esac
+  echo '{"status":{"state":"running"}}'
+done
+`);
+    stt.artifacts = {"linux-sh":{file:"test.sh", size:recognizer.length, sha256:createHash("sha256").update(recognizer).digest("hex")}};
+    await click("Установить из файлов");
+    await dialog.locator("input[type=file]").setInputFiles([
+      {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(stt))},
+      {name:"test.sh", mimeType:"text/plain", buffer:recognizer}
+    ]);
+    await click("Проверить расширение");
+    const grant = dialog.getByLabel(/^Распознавание речи/);
+    assert.equal(await grant.isChecked(), false);
+    await grant.check();
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    await click("Управление");
+    // 100 ms of 16 kHz mono PCM silence with a WAV header.
+    const wav = Buffer.alloc(3244);
+    wav.write("RIFF"); wav.writeUInt32LE(3236, 4); wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+    wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(3200, 40);
+    await dialog.getByLabel("Аудиофайл до 30 секунд").setInputFiles({name:"test.wav", mimeType:"audio/wav",buffer:wav});
+    await click("Распознать запись");
+    await dialog.getByText("Тестовая запись", {exact:true}).waitFor();
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+
+
     // Exercise the real service binaries on the desktop host via a sh launcher.
     async function uploadService(id) {
       const source = new URL(id + "/", pluginsRoot);

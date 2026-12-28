@@ -18,12 +18,20 @@ func (a Artifact) Verify(target string, r io.Reader) error {
 }
 
 func (a Artifact) verifyTo(target string, r io.Reader, w io.Writer) error {
-	if a.Size < 1 || a.Size > maxArtifactBytes || !ValidSHA256(a.SHA256) {
-		return errors.New("invalid plugin file size or SHA-256")
-	}
 	return a.unpackTo(target, r, w, "")
 }
+
+func (a Artifact) maxSize() int64 {
+	if a.Format == "tar.gz" {
+		return maxBundleBytes
+	}
+	return maxArtifactBytes
+}
+
 func (a Artifact) unpackTo(target string, r io.Reader, w io.Writer, dest string) error {
+	if a.Size < 1 || a.Size > a.maxSize() || !ValidSHA256(a.SHA256) {
+		return errors.New("invalid plugin file size or SHA-256")
+	}
 	h := sha256.New()
 	limited := &io.LimitedReader{R: r, N: a.Size}
 	body := io.TeeReader(limited, io.MultiWriter(h, w))

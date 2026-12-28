@@ -356,9 +356,13 @@ func (g *GitHub) resolveTree(ctx context.Context, p Pin) (Source, error) {
 
 // Download writes to staging only. The caller must discard the file on error.
 func (g *GitHub) Download(ctx context.Context, s Source, w io.Writer) error {
+return g.download(ctx,s,w,"")
+}
+
+func (g *GitHub) download(ctx context.Context, s Source, w io.Writer, dest string) error {
 	p, a := s.Pin, s.Artifact
 	if p.RepositoryID <= 0 || p.OwnerID <= 0 || !ValidRepository(p.Repository) || !validPluginDir(p.Path) || !artifactFileRE.MatchString(a.File) ||
-		s.Manifest.Artifacts[s.Target] != a || a.Size < 1 || a.Size > maxArtifactBytes {
+		s.Manifest.Artifacts[s.Target] != a || a.Size < 1 || a.Size > a.maxSize() {
 		return errors.New("invalid pinned plugin artifact")
 	}
 	var path, accept string
@@ -381,5 +385,5 @@ func (g *GitHub) Download(ctx context.Context, s Source, w io.Writer) error {
 	if res.ContentLength >= 0 && res.ContentLength != a.Size {
 		return errors.New("unexpected plugin file size")
 	}
-	return a.verifyTo(s.Target, res.Body, w)
+	return a.unpackTo(s.Target, res.Body, w, dest)
 }

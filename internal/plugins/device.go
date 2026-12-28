@@ -126,7 +126,7 @@ func (a Artifact) checkResources(free int64) error {
 func (a Artifact) checkDeviceResources(d Device, free int64) error {
 	disk := a.Size + (2 << 20)
 	if a.Storage == "unpacked" {
-		disk += a.UnpackedSize
+		disk = a.UnpackedSize + (2 << 20)
 	}
 	if free < disk {
 		return fmt.Errorf("Для установки нужно %.1f МиБ свободного места с учётом резерва.", float64(disk)/(1<<20))

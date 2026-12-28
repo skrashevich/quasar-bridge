@@ -305,39 +305,43 @@ func (s *Store) StageWithReader(ctx context.Context, p Package, upload io.Reader
 			os.RemoveAll(stage)
 		}
 	}()
-	path := filepath.Join(stage, "run")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-	if err != nil {
-		return "", err
+	// Extract directly into a private staging directory. Nothing becomes
+	// executable by the supervisor until both digests have been verified.
+	receive := func(w io.Writer, dest string) error {
+		switch {
+		case p.File:
+			return p.Artifact.unpackTo(p.Target, upload, w, dest)
+		case p.Catalog:
+			return s.Catalog.download(ctx, p.Source, w, dest)
+		default:
+			return s.GitHub.download(ctx, p.Source, w, dest)
+		}
 	}
-	if p.File {
-		err = p.Artifact.verifyTo(p.Target, upload, f)
-	} else if p.Catalog {
-		err = s.Catalog.Download(ctx, p.Source, f)
-	} else {
-		err = s.GitHub.Download(ctx, p.Source, f)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return "", err
-	}
-	if p.Artifact.Format != "" {
-		if err = os.Chmod(path, 0600); err != nil {
+	if p.Artifact.Storage == "unpacked" {
+		dest := filepath.Join(stage, "package")
+		if err = os.Mkdir(dest, 0700); err != nil {
 			return "", err
 		}
-		if p.Artifact.Storage == "unpacked" {
-			dest := filepath.Join(stage, "package")
-			if err = extractPackage(path, p, dest); err != nil {
-				return "", err
-			}
-			if sum, err := treeDigest(dest); err != nil || sum != p.Artifact.TreeSHA256 {
-				return "", invalidBundle
-			}
-			if err = os.Remove(path); err != nil {
-				return "", err
-			}
+		if err = receive(io.Discard, dest); err != nil {
+			return "", err
+		}
+		if sum, err := treeDigest(dest); err != nil || sum != p.Artifact.TreeSHA256 {
+			return "", invalidBundle
+		}
+	} else {
+		mode := os.FileMode(0700)
+		if p.Artifact.Format != "" {
+			mode = 0600
+		}
+		f, err := os.OpenFile(filepath.Join(stage, "run"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if err != nil {
+			return "", err
+		}
+		if err = receive(f, ""); err == nil {
+			err = f.Sync()
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return "", err
 		}
 	}
 	if err = atomicFile(filepath.Join(stage, "plugin.json"), p.Raw, 0600); err != nil {

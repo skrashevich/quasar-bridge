@@ -86,7 +86,7 @@ func (f *catalogFixture) ResolveRelease(_ context.Context, repo, tag, digest str
 	}
 	return f.source, nil
 }
-func (f *catalogFixture) Download(_ context.Context, s Source, w io.Writer) error {
+func (f *catalogFixture) download(_ context.Context, s Source, w io.Writer, _ string) error {
 	return errors.New("unexpected download")
 }
 

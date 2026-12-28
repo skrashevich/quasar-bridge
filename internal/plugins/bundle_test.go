@@ -58,6 +58,23 @@ func makeBundle(t *testing.T, extra string, kind byte) (Artifact, []byte) {
 	return Artifact{File: "service.tar.gz", SHA256: digestOf(buf.Bytes()), Size: int64(buf.Len()), Format: "tar.gz", Entrypoint: "bin/run", Storage: "compressed", UnpackedSize: int64(len(bundleScript) + 1)}, buf.Bytes()
 }
 
+func TestModelBundleResources(t *testing.T) {
+	a := Artifact{Format: "tar.gz", Storage: "unpacked", Size: 34 << 20, UnpackedSize: 42 << 20}
+	if a.maxSize() < a.Size || (Artifact{}).maxSize() != 16<<20 {
+		t.Fatal("incorrect artifact limits")
+	}
+	if err := a.checkDeviceResources(Device{}, 44<<20); err != nil {
+		t.Fatal(err)
+	}
+	if a.checkDeviceResources(Device{}, 43<<20) == nil {
+		t.Fatal("insufficient reserve accepted")
+	}
+	a.Size = 65 << 20
+	if a.Verify("linux-arm64", bytes.NewReader(nil)) == nil {
+		t.Fatal("oversized bundle accepted")
+	}
+}
+
 func TestBundleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string

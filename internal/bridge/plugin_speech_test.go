@@ -19,6 +19,7 @@ type fakeSpeech struct {
 	calls  int
 }
 
+func (f *fakeSpeech) SpeechRecognizer() Recognizer                          { return nil }
 func (f *fakeSpeech) DialogueProviders() (llm.ChatProvider, MemoryProvider) { return nil, nil }
 func (f *fakeSpeech) Notify(_ context.Context, event string)                { f.events = append(f.events, event) }
 func (f *fakeSpeech) Synthesize(context.Context, string) ([]byte, error) {

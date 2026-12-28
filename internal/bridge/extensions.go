@@ -50,7 +50,14 @@ type MemoryProvider interface {
 	Remember(context.Context, string, string)
 }
 
+// Recognizer consumes mono 16 kHz signed little-endian PCM. A closed audio
+// channel means end of input. The producer must stop on return (even before
+// EOF) and transfer ownership of each chunk. Partial updates are best effort.
+// Only the returned final text can be routed as a command.
+type Recognizer func(ctx context.Context, language string, audio <-chan []byte, partial chan<- string) (string, error)
+
 type ExtensionHost interface {
+	SpeechRecognizer() Recognizer
 	DialogueProviders() (llm.ChatProvider, MemoryProvider)
 	Synthesize(context.Context, string) ([]byte, error)
 	Notify(context.Context, string)

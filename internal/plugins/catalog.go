@@ -30,7 +30,7 @@ var bundledDirs = []string{"template/sh", "examples/counter", "examples/station-
 
 type catalogSource interface {
 	ResolveRelease(context.Context, string, string, string) (Source, error)
-	Download(context.Context, Source, io.Writer) error
+	download(context.Context, Source, io.Writer, string) error
 }
 
 // Catalog serves immutable snapshots. Network calls never hold mu.
@@ -350,12 +350,16 @@ func (c *Catalog) Check(s Source) error {
 }
 
 func (c *Catalog) Download(ctx context.Context, s Source, w io.Writer) error {
+return c.download(ctx,s,w,"")
+}
+
+func (c *Catalog) download(ctx context.Context, s Source, w io.Writer, dest string) error {
 	if err := c.Check(s); err != nil {
 		return err
 	}
 	dir, ok := c.bundled[s.Manifest.ID]
 	if !ok || s.Pin.RepositoryID != 0 {
-		return c.github.Download(ctx, s, w)
+		return c.github.download(ctx, s, w, dest)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

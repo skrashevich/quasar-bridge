@@ -18,17 +18,24 @@ import (
 // Services share one private, sequential JSON stream across requests. A
 // timeout invalidates that stream, so late replies cannot satisfy a new call.
 type Request struct {
-	callback *sound.Track
-	Player   *Player               `json:"player,omitempty"`
-	Context  *bridge.PluginContext `json:"context,omitempty"`
-	Event    string                `json:"event,omitempty"`
-	Messages []llm.Message         `json:"messages,omitempty"`
-	Tools    []llm.Tool            `json:"tools,omitempty"`
-	Answer   string                `json:"answer,omitempty"`
-	Method   string                `json:"method"`
-	Config   any                   `json:"config,omitempty"`
-	Args     map[string]any        `json:"args,omitempty"`
-	Text     string                `json:"text,omitempty"`
+	callback   *sound.Track
+	pcm        []byte
+	SessionID  string                `json:"session_id,omitempty"`
+	Language   string                `json:"language,omitempty"`
+	Format     string                `json:"format,omitempty"`
+	SampleRate int                   `json:"sample_rate,omitzero"`
+	Channels   int                   `json:"channels,omitzero"`
+	Bytes      int                   `json:"bytes,omitzero"`
+	Player     *Player               `json:"player,omitempty"`
+	Context    *bridge.PluginContext `json:"context,omitempty"`
+	Event      string                `json:"event,omitempty"`
+	Messages   []llm.Message         `json:"messages,omitempty"`
+	Tools      []llm.Tool            `json:"tools,omitempty"`
+	Answer     string                `json:"answer,omitempty"`
+	Method     string                `json:"method"`
+	Config     any                   `json:"config,omitempty"`
+	Args       map[string]any        `json:"args,omitempty"`
+	Text       string                `json:"text,omitempty"`
 }
 type Player struct {
 	Available bool   `json:"available"`
@@ -47,26 +54,27 @@ type Playback struct {
 	Start      string `json:"start,omitempty"`
 }
 type Response struct {
-	Playback   *Playback      `json:"playback,omitempty"`
-	Audio      []byte         `json:"audio,omitempty"`
-	Completion *llm.Message   `json:"completion,omitempty"`
-	Status     map[string]any `json:"status"`
-	Message    string         `json:"message,omitempty"`
-	Result     any            `json:"result,omitempty"`
-	Error      string         `json:"error,omitempty"`
+	Recognition *Recognition   `json:"recognition,omitempty"`
+	Playback    *Playback      `json:"playback,omitempty"`
+	Audio       []byte         `json:"audio,omitempty"`
+	Completion  *llm.Message   `json:"completion,omitempty"`
+	Status      map[string]any `json:"status"`
+	Message     string         `json:"message,omitempty"`
+	Result      any            `json:"result,omitempty"`
+	Error       string         `json:"error,omitempty"`
 }
 type child struct {
-	cmd         *exec.Cmd
-	read, write *os.File
-	replies     *bufio.Reader
-	done        chan struct{}
+	cmd                *exec.Cmd
+	read, write, audio *os.File
+	replies            *bufio.Reader
+	done               chan struct{}
 }
 
 func launch(path, dir, settings string, shell bool) (*child, error) {
-	return launchWithRoot(path, dir, settings, shell, "", nil)
+	return launchWithRoot(path, dir, settings, shell, "", nil, false)
 }
 
-func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func()) (*child, error) {
+func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func(), stt bool) (*child, error) {
 	in, send, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -94,14 +102,33 @@ func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup
 		}
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var audio *os.File
+	if stt {
+		stream, writer, err := os.Pipe()
+		if err != nil {
+			read.Close()
+			send.Close()
+			return nil, err
+		}
+		defer stream.Close()
+		audio = writer
+		cmd.ExtraFiles = []*os.File{stream}
+		cmd.Env = append(cmd.Env, "QUASAR_PLUGIN_STT_FD=3")
+	}
 	if err := cmd.Start(); err != nil {
+		if audio != nil {
+			audio.Close()
+		}
 		read.Close()
 		send.Close()
 		return nil, err
 	}
-	c := &child{cmd: cmd, write: send, read: read, replies: bufio.NewReaderSize(read, 64<<10), done: make(chan struct{})}
+	c := &child{cmd: cmd, audio: audio, write: send, read: read, replies: bufio.NewReaderSize(read, 64<<10), done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
+		if c.audio != nil {
+			c.audio.Close()
+		}
 		// A wrapper can exit or crash before its helpers. Reap the remaining
 		// members of its private process group before releasing the runtime.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -112,9 +139,15 @@ func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup
 	}()
 	return c, nil
 }
-func (c *child) close(force bool) {
+func (c *child) closePipes() {
 	c.write.Close()
 	c.read.Close()
+	if c.audio != nil {
+		c.audio.Close()
+	}
+}
+func (c *child) close(force bool) {
+	c.closePipes()
 	if !force {
 		select {
 		case <-c.done:
@@ -140,10 +173,18 @@ func (c *child) exchange(ctx context.Context, request any) (Response, error) {
 		return res, err
 	}
 	// After cancellation the caller discards this process, including the pipes.
-	stop := context.AfterFunc(ctx, func() { c.read.Close(); c.write.Close() })
+	stop := context.AfterFunc(ctx, c.closePipes)
 	defer stop()
 	if _, err = c.write.Write(append(raw, '\n')); err != nil {
 		return res, err
+	}
+	if req, ok := request.(Request); ok && len(req.pcm) > 0 {
+		if c.audio == nil || req.Method != "stt.push" || req.Bytes != len(req.pcm) {
+			return res, errAction
+		}
+		if _, err := c.audio.Write(req.pcm); err != nil {
+			return res, err
+		}
 	}
 	data, err := c.replies.ReadSlice('\n')
 	// Only the dedicated synthesis method accepts a larger, bounded Opus reply.
