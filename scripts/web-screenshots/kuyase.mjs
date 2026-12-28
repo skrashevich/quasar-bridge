@@ -313,7 +313,7 @@ async function installAirPlay(page) {
 async function removeAirPlay(page) {
   await nav(page, "AirPlay");
   await page.getByRole("button", { name: "Включить AirPlay", exact: true }).click();
-  await page.locator("#receiver").filter({ hasText: /^Включён$/ }).waitFor();
+  await page.locator('#airplay [data-field="state"]').filter({ hasText: /^Включён$/ }).waitFor();
   await nav(page, "Расширения");
   await page.locator("#plugin-installed").click();
   await page.getByRole("button", { name: "Управление", exact: true }).click();
@@ -327,7 +327,7 @@ async function removeAirPlay(page) {
 
 async function airplay(page) {
   await nav(page, "AirPlay");
-  const receiver = page.locator("#receiver");
+  const receiver = page.locator('#airplay [data-field="state"]');
   await receiver.filter({ hasText: /^Выключен$/ }).waitFor();
   try {
     await page.getByRole("button", { name: "Включить AirPlay", exact: true }).click();

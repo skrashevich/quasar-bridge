@@ -66,8 +66,22 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			err = r.Stop(call)
 		case "status":
 		case "media":
+			if req.Args != nil {
+				req.Action, _ = req.Args["action"].(string)
+			}
 			err = r.Control(call, req.Action)
 		case "volume":
+			if req.Args != nil {
+				percent, ok := req.Args["volume"].(float64)
+				if !ok || percent < 0 || percent > 100 {
+					err = errors.New("invalid volume")
+					break
+				}
+				req.VolumeDB = -144
+				if percent > 0 {
+					req.VolumeDB = percent*0.3 - 30
+				}
+			}
 			err = r.SetVolume(call, req.VolumeDB)
 		default:
 			err = errors.New("invalid method")
@@ -77,6 +91,19 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		res := rpc.Response{Status: rpc.Status{State: rpc.State(st.State), Name: st.Name, Address: st.Address, Error: st.Error, Connected: st.Connected, Playing: st.Playing, VolumeDB: st.VolumeDB}}
 		if err != nil {
 			res.Error = err.Error()
+		} else {
+			switch req.Method {
+			case "start":
+				res.Message = "AirPlay включён. Выберите колонку в списке AirPlay на вашем устройстве."
+			case "stop":
+				res.Message = "AirPlay выключен."
+			case "status":
+				res.Message = "AirPlay включён и готов к подключению."
+			case "volume":
+				res.Message = "Громкость AirPlay изменена."
+			case "media":
+				res.Message = map[string]string{"pause": "Пауза.", "resume": "Продолжаю.", "stop": "Воспроизведение остановлено.", "next": "Следующий трек.", "previous": "Предыдущий трек.", "restart": "Сначала.", "volume_up": "Громкость AirPlay изменена.", "volume_down": "Громкость AirPlay изменена."}[req.Action]
+			}
 		}
 		data, err := json.Marshal(res)
 		if err != nil {

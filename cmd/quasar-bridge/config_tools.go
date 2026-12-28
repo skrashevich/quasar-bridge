@@ -288,6 +288,9 @@ func (c *configurationControl) Apply(ctx context.Context, action string) (any, e
 			}
 		}
 		c.active = next
+		if c.plugins != nil {
+			c.plugins.syncServices()
+		}
 		return c.result("applied", next), nil
 	default:
 		return nil, errors.New("configuration action must be reload or restart")

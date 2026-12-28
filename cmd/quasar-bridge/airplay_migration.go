@@ -86,11 +86,16 @@ func (p *pluginPanel) installAirPlay(ctx context.Context, generation uint64, pkg
 		return err
 	}
 	// Commit rechecks the registry generation, disk contents and revocations.
-	// A service never changes user routes. Keep any concurrent routing edits.
+	// Recompose against current rules to preserve concurrent edits.
 	if err := p.store.Commit(plan, stage); err != nil {
 		return err
 	}
 	p.syncServices()
+	if p.c.engine != nil {
+		if err := p.c.engine.SetRouting(p.c.composite(p.c.active).Routing); err != nil {
+			return err
+		}
+	}
 	slog.Info("airplay_migrated", "version", pkg.Manifest.Version, "target", pkg.Target)
 	return nil
 }

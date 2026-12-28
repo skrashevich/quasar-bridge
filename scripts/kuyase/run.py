@@ -101,7 +101,7 @@ def check_airplay_migration(arch, build, out, config):
     if reg["generation"] != 1 or len(reg["installed"]) != 1 or not reg["installed"][0]["enabled"]:
         raise RuntimeError("legacy receiver was not migrated exactly once")
     route = json.loads(shell(f"{command} -route 'включи эйрплей' 2>/dev/null"))
-    if route.get("route") != "airplay" or shell(f"cat {state}/identity.json").strip() != identity.read_text():
+    if route.get("command") != "p.airplay.start" or shell(f"cat {state}/identity.json").strip() != identity.read_text():
         raise RuntimeError("migration lost voice commands or receiver identity")
 
 

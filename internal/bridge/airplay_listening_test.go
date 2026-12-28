@@ -3,6 +3,8 @@ package bridge
 import (
 	"context"
 	"errors"
+	"github.com/skrashevich/quasar-bridge/internal/reply"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,12 +36,37 @@ func (c airPlayListeningController) Control(ctx context.Context, action string) 
 	}
 	return "Готово.", c.controlErr
 }
-func (c airPlayListeningController) Active(context.Context) bool { return true }
-func (c airPlayListeningController) ControlMedia(context.Context, string) (string, error) {
-	return "Готово.", c.controlErr
+func (c airPlayListeningController) Definitions() []llm.Tool {
+	var tools []llm.Tool
+	for _, id := range []string{"start", "stop", "status", "media"} {
+		tools = append(tools, llm.Tool{Type: "function", Function: llm.Function{Name: "p_airplay_" + id}})
+	}
+	return tools
 }
-func (c airPlayListeningController) Status(context.Context) (assistant.AirPlayStatus, error) {
-	return assistant.AirPlayStatus{Enabled: true, State: "running"}, c.statusErr
+func (c airPlayListeningController) Call(ctx context.Context, name, args string) (any, error) {
+	return c.invoke(ctx, strings.TrimPrefix(name, "p_airplay_"))
+}
+func (c airPlayListeningController) invoke(ctx context.Context, action string) (string, error) {
+	msg, err := c.Control(ctx, action)
+	if err == nil && action == "start" {
+		reply.SuppressListening(ctx)
+	}
+	if err == nil {
+		err = c.statusErr
+	}
+	return msg, err
+}
+
+func receiverRules(cfg *RoutingConfig, call func(context.Context, string) (string, error)) {
+	cfg.Commands = map[string]RoutingCommand{}
+	for action, text := range map[string]string{"start": "включи airplay", "stop": "выключи airplay", "status": "статус airplay"} {
+		id := "p.airplay." + action
+		cfg.Commands[id] = RoutingCommand{Path: "/unused", Plugin: &PluginRun{
+			Acquire: func(ctx context.Context) (context.Context, context.CancelFunc, error) { return ctx, func() {}, nil },
+			Service: func(ctx context.Context, _ string) (string, error) { return call(ctx, action) },
+		}}
+		cfg.Rules = append(cfg.Rules, RoutingRule{Name: id, Route: "command", Command: id, Match: RoutingMatch{StartsWithAny: []string{text}, ExactPlugin: true}})
+	}
 }
 
 type airPlayListeningChat struct {
@@ -72,9 +99,10 @@ func (c airPlayListeningChat) Chat(ctx context.Context, messages []llm.Message, 
 
 func airPlayListeningEngine(t *testing.T, control airPlayListeningController, chat airPlayListeningChat) *Engine {
 	t.Helper()
-	e := &Engine{AirPlay: control, Assistant: &assistant.Agent{Tools: &assistant.Tools{AirPlay: control}, Client: chat, MaxRounds: 2, MaxCalls: 2}}
+	e := &Engine{Assistant: &assistant.Agent{Tools: &assistant.Tools{Plugins: control}, Client: chat, MaxRounds: 2, MaxCalls: 2}}
 	cfg := DefaultRoutingConfig()
 	cfg.Rules = nil
+	receiverRules(&cfg, control.invoke)
 	cfg.DefaultRoute = "llm"
 	if err := e.SetRouting(cfg); err != nil {
 		t.Fatal(err)
@@ -110,13 +138,13 @@ func TestAirPlayStartSuppressesListeningOnlyForSuccessfulRequest(t *testing.T) {
 		{name: "native_status", text: "статус airplay", wantListen: true},
 		{name: "native_stop", text: "выключи airplay", wantListen: true},
 		{name: "native_pause", text: "пауза", wantListen: true},
-		{name: "tool_start", tool: "control_airplay", args: `{"action":"start"}`},
-		{name: "tool_start_failed", tool: "control_airplay", args: `{"action":"start"}`, controlErr: failure, wantListen: true},
-		{name: "tool_status", tool: "get_airplay_status", args: `{}`, wantListen: true},
-		{name: "tool_stop", tool: "control_airplay", args: `{"action":"stop"}`, wantListen: true},
-		{name: "tool_pause", tool: "control_airplay_playback", args: `{"action":"pause"}`, wantListen: true},
-		{name: "tool_start_then_status_error", tool: "control_airplay", args: `{"action":"start"}`, statusErr: failure},
-		{name: "tool_start_then_model_error", tool: "control_airplay", args: `{"action":"start"}`, finalErr: failure},
+		{name: "tool_start", tool: "p_airplay_start", args: `{}`},
+		{name: "tool_start_failed", tool: "p_airplay_start", args: `{}`, controlErr: failure, wantListen: true},
+		{name: "tool_status", tool: "p_airplay_status", args: `{}`, wantListen: true},
+		{name: "tool_stop", tool: "p_airplay_stop", args: `{}`, wantListen: true},
+		{name: "tool_pause", tool: "p_airplay_media", args: `{"action":"pause"}`, wantListen: true},
+		{name: "tool_start_then_status_error", tool: "p_airplay_start", args: `{}`, statusErr: failure},
+		{name: "tool_start_then_model_error", tool: "p_airplay_start", args: `{}`, finalErr: failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := airPlayListeningEngine(t, airPlayListeningController{controlErr: tc.controlErr, statusErr: tc.statusErr}, airPlayListeningChat{tool: tc.tool, args: tc.args, finalErr: tc.finalErr})
@@ -151,7 +179,7 @@ func TestAirPlayStartDeferredResponseKeepsSpeechWithoutListening(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			release := make(chan struct{})
 			control := airPlayListeningController{}
-			chat := airPlayListeningChat{tool: "control_airplay", args: `{"action":"start"}`}
+			chat := airPlayListeningChat{tool: "p_airplay_start", args: `{}`}
 			text := "подготовь приёмник по моей просьбе"
 			if mode == "native" {
 				control.wait = release

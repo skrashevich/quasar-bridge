@@ -17,6 +17,7 @@ var errRevoked = errors.New("Эта версия расширения отозв
 var ErrChanged = errors.New("Состояние расширений изменилось. Откройте план заново.")
 
 type Edit struct {
+	DisabledTools   []string       `json:"disabled_tools,omitempty"`
 	Operation       string         `json:"operation"`
 	ID              string         `json:"id"`
 	SourceID        string         `json:"source_id,omitempty"`
@@ -41,14 +42,22 @@ func validateSnapshot(s Snapshot) error {
 	if _, err := s.Package.Manifest.ValidateSettings(s.Settings); err != nil {
 		return err
 	}
+	for n, id := range s.DisabledTools {
+		if s.Package.Manifest.Actions[id].Tool == "" || slices.Contains(s.DisabledTools[:n], id) {
+			return errors.New("Неизвестный или повторный инструмент.")
+		}
+	}
 	used := map[string]bool{}
 	for _, b := range s.Bindings {
 		if _, ok := s.Package.Manifest.Actions[b.Action]; !ok || used[b.Action] {
 			return errors.New("Неизвестное или повторное действие.")
 		}
+		if !s.Package.Manifest.Actions[b.Action].accepts(b.Arguments) {
+			return errors.New("Проверьте параметры голосовой команды.")
+		}
 		used[b.Action] = true
-		if len(b.Prefixes) > 8 || len(b.Prefixes) == 0 && b.ClassifierHint == "" {
-			return errors.New("Укажите до восьми фраз или описание для классификатора.")
+		if len(b.Prefixes) > 16 || len(b.Prefixes) == 0 && b.ClassifierHint == "" {
+			return errors.New("Укажите до шестнадцати фраз или описание для классификатора.")
 		}
 		if b.ClassifierHint != "" && !label(b.ClassifierHint, 240) {
 			return errors.New("Проверьте подсказку классификатора.")
@@ -92,7 +101,7 @@ func (s *Store) ProblemFor(base bridge.RoutingConfig, i Installation) string {
 func (s *Store) ServicePath(name string) string {
 	for _, i := range s.state.Installed {
 		pkg := i.Package
-		if i.Enabled && pkg.Manifest.Service == name && s.broken[pkg.Manifest.ID] == "" && !s.Catalog.Revoked(pkg.Artifact.SHA256) {
+		if i.Enabled && pkg.Manifest.Service != "" && pkg.Manifest.ID == name && s.broken[pkg.Manifest.ID] == "" && !s.Catalog.Revoked(pkg.Artifact.SHA256) {
 			return filepath.Join(s.release(pkg), "run")
 		}
 	}
@@ -123,7 +132,7 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 	}
 	for _, i := range reg.Installed {
 		p := i.Package
-		if !i.Enabled || p.Manifest.Service != "" || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
+		if !i.Enabled || p.Manifest.Service != "" && s.disabled(p.Manifest.ID) || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
 			continue
 		}
 		exe := filepath.Join(s.release(p), "run")
@@ -142,9 +151,21 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 				cmd.Path = "/bin/sh"
 				cmd.Args = []string{exe, b.Action}
 			}
+			if p.Manifest.Service != "" {
+				runCopy := *run
+				runCopy.Service = func(ctx context.Context, text string) (string, error) {
+					return s.voice(ctx, p.Manifest.ID, key, b, text)
+				}
+				cmd.Plugin = &runCopy
+			}
 			cfg.Commands[id] = cmd
 			if len(b.Prefixes) > 0 {
-				cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: id, Route: "command", Command: id, Match: bridge.RoutingMatch{StartsWithAny: b.Prefixes}})
+				match := bridge.RoutingMatch{StartsWithAny: b.Prefixes}
+				if p.Manifest.Actions[b.Action].Exact {
+					match.ExactPlugin = true
+					match.Aliases = p.Manifest.Aliases
+				}
+				cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: id, Route: "command", Command: id, Match: match})
 			}
 			if b.ClassifierHint != "" {
 				cfg.Classifier.Commands[id] = b.ClassifierHint
@@ -213,7 +234,7 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		p.next.Installed = append(p.next.Installed, i)
 	case "update":
 		old := i.Package
-		if old.Manifest.Service != pkg.Manifest.Service || old.File != pkg.File || old.Catalog != pkg.Catalog || !sameSource(old.Pin, pkg.Pin) {
+		if (old.Manifest.Service == "") != (pkg.Manifest.Service == "") || old.File != pkg.File || old.Catalog != pkg.Catalog || !sameSource(old.Pin, pkg.Pin) {
 			return nil, errors.New("Изменился источник, папка, формат тега или владелец расширения.")
 		}
 		if !newer(pkg.Manifest.Version, old.Manifest.Version) {
@@ -237,7 +258,7 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 			return nil, errors.New("Нет предыдущей версии.")
 		}
 		prev := *i.Previous
-		if prev.Package.Manifest.Service != i.Package.Manifest.Service || prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
+		if (prev.Package.Manifest.Service == "") != (i.Package.Manifest.Service == "") || prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
 			return nil, errors.New("Предыдущая версия несовместима.")
 		}
 		prev.Enabled = i.Enabled
@@ -266,6 +287,10 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		}
 		i.Settings = settings
 		i.Bindings = e.Bindings
+		i.DisabledTools = e.DisabledTools
+		if e.Operation == "install" && i.Package.Manifest.Service != "" && e.Bindings == nil {
+			i.Bindings = i.Package.Manifest.DefaultBindings()
+		}
 		if i.Package.Manifest.Service == "" && len(i.Bindings) == 0 {
 			i.Enabled = false
 		}
@@ -289,10 +314,27 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		}
 		p.next.Installed[idx] = i
 	}
-	if i.Package.Manifest.Service == "airplay" {
+	if isReceiver(i.Package.Manifest) {
 		p.next.AirPlayManaged = true
 	}
 	p.Item = i
+	if !p.Removes() && i.Enabled && i.Package.Manifest.Service != "" {
+		// Leave room for the host tools in providers limited to 128 functions.
+		count := 0
+		for _, item := range p.next.Installed {
+			if !item.Enabled {
+				continue
+			}
+			for key, a := range item.Package.Manifest.Actions {
+				if a.Tool != "" && !slices.Contains(item.DisabledTools, key) {
+					count++
+				}
+			}
+		}
+		if count > 96 {
+			return nil, errors.New("Выбрано больше 96 инструментов расширений. Выключите часть инструментов модели.")
+		}
+	}
 	policy, err := bridge.CompileRouting(s.compose(base, p.next, replace))
 	if err != nil {
 		return nil, err

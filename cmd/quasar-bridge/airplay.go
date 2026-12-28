@@ -13,7 +13,6 @@ import (
 	"time"
 
 	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
-	"github.com/skrashevich/quasar-bridge/internal/assistant"
 )
 
 type airPlayConfig airplay.Config
@@ -120,18 +119,6 @@ func (c *airPlayControl) Control(ctx context.Context, action string) (string, er
 	default:
 		return "", errors.New("unknown AirPlay control")
 	}
-}
-
-func (c *airPlayControl) Status(ctx context.Context) (assistant.AirPlayStatus, error) {
-	if err := ctx.Err(); err != nil {
-		return assistant.AirPlayStatus{}, err
-	}
-	state := c.receiver.Status()
-	return assistant.AirPlayStatus{
-		Enabled: c.Available(), State: string(state.State), Name: state.Name,
-		Connected: state.Connected, Playing: state.Playing, VolumeDB: state.VolumeDB,
-		Error: state.Error,
-	}, nil
 }
 
 // airPlayHealth reports receiver readiness, not whether a sender is playing audio.

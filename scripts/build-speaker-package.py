@@ -54,7 +54,7 @@ def build(arch="arm64", output=None, binary=None, tag=None, upx=False, airplay_p
             directory = Path(airplay_package)
             raw = (directory / "plugin.json").read_bytes()
             manifest = json.loads(raw)
-            if (manifest.get("service") != "airplay" or manifest.get("id") != "airplay"
+            if (manifest.get("service") not in ("stdio", "airplay") or manifest.get("id") != "airplay"
                     or tag and manifest["version"] != version):
                 raise ValueError("expected the matching AirPlay plugin")
             target = "linux-" + arch

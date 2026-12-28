@@ -262,9 +262,12 @@ func main() {
 	if cfg.Mode == "hybrid" {
 		engine.Diagnostics = configuration.SetDiagnosticsNetworkAccess
 	}
+	configuration.plugins = newPluginPanel(configuration)
+	configuration.plugins.syncServices()
+	engine.Services = configuration.plugins.store
 	var airPlay *airPlayControl
-	cleanupAirPlay := sync.OnceFunc(func() { shutdownAirPlay(stop, airPlay) })
-	defer cleanupAirPlay()
+	cleanupServices := sync.OnceFunc(func() { stop(); configuration.plugins.store.CloseServices() })
+	defer cleanupServices()
 	if cfg.Mode == "hybrid" {
 		airPlay, err = newAirPlayControl(ctx, cfg.AirPlay)
 		if err != nil {
@@ -272,7 +275,7 @@ func main() {
 			os.Exit(1)
 		}
 		if airPlay != nil {
-			engine.AirPlay = airPlay
+			airPlay.receiver.(*airPlayProcess).store = configuration.plugins.store
 		}
 	}
 	var musicQueue *assistant.MusicQueue
@@ -313,16 +316,9 @@ func main() {
 			engine.Playback = musicPlayback
 		}
 		tools := &assistant.Tools{Updater: update.New(*path), Configuration: configuration, Config: cfg.AssistantTools, JournalConfig: source, WebReader: reader, Playback: musicPlayback, TTSMarkup: cfg.LLMTTSMarkup}
-		if airPlay != nil {
-			tools.AirPlay = airPlay
-		}
+		tools.Plugins = configuration.plugins.store
 		engine.Music = tools
 		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
-	}
-	configuration.plugins = newPluginPanel(configuration)
-	if airPlay != nil {
-		configuration.plugins.airplay = airPlay.receiver.(*airPlayProcess)
-		configuration.plugins.syncServices()
 	}
 	if err := engine.SetRouting(configuration.composite(cfg).Routing); err != nil {
 		slog.Error("routing rejected", "error", err)
@@ -509,7 +505,7 @@ func main() {
 		_ = panel.Shutdown(shutdownCtx)
 	}()
 	slog.Info("listening", "address", cfg.Listen, "mode", cfg.Mode, "routing_revision", engine.RoutingStatus().Revision)
-	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupAirPlay, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
+	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupServices, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("listener failed")
 		os.Exit(1)

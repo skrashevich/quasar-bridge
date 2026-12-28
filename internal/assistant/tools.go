@@ -27,7 +27,7 @@ type Tools struct {
 	JournalConfig func() journal.Config
 	WebReader     *WebReader
 	Playback      *MusicPlayback
-	AirPlay       AirPlayController
+	Plugins       Toolset
 	Configuration BridgeConfiguration
 	TTSMarkup     bool
 	Now           func() time.Time
@@ -52,8 +52,8 @@ func (t *Tools) Definitions() []llm.Tool {
 			tools = append(tools, routingDefinitions()...)
 		}
 	}
-	if t.hasAirPlay() {
-		tools = append(tools, airPlayDefinitions()...)
+	if t.Plugins != nil {
+		tools = append(tools, t.Plugins.Definitions()...)
 	}
 	if t.Config.Updates && t.Updater != nil {
 		tools = append(tools,
@@ -91,8 +91,8 @@ func (t *Tools) Call(ctx context.Context, name, args string) (any, error) {
 		return t.callRouting(ctx, name, args)
 	case (name == "get_quasar_bridge_config" || name == "set_quasar_bridge_config" || name == "apply_quasar_bridge_config") && t.Config.Configuration && t.Configuration != nil:
 		return t.callConfiguration(ctx, name, args)
-	case (name == "get_airplay_status" || name == "control_airplay" || name == "control_airplay_playback" || name == "set_airplay_volume") && t.hasAirPlay():
-		return t.callAirPlay(ctx, name, args)
+	case strings.HasPrefix(name, "p_") && t.Plugins != nil:
+		return t.Plugins.Call(ctx, name, args)
 	case (name == "check_quasar_bridge_update" || name == "install_quasar_bridge_update") && t.Config.Updates && t.Updater != nil:
 		var p struct{}
 		if !strings.HasPrefix(strings.TrimSpace(args), "{") || json.Unmarshal([]byte(args), &p, json.RejectUnknownMembers(true)) != nil {
@@ -262,12 +262,4 @@ func (t *Tools) initialCalls(text string, history bool, configurationTool string
 		calls = append(calls, llm.FunctionCall{Name: "search_history", Arguments: string(args)})
 	}
 	return calls
-}
-
-func (t *Tools) hasAirPlay() bool {
-	if t.AirPlay == nil {
-		return false
-	}
-	a, ok := t.AirPlay.(interface{ Available() bool })
-	return !ok || a.Available()
 }

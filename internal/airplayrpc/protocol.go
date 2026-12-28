@@ -34,13 +34,16 @@ type Status struct {
 }
 
 type Request struct {
-	Method   string  `json:"method"`
-	Config   *Config `json:"config,omitempty"`
-	Action   string  `json:"action,omitempty"`
-	VolumeDB float64 `json:"volume_db"`
+	Text     string         `json:"text,omitempty"`
+	Args     map[string]any `json:"args,omitempty"`
+	Method   string         `json:"method"`
+	Config   *Config        `json:"config,omitempty"`
+	Action   string         `json:"action,omitempty"`
+	VolumeDB float64        `json:"volume_db"`
 }
 
 type Response struct {
-	Status Status `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Message string `json:"message,omitempty"`
+	Status  Status `json:"status"`
+	Error   string `json:"error,omitempty"`
 }

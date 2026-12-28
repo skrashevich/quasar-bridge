@@ -45,15 +45,17 @@ func FilePackage(raw []byte) (Package, error) {
 }
 
 type Binding struct {
-	Action         string   `json:"action"`
-	Prefixes       []string `json:"prefixes"`
-	ClassifierHint string   `json:"classifier_hint"`
+	Arguments      map[string]any `json:"arguments,omitempty"`
+	Action         string         `json:"action"`
+	Prefixes       []string       `json:"prefixes"`
+	ClassifierHint string         `json:"classifier_hint"`
 }
 type Snapshot struct {
-	Package  Package        `json:"source"`
-	Settings map[string]any `json:"settings"`
-	Bindings []Binding      `json:"bindings"`
-	Enabled  bool           `json:"enabled"`
+	DisabledTools []string       `json:"disabled_tools,omitempty"`
+	Package       Package        `json:"source"`
+	Settings      map[string]any `json:"settings"`
+	Bindings      []Binding      `json:"bindings"`
+	Enabled       bool           `json:"enabled"`
 }
 type Installation struct {
 	Snapshot
@@ -71,16 +73,17 @@ type Registry struct {
 // The control plane serializes state changes with configuration edits. Runners
 // only take gate, never the configuration lock or a network lock.
 type Store struct {
-	root    string
-	Catalog *Catalog
-	GitHub  *GitHub
-	state   Registry
-	disk    [32]byte
-	Problem string
-	broken  map[string]string
-	gate    sync.Mutex
-	allowed map[string]string
-	running map[string]invocation
+	services servicePool
+	root     string
+	Catalog  *Catalog
+	GitHub   *GitHub
+	state    Registry
+	disk     [32]byte
+	Problem  string
+	broken   map[string]string
+	gate     sync.Mutex
+	allowed  map[string]string
+	running  map[string]invocation
 }
 type invocation struct {
 	cancel context.CancelFunc
@@ -135,7 +138,12 @@ func (s *Store) load() error {
 	}
 	seen := map[string]bool{}
 	instances := map[string]bool{}
-	for _, item := range reg.Installed {
+	for n := range reg.Installed {
+		item := &reg.Installed[n]
+		restoreServiceDefaults(&item.Snapshot)
+		if item.Previous != nil {
+			restoreServiceDefaults(item.Previous)
+		}
 		id := item.Package.Manifest.ID
 		if !instanceID.MatchString(item.Instance) || seen[id] || instances[item.Instance] || !pluginIDRE.MatchString(id) {
 			return invalid

@@ -21,7 +21,6 @@ const pluginPrefix = "/diagnostics/api/plugins"
 const pluginTTL = 10 * time.Minute
 
 type pluginPanel struct {
-	airplay  *airPlayProcess
 	c        *configurationControl
 	store    *plugins.Store
 	secret   []byte
@@ -84,12 +83,17 @@ func (p *pluginPanel) inventory(token string) any {
 	defer p.c.mu.Unlock()
 	type entry struct {
 		plugins.Installation
-		Problem string `json:"problem,omitempty"`
+		Problem    string `json:"problem,omitempty"`
+		ServiceKey string `json:"service_key,omitempty"`
 	}
 	reg := p.store.State()
 	list := make([]entry, 0, len(reg.Installed))
 	for _, i := range reg.Installed {
-		list = append(list, entry{Installation: i, Problem: p.store.ProblemFor(p.c.active.Routing, i)})
+		e := entry{Installation: i, Problem: p.store.ProblemFor(p.c.active.Routing, i)}
+		if i.Package.Manifest.Service != "" && p.store.ServiceAvailable(i.Package.Manifest.ID) {
+			e.ServiceKey = i.ServiceKey()
+		}
+		list = append(list, e)
 	}
 	return map[string]any{"csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
 }
@@ -127,6 +131,24 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 	headers := r.Header.Values("X-Quasar-CSRF")
 	if token == "" || r.Header.Get("Origin") != diagnosticOrigin(r) || len(headers) != 1 || !hmac.Equal([]byte(token), []byte(headers[0])) {
 		writeDiagnosticError(w, 403, "Обновите страницу расширений.")
+		return
+	}
+	if action == "service" {
+		var req struct {
+			ID        string         `json:"id"`
+			Key       string         `json:"service_key"`
+			Control   *int           `json:"control"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if !readDiagnosticJSON(w, r, &req) {
+			return
+		}
+		res, err := p.store.PanelCall(r.Context(), req.ID, req.Key, req.Control, req.Arguments)
+		if err != nil {
+			writeDiagnosticError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeDiagnosticJSON(w, 200, res)
 		return
 	}
 	if action == "upload" {
@@ -501,7 +523,7 @@ func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall, upload io
 	p.syncServices()
 	p.c.engine.PublishRouting(plan.Policy)
 	err := p.store.Cleanup(plan.Plan)
-	if plan.Removes() && plan.Item.Package.Manifest.Service == "airplay" {
+	if plan.Removes() && plan.Item.Package.Manifest.ID == "airplay" && plan.Item.Package.Manifest.Service != "" {
 		err = errors.Join(err, cleanAirPlayCache(p.c.active.AirPlay.DataDir))
 	}
 	if err != nil {
@@ -514,7 +536,6 @@ func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall, upload io
 // Called at startup and under the configuration lock after a registry change.
 // Stop the previous executable before its release can be pruned.
 func (p *pluginPanel) syncServices() {
-	if p.airplay != nil {
-		p.airplay.setPath(p.store.ServicePath("airplay"))
-	}
+	cfg := p.c.active
+	p.store.SyncServices(cfg.Routing, map[string]plugins.ServiceOptions{"airplay": {Disabled: cfg.AirPlay.Disabled || cfg.Mode != "hybrid", Config: cfg.AirPlay}})
 }

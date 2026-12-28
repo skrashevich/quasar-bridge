@@ -24,6 +24,9 @@ const (
 
 type Manifest struct {
 	Service             string              `json:"service,omitempty"`
+	Panel               *Panel              `json:"panel,omitempty"`
+	Media               bool                `json:"media,omitzero"`
+	Aliases             map[string][]string `json:"aliases,omitempty"`
 	Schema              int                 `json:"schema"`
 	ID                  string              `json:"id"`
 	Name                string              `json:"name"`
@@ -45,12 +48,17 @@ type Uses struct {
 }
 
 type Action struct {
-	Title          string   `json:"title"`
-	Effect         string   `json:"effect"`
-	Example        string   `json:"example"`
-	Prefixes       []string `json:"prefixes,omitempty"`
-	ClassifierHint string   `json:"classifier_hint,omitempty"`
-	TimeoutMS      int      `json:"timeout_ms,omitzero"`
+	VoiceArguments    map[string]any       `json:"voice_arguments,omitempty"`
+	Tool              string               `json:"tool,omitempty"`
+	Parameters        map[string]Parameter `json:"parameters,omitempty"`
+	Exact             bool                 `json:"exact,omitzero"`
+	SuppressListening bool                 `json:"suppress_listening,omitzero"`
+	Title             string               `json:"title"`
+	Effect            string               `json:"effect"`
+	Example           string               `json:"example"`
+	Prefixes          []string             `json:"prefixes,omitempty"`
+	ClassifierHint    string               `json:"classifier_hint,omitempty"`
+	TimeoutMS         int                  `json:"timeout_ms,omitzero"`
 }
 
 type Setting struct {
@@ -102,7 +110,7 @@ func checkManifestJSON(raw []byte) error {
 		if err == io.EOF {
 			break
 		}
-		if err != nil || dec.StackDepth() > 6 {
+		if err != nil || dec.StackDepth() > 8 {
 			return errors.New("invalid plugin.json")
 		}
 		switch tok.Kind() {
@@ -163,16 +171,10 @@ func ParseManifest(raw []byte) (Manifest, error) {
 			}
 		}
 	}
-	if m.Service != "" {
-		// Service plugins expose a typed, long-lived interface. Their lifecycle
-		// is managed by Bridge, never by the one-shot command runner.
-		if m.Service != "airplay" || m.ID != "airplay" || m.Actions == nil || len(m.Actions) != 0 || len(m.Settings) != 0 {
-			return Manifest{}, errors.New("invalid plugin service or service actions")
-		}
-		if _, ok := m.Artifacts["linux-sh"]; ok {
-			return Manifest{}, errors.New("service requires a native executable")
-		}
-	} else if len(m.Actions) == 0 {
+	if err := m.validateService(); err != nil {
+		return Manifest{}, err
+	}
+	if len(m.Actions) == 0 {
 		return Manifest{}, errors.New("missing plugin actions")
 	}
 	if len(m.Actions) > 16 || len(m.Settings) > 16 || len(m.Artifacts) == 0 {
@@ -182,7 +184,7 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	for key, a := range m.Actions {
 		if !actionIDRE.MatchString(key) || !uniqueLabel(titles, a.Title) || !label(a.Example, 160) ||
 			(a.Effect != "read" && a.Effect != "write") || a.TimeoutMS < 0 || a.TimeoutMS > 60000 ||
-			a.ClassifierHint != "" && !label(a.ClassifierHint, 240) || a.Prefixes != nil && len(a.Prefixes) == 0 || len(a.Prefixes) > 8 {
+			a.ClassifierHint != "" && !label(a.ClassifierHint, 240) || a.Prefixes != nil && len(a.Prefixes) == 0 || len(a.Prefixes) > 16 {
 			return Manifest{}, errors.New("invalid plugin action")
 		}
 		for _, p := range a.Prefixes {

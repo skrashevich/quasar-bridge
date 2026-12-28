@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
@@ -32,12 +33,14 @@ type RoutingRule struct {
 	Match    RoutingMatch `json:"match"`
 }
 type RoutingMatch struct {
-	WakeWords         []string   `json:"wake_words,omitempty"`
-	ContainsAny       []string   `json:"contains_any,omitempty"`
-	ContainsAllGroups [][]string `json:"contains_all_groups,omitempty"`
-	ContainsNone      []string   `json:"contains_none,omitempty"`
-	StartsWithAny     []string   `json:"starts_with_any,omitempty"`
-	Regex             string     `json:"regex,omitempty"`
+	ExactPlugin       bool                `json:"-"`
+	Aliases           map[string][]string `json:"-"`
+	WakeWords         []string            `json:"wake_words,omitempty"`
+	ContainsAny       []string            `json:"contains_any,omitempty"`
+	ContainsAllGroups [][]string          `json:"contains_all_groups,omitempty"`
+	ContainsNone      []string            `json:"contains_none,omitempty"`
+	StartsWithAny     []string            `json:"starts_with_any,omitempty"`
+	Regex             string              `json:"regex,omitempty"`
 }
 type ClassifierConfig struct {
 	// Nil preserves legacy default_route=classify / direct-route semantics.
@@ -53,6 +56,7 @@ type RefusalConfig struct {
 	ContainsAny []string `json:"contains_any"`
 }
 type RouteDecision struct {
+	media    func(context.Context) (string, error)
 	ticket   dialogue.Ticket
 	prepared bool
 	handler  *RoutingCommand
@@ -62,6 +66,8 @@ type RouteDecision struct {
 	Source   string `json:"source"`
 }
 type compiledRule struct {
+	exact                bool
+	aliases              map[string][]string
 	musicFromSite        bool // Only the unchanged shipped rule uses semantic music negation.
 	name, route, command string
 	wakewordTags         []string
@@ -226,7 +232,7 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		if len(m.WakeWords) == 0 && len(m.ContainsAny) == 0 && len(m.ContainsAllGroups) == 0 && len(m.StartsWithAny) == 0 && m.Regex == "" {
 			return fail("at least one positive condition is required")
 		}
-		r := compiledRule{name: rule.Name, route: rule.Route, command: rule.Command}
+		r := compiledRule{exact: m.ExactPlugin, aliases: m.Aliases, name: rule.Name, route: rule.Route, command: rule.Command}
 		for _, word := range m.WakeWords {
 			if strings.TrimSpace(word) == "" {
 				return fail("wake_words has an empty ID")
@@ -242,6 +248,14 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		}
 		if r.prefix, err = foldTerms(m.StartsWithAny, false); err != nil {
 			return fail("starts_with_any has an empty term")
+		}
+		if r.exact {
+			for n, v := range r.prefix {
+				r.prefix[n] = normalizePhrase(v, r.aliases)
+				if r.prefix[n] == "" {
+					return fail("empty normalized phrase")
+				}
+			}
 		}
 		for _, group := range m.ContainsAllGroups {
 			if len(group) == 0 {
@@ -311,7 +325,11 @@ func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
 		if !matched {
 			continue
 		}
-		if len(r.prefix) > 0 {
+		if r.exact {
+			if !slices.Contains(r.prefix, normalizePhrase(lower, r.aliases)) {
+				continue
+			}
+		} else if len(r.prefix) > 0 {
 			matched = false
 			for _, prefix := range r.prefix {
 				if strings.HasPrefix(lower, prefix) {

@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "id": "stopwatch",
+  "service": "stdio",
+  "name": "Секундомер",
+  "version": "1.0.0",
+  "summary": "Засекает время и считает круги. Работает до остановки или перезапуска Bridge.",
+  "license": "Apache-2.0",
+  "protocol": 1,
+  "data_version": 1,
+  "uses": {
+    "storage": false,
+    "network": []
+  },
+  "actions": {
+    "start": {
+      "title": "Запустить",
+      "effect": "write",
+      "example": "запусти секундомер",
+      "prefixes": [
+        "запусти секундомер"
+      ],
+      "exact": true,
+      "tool": "Начать отсчёт секунд по просьбе пользователя."
+    },
+    "status": {
+      "title": "Проверить время",
+      "effect": "read",
+      "example": "сколько на секундомере",
+      "prefixes": [
+        "сколько на секундомере"
+      ],
+      "exact": true,
+      "tool": "Узнать состояние секундомера, прошедшие секунды и число кругов."
+    },
+    "lap": {
+      "title": "Отметить круг",
+      "effect": "write",
+      "example": "отметь круг",
+      "prefixes": [
+        "отметь круг"
+      ],
+      "exact": true,
+      "tool": "Отметить круг на секундомере и сообщить общее время."
+    },
+    "reset": {
+      "title": "Сбросить",
+      "effect": "write",
+      "example": "сбрось секундомер",
+      "prefixes": [
+        "сбрось секундомер"
+      ],
+      "exact": true,
+      "tool": "Обнулить время и круги, начать отсчёт заново по явной просьбе."
+    },
+    "stop": {
+      "title": "Остановить",
+      "effect": "write",
+      "example": "останови секундомер",
+      "prefixes": [
+        "останови секундомер"
+      ],
+      "exact": true,
+      "tool": "Остановить секундомер и сообщить итоговое время."
+    }
+  },
+  "panel": {
+    "title": "Секундомер",
+    "description": "Отмечайте круги кнопкой или скажите «Алиса, отметь круг». При остановке отсчёт завершится.",
+    "fields": [
+      {
+        "key": "state",
+        "label": "Состояние",
+        "values": {
+          "stopped": "Остановлен",
+          "running": "Идёт отсчёт"
+        }
+      },
+      {
+        "key": "elapsed",
+        "label": "Прошло секунд"
+      },
+      {
+        "key": "laps",
+        "label": "Круги"
+      }
+    ],
+    "controls": [
+      {
+        "action": "start"
+      },
+      {
+        "action": "lap"
+      },
+      {
+        "action": "reset"
+      },
+      {
+        "action": "stop"
+      }
+    ]
+  },
+  "artifacts": {
+    "linux-sh": {
+      "file": "stopwatch.sh",
+      "sha256": "9a3fe8483fd4e4fcaba15e94850cfbe3e34b5fc2149de40f342c22f83ab00b24",
+      "size": 1132
+    }
+  }
+}

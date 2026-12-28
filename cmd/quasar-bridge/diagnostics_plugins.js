@@ -197,6 +197,12 @@ const plugins = (() => {
         if (number !== loadNumber) return;
         inventory = latest;
       }
+      syncPanels(inventory);
+      if (settingsFor && state.page === "plugins") {
+        const item = inventory.installed.find(i => i.source.manifest.id === settingsFor);
+        settingsFor = undefined;
+        if (item) configure("configure", item.source, undefined, item);
+      }
       message("plugin-message", inventory.problem, Boolean(inventory.problem));
     } catch (error) {
       if (number === loadNumber) message("plugin-message", error.message, true);
@@ -372,7 +378,7 @@ const plugins = (() => {
         if (matching.length !== 1) throw new Error("Выберите вместе с plugin.json файл " + file + " (" + bytes(size) + ").");
         selectedFile = matching[0];
       }
-      if (body.repository === receiver.repository && !result.choices && result.source.manifest.service !== "airplay") {
+      if (body.repository === receiver.repository && !result.choices && (!result.source.manifest.service || result.source.manifest.id !== receiver.id)) {
         throw new Error("В выпуске нет приёмника AirPlay.");
       }
       if (result.choices) {
@@ -420,7 +426,20 @@ const plugins = (() => {
     return node;
   }
 
+  function parameterInput(param, value) {
+    const input = setting({...param, type: param.enum ? "choice" : param.type, options: param.enum},
+      value ?? param.enum?.[0] ?? (param.type === "integer" ? param.minimum ?? 0 : ""));
+    if (param.minimum !== undefined) input.min = param.minimum;
+    if (param.maximum !== undefined) input.max = param.maximum;
+    if (param.type === "string") input.maxLength = 512;
+    return input;
+  }
+
+  const readInputs = inputs => Object.fromEntries(Array.from(inputs, ([key, input]) =>
+    [key, input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]));
+
   function actionEditor(id, spec, binding, install, reorder) {
+    const params = new Map();
     const active = element("input");
     active.type = "checkbox";
     active.checked = Boolean(binding || install && spec.prefixes?.length);
@@ -456,17 +475,25 @@ const plugins = (() => {
       prefixes.disabled = ai.disabled = !active.checked;
       hint.disabled = !active.checked || !ai.checked;
       hint.required = ai.checked;
+      for (const input of params.values()) input.disabled = !active.checked;
     };
     active.addEventListener("change", update);
     ai.addEventListener("change", update);
     update();
     row.append(heading, note("Пример — «" + spec.example + "»"));
     if (spec.effect === "write") row.append(element("p", "small error-text", "Это действие может изменить данные или состояние устройства."));
-    row.append(field("Начало фразы, по одному варианту на строку", prefixes));
+    row.append(field(spec.exact ? "Точные фразы, по одной на строку" : "Начало фразы, по одному варианту на строку", prefixes));
     if (spec.classifier_hint) row.append(element("p", "small plugin-value", "Подсказка автора — " + spec.classifier_hint));
+    for (const [key, param] of Object.entries(spec.parameters || {})) {
+      const stored = binding?.arguments || spec.voice_arguments || {};
+      const input = parameterInput(param, Object.hasOwn(stored, key) ? stored[key] : undefined);
+      params.set(key, input);
+      row.append(field(param.label + " для этой фразы", input));
+    }
+    update();
     row.append(field("Разрешить выбор моделью", ai), hintLabel);
     row.readBinding = () => active.checked ? [{
-      action: id, prefixes: prefixes.value.split("\n").map(s => s.trim()).filter(Boolean),
+      action: id, ...(params.size ? {arguments: readInputs(params)} : {}), prefixes: prefixes.value.split("\n").map(s => s.trim()).filter(Boolean),
       classifier_hint: ai.checked ? hint.value.trim() : ""
     }] : [];
     return row;
@@ -476,11 +503,12 @@ const plugins = (() => {
     const m = source.manifest;
     const settings = new Map();
     const rules = group("plugin-stack");
+    const tools = new Map();
     const editor = form(() => {
       const values = Array.from(settings, ([id, input]) => [id,
         input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]);
       const bindings = Array.from(rules.children).flatMap(row => row.readBinding());
-      review(operation, m.id, reopen, {source_id: sourceID, settings: Object.fromEntries(values), bindings});
+      review(operation, m.id, reopen, {source_id: sourceID, settings: Object.fromEntries(values), bindings, disabled_tools: [...tools].filter(([, input]) => !input.checked).map(([id]) => id)});
     });
     const reopen = () => show(m.name, editor);
     editor.append(sourceDetails(source, operation));
@@ -490,14 +518,12 @@ const plugins = (() => {
       configure: "Проверить изменения"
     };
     if (m.service) {
-      if (previous) editor.append(note("Обновление с версии " + previous.source.manifest.version + ". Приёмник остановится."));
-      editor.append(actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
-      reopen();
-      return;
+      editor.append(note("Фоновая служба. При изменении настроек работающий процесс остановится. Вы сможете запустить его снова."));
+      if (m.panel) editor.append(note("Раздел панели — " + m.panel.title));
     }
     if (operation === "update") {
       const old = previous.source.manifest;
-      const lost = previous.bindings.filter(b => !Object.hasOwn(m.actions, b.action)).map(b => old.actions[b.action].title);
+      const lost = (previous.bindings || []).filter(b => !Object.hasOwn(m.actions, b.action)).map(b => old.actions[b.action].title);
       editor.append(element("p", "notice", "Обновление с версии " + old.version + " до " + m.version + ". " +
         "Новые действия выключены." + (lost.length ? " Больше недоступны — " + lost.join(", ") + "." : "")));
     }
@@ -523,25 +549,38 @@ const plugins = (() => {
     };
     for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder));
     if (ids.length > 1) reorder();
-    editor.append(rules, actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
+    editor.append(rules);
+    for (const [id, spec] of Object.entries(m.actions)) {
+      if (!spec.tool) continue;
+      if (!tools.size) editor.append(element("h3", "", "Инструменты модели"),
+        note("Разрешите модели вызывать действия во время диалога. Эти разрешения не зависят от голосовых фраз и классификатора."));
+      const input = element("input");
+      input.type = "checkbox";
+      input.checked = !previous || Boolean(previous.source.manifest.actions[id]?.tool && !previous.disabled_tools?.includes(id));
+      tools.set(id, input);
+      editor.append(group("plugin-rule", field(spec.title, input), note(spec.tool)));
+    }
+    editor.append(actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
     reopen();
   }
 
   function summary(item) {
     const m = item.source.manifest;
-    if (m.service) return note("Приёмник запускается в разделе «AirPlay» или голосовой командой «Алиса, включи эйрплей». Настройки и сопряжения хранятся отдельно от расширения.");
     const info = group("plugin-stack");
     const settings = Object.entries(item.settings || {}).map(([id, value]) =>
       (Object.hasOwn(m.settings || {}, id) ? m.settings[id].label : id) + " — " + (typeof value === "boolean" ? value ? "да" : "нет" : JSON.stringify(value)));
     if (settings.length) info.append(element("p", "plugin-value", settings.join("\n")));
     for (const b of item.bindings || []) {
       const action = Object.hasOwn(m.actions || {}, b.action) ? m.actions[b.action] : {title: b.action};
-      const details = [...(b.prefixes || []).map(s => "«" + s + "»"), b.classifier_hint ? "Модель — " + b.classifier_hint : "Выбор моделью выключен"];
+      const details = [...(b.prefixes || []).map(s => "«" + s + "»"), b.classifier_hint ? "Классификатор — " + b.classifier_hint : "Классификатор выключен"];
+      for (const [key, value] of Object.entries(b.arguments || {})) details.push((action.parameters?.[key]?.label || key) + " — " + value);
       const row = group("plugin-sample", element("strong", "", action.title + (action.effect === "write" ? " · Изменяет данные" : "")),
         element("div", "small plugin-value", details.join(" · ")));
       info.append(row);
     }
-    if (!item.bindings?.length) info.append(note("Нет выбранных действий."));
+    if (!item.bindings?.length) info.append(note("Голосовые фразы не выбраны."));
+    const enabled = Object.entries(m.actions).filter(([id, spec]) => spec.tool && !item.disabled_tools?.includes(id));
+    if (enabled.length) info.append(note("Инструменты модели — " + enabled.map(([, spec]) => spec.title).join(", ")));
     return info;
   }
 
@@ -551,22 +590,22 @@ const plugins = (() => {
     const index = inventory.installed.indexOf(item);
     const op = name => button(operations[name], () => review(name, manifest.id, () => manage(item)), remove(name) ? "quiet error-text" : "");
     const controls = group("actions",
-      manifest.service ? button("Открыть AirPlay", () => { location.hash = "#airplay"; }, "primary")
-        : button("Настройки", () => configure("configure", source, undefined, item), "primary"),
+      ...(manifest.panel && item.service_key ? [openPanel(manifest)] : []),
+      button("Настройки", () => configure("configure", source, undefined, item), "primary"),
       op(item.enabled ? "disable" : "enable"),
       button("Обновить", () => source.file ? localFiles(item) : resolve(source.catalog ? {catalog_id: manifest.id}
         : {update_id: manifest.id}, item)));
     const entry = catalogEntry(source);
     if (item.previous) controls.append(op("rollback"));
-    if (!manifest.service && index > 0) controls.append(op("move_up"));
-    if (!manifest.service && index < inventory.installed.length - 1) controls.append(op("move_down"));
+    if (index > 0) controls.append(op("move_up"));
+    if (index < inventory.installed.length - 1) controls.append(op("move_down"));
     const info = group("plugin-stack", sourceDetails(source));
     if (item.problem) info.append(element("p", "notice error", item.problem));
     if (entry && newerVersion(entry.version, manifest.version)) info.append(element("p", "plugin-sample", "Доступно обновление до " + entry.version));
     info.append(note([item.enabled ? "Включено" : "Выключено", item.previous && "Можно вернуть версию " + item.previous.source.manifest.version].filter(Boolean).join(" · ")),
       controls, summary(item));
-    if (!manifest.service && item.enabled && !item.problem) info.append(preview(item));
-    info.append(group("dialog-actions", op("remove"), ...(manifest.service ? [] : [op("purge")])));
+    if (item.enabled && !item.problem && item.bindings?.length) info.append(preview(item));
+    info.append(group("dialog-actions", op("remove"), op("purge")));
     show(manifest.name, info);
   }
 
@@ -605,13 +644,11 @@ const plugins = (() => {
       const old = inventory.installed.find(p => p.source.manifest.id === id);
       const info = group("plugin-stack", sourceDetails(source, operation));
       if (remove(operation)) {
-        info.append(element("p", "notice error", source.manifest.service
-          ? "Приёмник остановится. Файлы расширения и кэш проигрывателя будут удалены. Настройки и сопряжения AirPlay сохранятся."
-          : operation === "purge"
+        info.append(element("p", "notice error", operation === "purge"
           ? "Программа, настройки и все её данные будут удалены без возможности восстановления."
           : "Программа и настройки будут удалены. Данные останутся на устройстве. Новая установка получит отдельный каталог данных."));
       } else if (operation === "disable") {
-        info.append(element("p", "notice", source.manifest.service ? "Приёмник остановится. Файлы и настройки сохранятся." : "Фразы и выбор моделью перестанут вызывать это расширение. Настройки и данные сохранятся."));
+        info.append(element("p", "notice", source.manifest.service ? "Служба остановится. Файлы и настройки сохранятся." : "Фразы и выбор моделью перестанут вызывать это расширение. Настройки и данные сохранятся."));
       } else {
         if (operation === "rollback") info.append(note("Вернутся прежние настройки и фразы. Изменения в данных сохранятся."));
         if (operation === "move_up" || operation === "move_down") {
@@ -630,7 +667,7 @@ const plugins = (() => {
           group("small", "Манифест", element("code", "", source.pin.manifest_sha256)));
         info.append(note(plan.free_bytes >= 0 ? "Свободно " + bytes(plan.free_bytes) : "Свободное место неизвестно"),
           hashes, element("h3", "", item.enabled ? "Расширение будет включено" : "Расширение будет выключено"), summary(item));
-        if (!source.manifest.service && item.enabled) info.append(preview(item, planID));
+        if (item.enabled && item.bindings?.length) info.append(preview(item, planID));
       }
       for (const text of new Set(plan.warnings)) info.append(element("p", "notice", text));
       const trust = element("input");
@@ -719,8 +756,8 @@ const plugins = (() => {
       if (remove(plan.operation)) content.append(note(plan.operation === "purge" ? "Расширение и данные удалены." : "Расширение удалено. Данные сохранены."));
       else {
         content.append(note(item.enabled ? "Расширение включено." : "Расширение выключено."), summary(item));
-        if (item.enabled && !item.source.manifest.service) content.append(preview(item));
-        if (item.enabled && item.source.manifest.service) content.append(button("Открыть AirPlay", () => { location.hash = "#airplay"; }));
+        if (item.enabled && item.bindings?.length) content.append(preview(item));
+        if (item.enabled && item.source.manifest.panel) content.append(openPanel(item.source.manifest));
       }
       if (job.error) content.append(element("p", "notice error", job.error));
       const logs = element("a", "text-link", "Журнал событий");
@@ -732,6 +769,161 @@ const plugins = (() => {
     }
     throw new Error("Задача ещё выполняется. Проверьте её состояние позже.");
   }
+
+  const panels = new Map();
+  let currentPanel, settingsFor;
+  const slot = m => document.querySelector('[data-service-slot="' + m.id + '"]');
+  const panelId = m => slot(m)?.id || "service-" + m.id;
+  function openPanel(m) {
+    return button("Открыть " + m.panel.title, () => {
+      close();
+      location.hash = "#" + panelId(m);
+    }, "primary");
+  }
+
+  async function discoverPanels() {
+    const version = loadNumber;
+    try {
+      const data = await api("installed");
+      if (loadNumber !== version) return;
+      inventory = data;
+      syncPanels(data);
+      if (panels.has(location.hash.slice(1))) navigate();
+    } catch (_) {
+      // The rest of the dashboard also works without the registry.
+    }
+  }
+
+  function syncPanels(data) {
+    currentPanel = undefined;
+    for (const [id, view] of panels) {
+      view.root.remove();
+      if (view.link) {
+        view.link.remove();
+        delete pageNames[id];
+      }
+    }
+    panels.clear();
+    for (const node of document.querySelectorAll("[data-service-slot]")) node.querySelector(".surface").hidden = false;
+    for (const item of data.installed || []) {
+      const m = item.source.manifest;
+      if (!item.service_key || !m.panel || !item.enabled || item.problem) continue;
+      const id = panelId(m);
+      let link;
+      const root = element("section", "service-view");
+      if (slot(m)) {
+        slot(m).querySelector(".surface").hidden = true;
+        byId(id).append(root);
+      } else {
+        pageNames[id] = m.panel.title;
+        root.id = id;
+        root.classList.add("page");
+        root.hidden = true;
+        root.setAttribute("aria-label", m.panel.title);
+        byId("plugins").before(root);
+        link = element("a", "nav-link");
+        link.href = "#" + id;
+        const icon = element("span", "", "◇");
+        icon.setAttribute("aria-hidden", "true");
+        link.append(icon, " " + m.panel.title);
+        document.querySelector('a[href="#history"].nav-link').before(link);
+      }
+      panels.set(id, { item, root, link });
+    }
+  }
+
+  function showPanel(page) {
+    const view = panels.get(page);
+    currentPanel = view;
+    if (!view) return;
+    const {item, root} = view;
+    const {panel, actions, id} = item.source.manifest;
+    const fields = element("dl", "facts");
+    const controls = group("actions");
+    const forms = group("plugin-stack");
+    const notice = element("p", "notice");
+    notice.setAttribute("role", "status");
+    notice.hidden = true;
+    const settings = button("Настройки расширения", () => {
+      settingsFor = id;
+      installedTab = true;
+      byId("plugin-search").value = "";
+      location.hash = "#plugins";
+    });
+    const heading = group("section-heading", element("h3", "plugin-value", item.source.manifest.name), settings);
+    root.replaceChildren(element("p", "intro", panel.description || ""), fields, notice,
+      group("surface plugin-stack", heading, controls, forms));
+    const values = panel.fields.map(f => {
+      const value = element("dd", "plugin-value", "—");
+      value.dataset.field = f.key;
+      fields.append(group("", element("dt", "", f.label), value));
+      return value;
+    });
+    fields.hidden = !values.length;
+    const buttons = panel.controls.map((c, index) => {
+      const spec = actions[c.action];
+      const inputs = new Map();
+      const row = form(() => {
+        invoke(index, readInputs(inputs));
+      });
+      if (!c.arguments) for (const [key, param] of Object.entries(spec.parameters || {})) {
+        const input = parameterInput(param);
+        inputs.set(key, input);
+        row.append(field(param.label, input));
+      }
+      const btn = button(c.label || spec.title, () => inputs.size ? row.requestSubmit() : invoke(index, {}), c.action === "start" ? "primary" : "");
+      if (inputs.size) {
+        row.append(btn);
+        row.className = "actions service-form";
+        forms.append(row);
+      } else {
+        controls.append(btn);
+      }
+      return btn;
+    });
+    let working = false;
+    let status = {};
+    function render() {
+      panel.fields.forEach((f, index) => {
+        const value = Object.hasOwn(status, f.key) ? status[f.key] : undefined;
+        const mapped = f.values && Object.hasOwn(f.values, String(value)) ? f.values[value] : undefined;
+        values[index].textContent = mapped ?? (value === undefined || typeof value === "object" ? "—" : String(value));
+      });
+      panel.controls.forEach((c, index) => {
+        buttons[index].disabled = working || !status.state || (c.when && status[c.when] !== true)
+          || (c.action === "start" && status.state !== "stopped") || (c.action === "stop" && status.state === "stopped");
+      });
+    }
+    async function invoke(control, args) {
+      if (working || currentPanel !== view || !fields.isConnected) return;
+      if (control !== undefined && buttons[control].disabled) return;
+      working = true;
+      render();
+      try {
+        const res = await api("service", {id, service_key: item.service_key, control, arguments: args});
+        status = res.status;
+        if (control !== undefined || status.error || notice.classList.contains("error")) {
+          notice.textContent = status.error || (control !== undefined ? res.message : "");
+          notice.classList.toggle("error", Boolean(status.error));
+          notice.hidden = !notice.textContent;
+        }
+      } catch (error) {
+        notice.textContent = error.message;
+        notice.hidden = false;
+        notice.classList.add("error");
+      } finally {
+        working = false;
+        render();
+      }
+    }
+    view.refresh = () => invoke();
+    view.refresh();
+  }
+
+  window.setInterval(() => {
+    if (!document.hidden && currentPanel) currentPanel.refresh();
+  }, 4000);
+
 
   function setup() {
     byId("airplay-plugins").addEventListener("click", () => {
@@ -754,5 +946,5 @@ const plugins = (() => {
     byId("plugin-dialog").addEventListener("cancel", event => { event.preventDefault(); close(); });
   }
 
-  return {setup, close, load, showCommands};
+  return {setup, close, load, showCommands, discoverPanels, showPanel};
 })();

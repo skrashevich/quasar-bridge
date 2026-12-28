@@ -217,20 +217,13 @@
       <p id="execute-help" class="chat-footnote">Ответы приходят без озвучивания. Воспроизведение имитируется. Внешние команды, команды умного дома и изменения настроек выполняются.</p>
       <details id="query-diagnostics" class="surface technical-details query-diagnostics"><summary>Проверка маршрутизации</summary><p class="muted small">Введите фразу в поле чата и проверьте, кто её обработает. Эти проверки не отправляют сообщение и не выполняют команду.</p><div class="query-actions"><button id="decide-query" type="button">Проверить маршрут</button><button id="preview-query" type="button">Сравнить правила</button></div><p id="query-message" class="notice" role="status" hidden></p><div id="route-result" class="route-result" hidden></div><section id="decision-section" aria-labelledby="decision-title" hidden><div class="section-heading"><h3 id="decision-title">Выбранный маршрут</h3><span id="decision-meta" class="muted small"></span></div><p id="decision-route" class="route-name"></p><p id="decision-source" class="route-explanation"></p><details class="raw-state"><summary>Результат в JSON</summary><pre id="decision-json" tabindex="0" aria-label="Результат проверки маршрута в JSON"></pre></details></section></details>
     </section>
-    <section id="airplay" class="page" aria-labelledby="airplay-title" hidden>
+    <section id="airplay" data-service-slot="airplay" class="page" aria-labelledby="airplay-title" hidden>
       <h2 id="airplay-title" class="visually-hidden">Управление AirPlay</h2>
       <section id="airplay-install" class="surface" hidden>
         <h3>Расширение AirPlay</h3>
         <p>Чтобы принимать звук с телефона или компьютера, установите или включите расширение AirPlay. Приёмник запускается только по команде.</p>
         <button id="airplay-plugins" type="button" class="primary">Открыть AirPlay в расширениях</button>
       </section>
-      <div id="airplay-player">
-      <p class="intro">Включите приёмник и выберите колонку в списке AirPlay на телефоне или компьютере.</p>
-      <dl class="facts" aria-label="Состояние AirPlay"><div><dt>Приёмник AirPlay</dt><dd id="receiver">Проверяем…</dd></div><div><dt>Отправитель</dt><dd id="sender">Проверяем…</dd></div><div><dt>Воспроизведение</dt><dd id="playing">Проверяем…</dd></div></dl>
-      <p id="airplay-message" class="notice" role="status" hidden></p>
-      <section class="surface"><div class="section-heading"><h3 id="airplay-name">Приёмник</h3><span id="airplay-volume" class="muted small"></span></div><p id="airplay-error" class="error-text" hidden></p><div class="actions airplay-main"><button type="button" class="primary" data-airplay="start">Включить AirPlay</button><button type="button" data-airplay="stop">Выключить AirPlay</button></div><div class="media-controls" aria-label="Управление воспроизведением"><button type="button" data-airplay="previous">Предыдущий трек</button><button type="button" data-airplay="pause">Пауза</button><button type="button" data-airplay="resume">Продолжить</button><button type="button" data-airplay="next">Следующий трек</button></div><div class="volume-control"><label for="volume-level">Громкость <output id="volume-value" for="volume-level">50%</output></label><input id="volume-level" type="range" min="0" max="100" value="50"><button id="set-volume" type="button">Установить громкость</button></div></section>
-      <p class="muted small">Статус воспроизведения сам по себе не подтверждает наличие слышимого звука. Имя, задержку и начальную громкость можно изменить в <a href="#settings" data-settings-filter="airplay">настройках AirPlay</a>.</p>
-      </div>
     </section>
     <section id="history" class="page" aria-labelledby="history-title" hidden>
       <h2 id="history-title" class="visually-hidden">История диалогов</h2>

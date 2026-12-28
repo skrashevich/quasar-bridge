@@ -41,7 +41,7 @@ jobs:
       - name: Build and validate standalone plugin examples
         run: |
           go build -o ./bin/pluginctl ./plugins/cmd/pluginctl
-          for example in sh go counter station-status shopping-list yt-music; do
+          for example in sh go counter station-status shopping-list yt-music stopwatch; do
             dir="$RUNNER_TEMP/plugin-$example"
             sh plugins/export.sh "$example" "$dir"
             if [ -f "$dir/build.sh" ]; then

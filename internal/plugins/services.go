@@ -1,0 +1,349 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/reply"
+)
+
+type ServiceOptions struct {
+	Disabled bool
+	Config   any // Optional compatibility settings from the host, never its entire config.
+}
+type servicePool struct {
+	mu      sync.RWMutex
+	current map[string]*service
+	options map[string]ServiceOptions
+	closed  bool
+}
+type service struct {
+	item               Installation
+	key                string
+	config             any
+	exe, dir, settings string
+	lock               chan struct{}
+	child              *child
+	lifetime           context.Context
+	cancel             context.CancelFunc
+	failure            string
+}
+
+var errUnavailable = errors.New("Служба отключена или изменилась.")
+var errAction = errors.New("Недопустимое действие или параметры службы.")
+
+// Called under the registry lock. Unrelated edits must not interrupt a stream.
+// Old callbacks retain a snapshot key, never a path to a replacement program.
+func (s *Store) SyncServices(base bridge.RoutingConfig, opts map[string]ServiceOptions) {
+	p := &s.services
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.options = opts
+	old := p.current
+	next := map[string]*service{}
+	for _, i := range s.state.Installed {
+		m := i.Package.Manifest
+		if m.Service == "" || !i.Enabled || opts[m.ID].Disabled || s.ProblemFor(base, i) != "" {
+			continue
+		}
+		key := snapshotKey(i)
+		if r := old[m.ID]; r != nil && r.key == key {
+			next[m.ID] = r
+			delete(old, m.ID)
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cfg := opts[m.ID].Config
+		if cfg == nil {
+			cfg = i.Settings
+		}
+		next[m.ID] = &service{
+			item: i, key: key, config: cfg, exe: filepath.Join(s.release(i.Package), "run"),
+			dir: filepath.Join(s.root, "data", i.Instance), settings: s.configPath(i),
+			lifetime: ctx, cancel: cancel, lock: make(chan struct{}, 1),
+		}
+	}
+	shutdownServices(old)
+	p.current = next
+	p.mu.Unlock()
+}
+func (s *Store) CloseServices() {
+	p := &s.services
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	shutdownServices(p.current)
+	p.current = nil
+}
+
+func shutdownServices(items map[string]*service) {
+	var wg sync.WaitGroup
+	for _, r := range items {
+		r.cancel()
+		wg.Go(r.shutdown)
+	}
+	wg.Wait()
+}
+func (r *service) shutdown() {
+	r.lock <- struct{}{}
+	defer func() { <-r.lock }()
+	if r.child != nil {
+		r.child.close(false)
+		r.child = nil
+	}
+}
+func (s *Store) service(id string) *service {
+	p := &s.services
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	r := p.current[id]
+	if r == nil || s.Catalog.Revoked(r.item.Package.Artifact.SHA256) {
+		return nil
+	}
+	return r
+}
+func (s *Store) ServiceAvailable(id string) bool { return s.service(id) != nil }
+func (s *Store) disabled(id string) bool {
+	s.services.mu.RLock()
+	defer s.services.mu.RUnlock()
+	return s.services.options[id].Disabled
+}
+
+func (r *service) call(ctx context.Context, req Request) (Response, error) {
+	m := r.item.Package.Manifest
+	action, ok := m.Actions[req.Method]
+	if !ok || !action.accepts(req.Args) {
+		return Response{}, errAction
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(action.TimeoutMS)*time.Millisecond)
+	defer cancel()
+	stop := context.AfterFunc(r.lifetime, cancel)
+	defer stop()
+	select {
+	case r.lock <- struct{}{}:
+	case <-ctx.Done():
+		return Response{}, ctx.Err()
+	}
+	defer func() { <-r.lock }()
+	if r.lifetime.Err() != nil || ctx.Err() != nil {
+		return Response{}, errUnavailable
+	}
+	if r.child != nil {
+		select {
+		case <-r.child.done:
+			r.child.close(false)
+			r.child = nil
+			r.failure = "Служба завершилась."
+		default:
+		}
+	}
+	if m.Media && (req.Method == "media" || req.Method == "volume") {
+		if r.child == nil {
+			return Response{}, errUnavailable
+		}
+		status, err := r.send(ctx, Request{Method: "status"})
+		if err != nil || status.Status["connected"] != true || r.child == nil {
+			return Response{}, errUnavailable
+		}
+	}
+	if r.child == nil {
+		if req.Method == "status" || req.Method == "stop" {
+			return Response{Status: map[string]any{"state": "stopped", "error": r.failure}, Message: m.Name + " выключен."}, nil
+		}
+		c, err := launch(r.exe, r.dir, r.settings, r.item.Package.Target == "linux-sh")
+		if err != nil {
+			r.failure = "Не удалось запустить службу."
+			return Response{}, errors.New(r.failure)
+		}
+		r.child = c
+		r.failure = ""
+		start := Request{Method: "start", Config: r.config}
+		if req.Method == "start" {
+			start.Text = req.Text
+		}
+		res, err := r.send(ctx, start)
+		if err != nil || req.Method == "start" {
+			return res, err
+		}
+	}
+	return r.send(ctx, req)
+}
+func (r *service) send(ctx context.Context, req Request) (Response, error) {
+	m := r.item.Package.Manifest
+	res, err := r.child.exchange(ctx, m.serviceRequest(req))
+	if err != nil {
+		r.child.close(true)
+		r.child = nil
+		r.failure = "Служба не ответила или вернула неверные данные."
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		return Response{}, errors.New(r.failure)
+	}
+	if res.Error != "" {
+		err = errors.New(res.Error)
+	}
+	if req.Method == "start" && res.Status["state"] != "running" && err == nil {
+		err = errors.New("Служба не запустилась.")
+	}
+	if req.Method == "stop" || req.Method == "start" && err != nil || res.Status["state"] == "stopped" {
+		r.child.close(false)
+		r.child = nil
+		if err != nil {
+			r.failure = err.Error()
+		}
+	}
+	if err == nil {
+		if req.Method == "start" && res.Message == "" {
+			res.Message = m.Name + " включён."
+		}
+		if req.Method == "stop" && res.Message == "" {
+			res.Message = m.Name + " выключен."
+		}
+		if req.Method == "status" && res.Message == "" && res.Status["state"] == "running" {
+			res.Message = m.Name + " работает."
+		}
+		if res.Message == "" {
+			res.Message = "Готово."
+		}
+		if m.Actions[req.Method].SuppressListening {
+			reply.SuppressListening(ctx)
+		}
+	}
+	return res, err
+}
+
+func (s *Store) CallService(ctx context.Context, id string, req Request) (Response, error) {
+	r := s.service(id)
+	if r == nil {
+		return Response{}, errUnavailable
+	}
+	return r.call(ctx, req)
+}
+
+// Panel requests may poll status or invoke exactly one declared control.
+// Bind the entire view to its registry snapshot, including fixed arguments.
+func (s *Store) PanelCall(ctx context.Context, id, key string, control *int, args map[string]any) (Response, error) {
+	r := s.service(id)
+	if r == nil || r.key != key {
+		return Response{}, errUnavailable
+	}
+	panel := r.item.Package.Manifest.Panel
+	if panel == nil {
+		return Response{}, errUnavailable
+	}
+	req := Request{Method: "status", Args: args}
+	if control != nil {
+		if *control < 0 || *control >= len(panel.Controls) {
+			return Response{}, errAction
+		}
+		c := panel.Controls[*control]
+		req.Method = c.Action
+		if c.Arguments != nil {
+			if len(args) > 0 {
+				return Response{}, errAction
+			}
+			req.Args = c.Arguments
+		}
+		if c.When != "" {
+			st, err := r.call(ctx, Request{Method: "status"})
+			if err != nil || st.Status[c.When] != true {
+				return Response{}, errUnavailable
+			}
+		}
+	}
+	return r.call(ctx, req)
+}
+func (i Installation) ServiceKey() string { return snapshotKey(i) }
+
+func (s *Store) Definitions() []llm.Tool {
+	p := &s.services
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var result []llm.Tool
+	for _, id := range slices.Sorted(maps.Keys(p.current)) {
+		i := p.current[id].item
+		if s.Catalog.Revoked(i.Package.Artifact.SHA256) {
+			continue
+		}
+		for _, key := range slices.Sorted(maps.Keys(i.Package.Manifest.Actions)) {
+			a := i.Package.Manifest.Actions[key]
+			if a.Tool == "" || slices.Contains(i.DisabledTools, key) {
+				continue
+			}
+			props := map[string]any{}
+			required := []string{}
+			for _, name := range slices.Sorted(maps.Keys(a.Parameters)) {
+				props[name] = a.Parameters[name].schema()
+				required = append(required, name)
+			}
+			result = append(result, llm.Tool{Type: "function", Function: llm.Function{Name: toolName(id, key), Description: a.Tool, Parameters: map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}}})
+		}
+	}
+	return result
+}
+func (s *Store) Call(ctx context.Context, name, raw string) (any, error) {
+	suffix, ok := strings.CutPrefix(name, "p_")
+	id, key, found := strings.Cut(suffix, "_")
+	if !ok || !found || len(raw) > 16000 {
+		return nil, errAction
+	}
+	r := s.service(id)
+	if r == nil || r.item.Package.Manifest.Actions[key].Tool == "" || slices.Contains(r.item.DisabledTools, key) {
+		return nil, errUnavailable
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(raw), &args) != nil || args == nil {
+		return nil, errAction
+	}
+	return r.call(ctx, Request{Method: key, Args: args})
+}
+
+func (s *Store) voice(ctx context.Context, id, key string, binding Binding, text string) (string, error) {
+	r := s.service(id)
+	if r == nil || r.key != key {
+		return "", errUnavailable
+	}
+	res, err := r.call(ctx, Request{Method: binding.Action, Text: text, Args: binding.Arguments})
+	return res.Message, err
+}
+
+func (s *Store) Media(ctx context.Context, action string) (func(context.Context) (string, error), bool) {
+	p := &s.services
+	p.mu.RLock()
+	ids := slices.Sorted(maps.Keys(p.current))
+	p.mu.RUnlock()
+	for _, id := range ids {
+		r := s.service(id)
+		if r == nil || !r.item.Package.Manifest.Media {
+			continue
+		}
+		st, err := r.call(ctx, Request{Method: "status"})
+		if err != nil || st.Status["connected"] != true {
+			continue
+		}
+		return func(ctx context.Context) (string, error) {
+			req := Request{Method: "media", Args: map[string]any{"action": action}}
+			if value, ok := strings.CutPrefix(action, "volume:"); ok {
+				n, _ := strconv.Atoi(value)
+				req = Request{Method: "volume", Args: map[string]any{"volume": float64(n)}}
+			}
+			res, err := r.call(ctx, req)
+			return res.Message, err
+		}, true
+	}
+	return nil, false
+}

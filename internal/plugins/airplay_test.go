@@ -25,8 +25,8 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 		switch r.URL.Path {
 		case base:
 			return ghResult(200, fmt.Sprintf(`{"id":%d,"owner":{"id":%d},"full_name":"skrashevich/quasar-bridge"}`, repo, owner))
-		case base + "/releases/tags/v1.0.0":
-			return ghResult(200, fmt.Sprintf(`{"id":12,"tag_name":"v1.0.0","assets":[
+		case base + "/releases/tags/v1.1.0":
+			return ghResult(200, fmt.Sprintf(`{"id":12,"tag_name":"v1.1.0","assets":[
     {"id":13,"name":"plugin.json","state":"uploaded","size":%d},
     {"id":14,"name":"receiver","state":"uploaded","size":64}]}`, len(raw)))
 		case base + "/releases/assets/13":
@@ -39,20 +39,20 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 			return nil
 		}
 	})
-	pkg, reader, err := s.AirPlayPackage(t.Context(), "1.0.0", "release")
-	if err != nil || reader != nil || pkg.File || pkg.Catalog || pkg.Pin.Tag != "v1.0.0" {
+	pkg, reader, err := s.AirPlayPackage(t.Context(), "1.1.0", "release")
+	if err != nil || reader != nil || pkg.File || pkg.Catalog || pkg.Pin.Tag != "v1.1.0" {
 		t.Fatal(err)
 	}
 	if _, err := s.Stage(t.Context(), pkg); err != nil {
 		t.Fatal(err)
 	}
 	owner++
-	if _, _, err := s.AirPlayPackage(t.Context(), "1.0.0", "release"); err == nil {
+	if _, _, err := s.AirPlayPackage(t.Context(), "1.1.0", "release"); err == nil {
 		t.Fatal("transferred repository accepted")
 	}
 	owner--
 	repo++
-	if _, _, err := s.AirPlayPackage(t.Context(), "1.0.0", "release"); err == nil {
+	if _, _, err := s.AirPlayPackage(t.Context(), "1.1.0", "release"); err == nil {
 		t.Fatal("replacement repository accepted")
 	}
 	if downloads != 1 {

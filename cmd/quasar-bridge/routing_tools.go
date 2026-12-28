@@ -178,6 +178,9 @@ func (c *configurationControl) applyRoutingChangesLocked(ctx context.Context, cf
 		return configurationResult{}, errors.New("routing saved but not applied; reload routing before claiming success")
 	}
 	c.active.Routing = cfg.Routing
+	if c.plugins != nil {
+		c.plugins.syncServices()
+	}
 	result := c.result("applied", cfg)
 	result.Changed = slices.Sorted(maps.Keys(changes))
 	return result, nil

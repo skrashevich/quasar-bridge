@@ -33,16 +33,15 @@ func receiverManifest(t *testing.T, binary []byte) []byte {
 func TestReceiverManifest(t *testing.T) {
 	raw := receiverManifest(t, []byte("test"))
 	m, err := ParseManifest(raw)
-	if err != nil || m.Service != "airplay" {
+	if err != nil || m.Service != "stdio" {
 		t.Fatal(m, err)
 	}
 	for _, change := range [][2]string{
-		{`"service":"airplay"`, `"service":"unknown"`},
-		{`"id":"airplay"`, `"id":"other"`},
-		{`"service":"airplay",`, ""},
-		{`"actions":{}`, `"actions":{"test":{"title":"Test","effect":"read","example":"Test"}}`},
-		{`"actions":{}`, `"actions":{},"settings":{"test":{"label":"Test","type":"string","default":"a"}}`},
-		{"linux-amd64", "linux-sh"},
+		{`"service":"stdio"`, `"service":"unknown"`},
+		{`"service":"stdio",`, ""},
+		{`"action":"start"`, `"action":"unknown"`},
+		{`"maximum":100`, `"maximum":-1`},
+		{`"status":{`, `"other":{`},
 	} {
 		if _, err := ParseManifest(bytes.Replace(raw, []byte(change[0]), []byte(change[1]), 1)); err == nil {
 			t.Errorf("accepted %v", change)
@@ -107,8 +106,8 @@ func TestInstalledReceiver(t *testing.T) {
 	}
 	edit("install")
 	path := s.ServicePath("airplay")
-	if path == "" || len(s.Compose(base).Rules) != len(base.Rules) {
-		t.Fatal("service unavailable or injected voice rules")
+	if path == "" || len(s.Compose(base).Rules) != len(base.Rules)+3 {
+		t.Fatal("service unavailable or missing voice rules")
 	}
 	config := filepath.Join(filepath.Dir(s.root), "config.json")
 	s = Open(config)

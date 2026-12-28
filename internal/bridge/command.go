@@ -34,6 +34,7 @@ type RoutingCommand struct {
 // PluginRun is created only by the installation registry. Its callback
 // rejects stale decisions and serializes access to the plugin data directory.
 type PluginRun struct {
+	Service                      func(context.Context, string) (string, error)
 	Directory, Settings, Version string
 	Acquire                      func(context.Context) (context.Context, context.CancelFunc, error)
 }
@@ -156,6 +157,9 @@ func (c *RoutingCommand) run(ctx context.Context, text string, decision RouteDec
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
+	if c.Plugin != nil && c.Plugin.Service != nil {
+		return c.Plugin.Service(ctx, text)
+	}
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
 	cmd.Env = []string{}
 	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"} {

@@ -691,8 +691,8 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				result.Answer = "Не удалось подтвердить выполнение команды в умном доме."
 			} else if result.Route == "command" {
 				result.Answer = "Не удалось получить ответ от внешней команды."
-			} else if result.Route == "airplay" {
-				result.Answer = "Не удалось изменить состояние AirPlay. Проверьте журнал Quasar Bridge."
+			} else if result.Route == "service_media" {
+				result.Answer = "Не удалось управлять воспроизведением. Проверьте подключение устройства."
 			} else if result.Route == "music" {
 				slog.Warn("native_music_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Не удалось включить музыку с этой страницы."

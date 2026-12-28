@@ -321,9 +321,14 @@ func TestDiagnosticAPIDecideUsesClassifierWithoutExecutingQuery(t *testing.T) {
 	}
 
 	r := &fakeAirPlayReceiver{state: airplay.StateStopped}
-	c.engine.AirPlay = &airPlayControl{receiver: r, app: t.Context()}
+	cfg := bridge.DefaultRoutingConfig()
+	cfg.Commands = map[string]bridge.RoutingCommand{"p.airplay.start": {Path: "/unused", Plugin: &bridge.PluginRun{Service: func(ctx context.Context, text string) (string, error) { return "", r.Start(ctx) }}}}
+	cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: "p.airplay.start", Command: "p.airplay.start", Route: "command", Match: bridge.RoutingMatch{StartsWithAny: []string{"включи airplay"}}})
+	if err := c.engine.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
 	response = diagnosticAPIRequest(mux, "POST", "decide", `{"text":"Включи AirPlay"}`, "application/json")
-	if response.Code != 200 || !strings.Contains(response.Body.String(), `"source":"airplay"`) || r.state != airplay.StateStopped || r.starts != 0 {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"command":"p.airplay.start"`) || r.state != airplay.StateStopped || r.starts != 0 {
 		t.Fatalf("special live route executed action or was not recognized: status=%d body=%s receiver=%+v", response.Code, response.Body, r)
 	}
 }

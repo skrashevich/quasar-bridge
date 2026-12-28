@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -253,6 +254,80 @@ async function checkPlugins(page, output, binary, config) {
     await click("Проверить перед установкой");
     await approve("Установить", true);
     assert.equal(JSON.parse(cli("-query", "Поздоровайся со мной")).Route, "command");
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+
+    await click("Установить из файлов");
+    const stopwatch = ["plugin.json", "stopwatch.sh"].map(name =>
+      fileURLToPath(new URL("../../plugins/examples/stopwatch/" + name, import.meta.url)));
+    await dialog.locator("input[type=file]").setInputFiles(stopwatch);
+    await click("Проверить расширение");
+    await dialog.getByRole("heading", {name:"Инструменты модели"}).waitFor();
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    const link = page.getByRole("link", {name:"Секундомер", exact:true});
+    await link.click();
+    const panel = page.locator("#service-stopwatch");
+    await panel.locator('[data-field="state"]').filter({hasText:"Остановлен"}).waitFor();
+    await panel.getByRole("button", {name:"Запустить"}).click();
+    await panel.locator('[data-field="state"]').filter({hasText:"Идёт отсчёт"}).waitFor();
+    await panel.getByRole("button", {name:"Отметить круг"}).click();
+    await panel.locator('[data-field="laps"]').filter({hasText:"1"}).waitFor();
+    await page.reload();
+    await panel.locator('[data-field="laps"]').filter({hasText:"1"}).waitFor();
+    await page.screenshot({path:path.join(output,"web-panel-stopwatch.png"), animations:"disabled"});
+    await panel.getByRole("button", {name:"Настройки расширения"}).click();
+    const start = dialog.locator(".plugin-rule").filter({hasText:"запусти секундомер"}).locator("textarea").first();
+    await start.fill("начни отсчёт");
+    await dialog.getByRole("checkbox", {name:"Сбросить", exact:true}).last().uncheck();
+    await click("Проверить изменения");
+    await approve("Сохранить настройки", true);
+    assert.equal(JSON.parse(cli("-route", "начни отсчёт")).command, "p.stopwatch.start");
+    assert.notEqual(JSON.parse(cli("-route", "запусти секундомер")).command, "p.stopwatch.start");
+    await click("Управление");
+    await click("Выключить");
+    await approve("Выключить", false);
+    await link.waitFor({state:"detached"});
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+
+    // Exercise the real AirPlay manifest without opening a receiver on the test host.
+    const manifest = JSON.parse(await readFile(new URL("../../plugins/airplay/plugin.base.json", import.meta.url)));
+    const program = Buffer.from(`#!/bin/sh
+while IFS= read -r input; do
+  case "$input" in
+    *'"method":"stop"'*) echo '{"status":{"state":"stopped"}}'; exit 0;;
+    *) echo '{"status":{"state":"running","name":"Demo","connected":true,"playing":false,"volume_db":-18}}';;
+  esac
+done
+`);
+    manifest.artifacts = {"linux-sh":{file:"demo.sh", size:program.length, sha256:createHash("sha256").update(program).digest("hex")}};
+    await click("Установить из файлов");
+    await dialog.locator("input[type=file]").setInputFiles([
+      {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(manifest))},
+      {name:"demo.sh", mimeType:"text/plain", buffer:program}
+    ]);
+    await click("Проверить расширение");
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    await page.getByRole("link", {name:"AirPlay", exact:true}).click();
+    const player = page.locator("#airplay");
+    await player.getByRole("button", {name:"Включить AirPlay"}).click();
+    await player.locator('[data-field="connected"]').filter({hasText:/^Подключён$/}).waitFor();
+    await player.getByLabel("Громкость, %").fill("40");
+    await player.getByRole("button", {name:"Установить громкость"}).click();
+    await player.getByRole("button", {name:"Пауза"}).click();
+    await player.getByRole("button", {name:"Настройки расширения"}).click();
+    const voice = dialog.locator(".plugin-rule").filter({hasText:"включи эйрплей"}).locator("textarea").first();
+    await voice.fill("включи приёмник");
+    await dialog.getByRole("heading", {name:"Действия и фразы"}).scrollIntoViewIfNeeded();
+    await dialog.screenshot({path:path.join(output,"web-panel-airplay-phrases.png"), animations:"disabled"});
+    await click("Проверить изменения");
+    await approve("Сохранить настройки", true);
+    assert.equal(JSON.parse(cli("-route", "включи приёмник")).command, "p.airplay.start");
+    assert.notEqual(JSON.parse(cli("-route", "включи эйрплей")).command, "p.airplay.start");
     await click("Управление");
     await click("Удалить с данными");
     await approve("Удалить с данными", false);
