@@ -240,6 +240,11 @@ func (c *configurationControl) setLocked(ctx context.Context, changes map[string
 	if err != nil {
 		return nil, err
 	}
+	if _, edited := changes["routing.rules"]; edited && c.plugins != nil {
+		if err := bridge.CheckPluginWakeWords(c.composite(next).Routing); err != nil {
+			return nil, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

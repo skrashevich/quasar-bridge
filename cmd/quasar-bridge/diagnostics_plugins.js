@@ -264,7 +264,7 @@ const plugins = (() => {
         const manifest = item.source.manifest;
         for (const binding of item.bindings || []) {
           const row = element("li", "command-row");
-          const description = ["p." + manifest.id + "." + binding.action, ...(binding.prefixes || []), binding.classifier_hint].filter(Boolean).join(" · ");
+          const description = ["p." + manifest.id + "." + binding.action, ...(binding.prefixes || []), wakeLabel(binding), binding.classifier_hint].filter(Boolean).join(" · ");
           row.append(group("rule-copy", element("strong", "", manifest.name + " · " + manifest.actions[binding.action].title),
             element("span", "", description)), button("Настройки", () => {
             installedTab = true;
@@ -474,11 +474,16 @@ const plugins = (() => {
   const readInputs = inputs => Object.fromEntries(Array.from(inputs, ([key, input]) =>
     [key, input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]));
 
+  function wakeLabel(binding) {
+    if (!binding?.wake_words?.length) return "";
+    return "После «" + binding.wake_words.join("» или «") + "»" + (binding.prefixes?.length ? "" : " — любая фраза");
+  }
+
   function actionEditor(id, spec, binding, install, reorder) {
     const params = new Map();
     const active = element("input");
     active.type = "checkbox";
-    active.checked = Boolean(binding || install && spec.prefixes?.length);
+    active.checked = Boolean(binding || install && (spec.prefixes?.length || spec.wake_words?.length));
     const row = group("plugin-stack plugin-rule");
     const heading = group("plugin-row", field(element("strong", "", spec.title), active));
     if (reorder) {
@@ -496,9 +501,24 @@ const plugins = (() => {
       down.setAttribute("aria-label", "Ниже — " + spec.title);
       heading.append(group("actions", up, down));
     }
+    const initial = binding || spec;
+    const mode = element("select");
+    mode.append(new Option("Только фраза", "phrase"), new Option("Только слово активации", "wake"),
+      new Option("Слово активации и фраза", "both"));
+    mode.value = initial.wake_words?.length ? (initial.prefixes?.length ? "both" : "wake") : "phrase";
+    const lines = input => input.value.split("\n").map(s => s.trim()).filter(Boolean);
+    const words = element("textarea");
+    words.rows = 2;
+    words.placeholder = "джарвис";
+    words.value = (initial.wake_words || []).join("\n");
+    const help = note("");
+    const choices = group("actions");
+    const wordGroup = group("plugin-stack", field("ID слов активации, по одному на строку", words), choices, help,
+      note("В station-wakeword включите слово, действие alice и передачу метки tag_alice_wakeword. Регистр ID важен."));
     const prefixes = element("textarea");
     prefixes.rows = 2;
-    prefixes.value = (binding?.prefixes || spec.prefixes || []).join("\n");
+    prefixes.value = (initial.prefixes || []).join("\n");
+    const phraseLabel = field(spec.exact ? "Точные фразы, по одной на строку" : "Начало фразы, по одному варианту на строку", prefixes);
     const ai = element("input");
     ai.type = "checkbox";
     ai.checked = Boolean(binding?.classifier_hint);
@@ -506,19 +526,44 @@ const plugins = (() => {
     hint.rows = 2;
     hint.value = binding?.classifier_hint || spec.classifier_hint || "";
     const hintLabel = field("Подсказка для классификатора", hint);
+    const aiLabel = field("Разрешить выбор моделью", ai);
     const update = () => {
-      hintLabel.hidden = !ai.checked;
-      prefixes.disabled = ai.disabled = !active.checked;
-      hint.disabled = !active.checked || !ai.checked;
-      hint.required = ai.checked;
+      const scoped = mode.value !== "phrase";
+      mode.disabled = !active.checked;
+      wordGroup.hidden = !scoped;
+      words.disabled = !active.checked || !scoped;
+      words.required = !words.disabled;
+      help.textContent = mode.value === "wake"
+        ? "Действие получит любой обычный запрос после выбранного слова, даже команду плееру."
+        : "Нужны и выбранное слово, и совпадение фразы. Иначе работают обычные правила.";
+      phraseLabel.hidden = mode.value === "wake";
+      prefixes.disabled = !active.checked || phraseLabel.hidden;
+      prefixes.required = !prefixes.disabled && (scoped || !ai.checked);
+      words.setCustomValidity(words.required && !lines(words).length ? "Укажите ID слова активации." : "");
+      prefixes.setCustomValidity(prefixes.required && !lines(prefixes).length ? "Укажите хотя бы одну фразу." : "");
+      aiLabel.hidden = scoped;
+      ai.disabled = !active.checked || scoped;
+      hintLabel.hidden = scoped || !ai.checked;
+      hint.disabled = !active.checked || hintLabel.hidden;
+      hint.required = !hint.disabled;
       for (const input of params.values()) input.disabled = !active.checked;
+      for (const choice of choices.children) choice.disabled = words.disabled || lines(words).includes(choice.value);
     };
-    active.addEventListener("change", update);
-    ai.addEventListener("change", update);
-    update();
+    for (const [id, available] of Object.entries(inventory.wake_words || {})) {
+      const choice = button("+ " + id + (available ? "" : " (неактивно)"), () => {
+        words.value = [...lines(words), id].join("\n");
+        update();
+        words.focus();
+      }, "quiet plugin-value");
+      choice.value = id;
+      choices.append(choice);
+    }
+    choices.hidden = !choices.childElementCount;
+    for (const input of [active, ai, mode]) input.addEventListener("change", update);
+    for (const input of [words, prefixes]) input.addEventListener("input", update);
     row.append(heading, note("Пример — «" + spec.example + "»"));
     if (spec.effect === "write") row.append(element("p", "small error-text", "Это действие может изменить данные или состояние устройства."));
-    row.append(field(spec.exact ? "Точные фразы, по одной на строку" : "Начало фразы, по одному варианту на строку", prefixes));
+    row.append(field("Условие вызова", mode), wordGroup, phraseLabel);
     if (spec.classifier_hint) row.append(element("p", "small plugin-value", "Подсказка автора — " + spec.classifier_hint));
     for (const [key, param] of Object.entries(spec.parameters || {})) {
       const stored = binding?.arguments || spec.voice_arguments || {};
@@ -527,10 +572,12 @@ const plugins = (() => {
       row.append(field(param.label + " для этой фразы", input));
     }
     update();
-    row.append(field("Разрешить выбор моделью", ai), hintLabel);
+    row.append(aiLabel, hintLabel);
     row.readBinding = () => active.checked ? [{
-      action: id, ...(params.size ? {arguments: readInputs(params)} : {}), prefixes: prefixes.value.split("\n").map(s => s.trim()).filter(Boolean),
-      classifier_hint: ai.checked ? hint.value.trim() : ""
+      action: id, ...(params.size ? {arguments: readInputs(params)} : {}),
+      prefixes: mode.value === "wake" ? [] : lines(prefixes),
+      ...(mode.value === "phrase" ? {} : {wake_words: lines(words)}),
+      classifier_hint: !ai.disabled && ai.checked ? hint.value.trim() : ""
     }] : [];
     return row;
   }
@@ -615,7 +662,7 @@ const plugins = (() => {
       }
     }
     editor.append(element("h3", "", "Действия и фразы"),
-      note("Порядок действий важен при совпадении фраз. " + (inventory.classifier_enabled
+      note("Сначала проверяются действия со словом активации. При совпадении обычных фраз важен порядок действий. " + (inventory.classifier_enabled
         ? "Классификатор включён." : "Выбор моделью будет работать только после включения классификатора в разделе «Маршрутизация».")));
     const saved = new Map((previous?.bindings || []).map(b => [b.action, b]));
     const ids = [...new Set([...saved.keys(), ...Object.keys(m.actions)])].filter(id => Object.hasOwn(m.actions, id));
@@ -657,7 +704,7 @@ const plugins = (() => {
     if (settings.length) info.append(element("p", "plugin-value", settings.join("\n")));
     for (const b of item.bindings || []) {
       const action = Object.hasOwn(m.actions || {}, b.action) ? m.actions[b.action] : {title: b.action};
-      const details = [...(b.prefixes || []).map(s => "«" + s + "»"), b.classifier_hint ? "Классификатор — " + b.classifier_hint : "Классификатор выключен"];
+      const details = [...(b.wake_words?.length ? [wakeLabel(b)] : []), ...(b.prefixes || []).map(s => "«" + s + "»"), b.classifier_hint ? "Классификатор — " + b.classifier_hint : "Классификатор выключен"];
       for (const [key, value] of Object.entries(b.arguments || {})) details.push((action.parameters?.[key]?.label || key) + " — " + value);
       const row = group("plugin-sample", element("strong", "", action.title + (action.effect === "write" ? " · Изменяет данные" : "")),
         element("div", "small plugin-value", details.join(" · ")));
@@ -698,15 +745,20 @@ const plugins = (() => {
     const phrase = element("input");
     phrase.required = true;
     phrase.maxLength = 8000;
-    phrase.value = item.bindings?.find(b => b.prefixes?.length)?.prefixes[0] || "";
+    const first = item.bindings?.find(b => b.wake_words?.length) || item.bindings?.find(b => b.prefixes?.length);
+    phrase.value = first?.prefixes?.[0] || item.source.manifest.actions[first?.action]?.example || "";
+    const word = element("input");
+    word.value = first?.wake_words?.[0] || "";
+    word.placeholder = "Без метки";
+    word.maxLength = 80;
     const result = element("p", "notice");
     result.hidden = true;
     result.setAttribute("role", "status");
-    phrase.addEventListener("input", () => { result.hidden = true; });
+    for (const input of [phrase, word]) input.addEventListener("input", () => { result.hidden = true; });
     const test = form(() => run("Проверяем совпадение…", async () => {
       result.hidden = true;
-      const text = phrase.value.trim();
-      const decision = id ? await api("preview", {plan_id: id, text}) : (await post("api/route", {text})).active;
+      const probe = {text: phrase.value.trim(), wake_word: word.value.trim()};
+      const decision = id ? await api("preview", {plan_id: id, ...probe}) : (await post("api/route", probe)).active;
       result.textContent = [routeName(decision.route, decision.command), decision.rule && decision.rule !== decision.command && ruleLabel(decision.rule),
         sourceNames[decision.source] || decision.source].filter(Boolean).join(" · ");
       result.hidden = false;
@@ -714,7 +766,7 @@ const plugins = (() => {
     test.classList.add("plugin-preview");
     const submit = element("button", "", "Проверить маршрут");
     submit.type = "submit";
-    test.append(group("actions", field("Пробная фраза", phrase), submit), note("Проверка не запускает программу и не вызывает модель."), result);
+    test.append(group("actions", field("Пробная фраза", phrase), field("ID слова для проверки", word), submit), note("Проверка не запускает программу и не вызывает модель."), result);
     return test;
   }
 

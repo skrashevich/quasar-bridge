@@ -22,7 +22,7 @@ manifest.actions.hello.classifier_hint = "Поздороваться по про
 const source = {manifest, target:"linux-sh", artifact:manifest.artifacts["linux-sh"], catalog:true,
   pin:{repository:"builtin/bridge-hello", tag:"v1.0.0", manifest_sha256:"a".repeat(64)}};
 const catalog = {entries:[{...manifest, repository:source.pin.repository, targets:["linux-sh"], review:"Сборка проверена", pr:77}], status:"Встроенный пример"};
-const inventory = {csrf_token:"session", uid:0, installed:[], generation:1, routing_revision:"v1", free_bytes:1048576};
+const inventory = {wake_words:{"джарвис":true, "дом":false}, csrf_token:"session", uid:0, installed:[], generation:1, routing_revision:"v1", free_bytes:1048576};
 let lastEdit, plan, challenge, applied, confirmed, polls = 0, cancels = 0;
 const collection = "acme/collection";
 const base = "https://github.com/" + collection;
@@ -85,6 +85,7 @@ try {
         return reply(plan);
       case "api/plugins/preview":
         assert.equal(body.plan_id, plan.plan_id);
+        assert.equal(body.wake_word, "джарвис");
         return reply({route:"command", command:"p.bridge-hello.hello", source:"rule"});
       case "api/plugins/challenge":
         challenge = body;
@@ -178,6 +179,19 @@ try {
   await dialog.getByLabel("Стиль").selectOption("Подробно");
   await dialog.getByLabel("Повторов").fill("3");
   await dialog.getByLabel(/Разрешить выбор моделью/).first().check();
+  const rule = dialog.locator(".plugin-rule").filter({has: page.locator("select")}).nth(1);
+  const mode = rule.getByLabel("Условие вызова");
+  await mode.selectOption("wake");
+  assert.ok(await rule.getByLabel(/Начало фразы/).isHidden());
+  assert.ok(await rule.getByLabel(/Разрешить выбор моделью/).isDisabled());
+  const ids = rule.getByLabel(/ID слов активации/);
+  await ids.fill("  ");
+  assert.ok(await ids.evaluate(el => !el.validity.valid));
+  await click("+ джарвис");
+  assert.equal(await ids.inputValue(), "джарвис");
+  await mode.selectOption("both");
+  assert.ok(await rule.getByLabel(/Начало фразы/).isVisible());
+  await fits();
   await click("Ниже — Поздороваться");
   await fits();
   await click("Проверить перед установкой");
@@ -191,6 +205,9 @@ try {
   assert.ok(!(await dialog.innerText()).includes("test-config-secret"));
   await dialog.getByText(/Ключ сервиса — задано/).waitFor();
   assert.equal(plan.installation.bindings[0].action, "bye");
+  assert.deepEqual(plan.installation.bindings[0].wake_words, ["джарвис"]);
+  assert.deepEqual(plan.installation.bindings[0].prefixes, manifest.actions.bye.prefixes);
+  assert.ok(!Object.hasOwn(plan.installation.bindings[1], "wake_words"));
   assert.equal(plan.installation.bindings[1].classifier_hint, manifest.actions.hello.classifier_hint);
   assert.deepEqual(plan.installation.settings, {constructor:"Без метки", enabled:false, who:"Алиса", count:3, mode:"Подробно"});
   assert.equal(await dialog.locator("img").count(), 0);

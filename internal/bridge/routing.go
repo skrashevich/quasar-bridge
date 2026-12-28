@@ -88,6 +88,7 @@ func stationWakewordTag(word string) string {
 // RoutingPolicy owns normalized copies. Once compiled it is immutable and safe
 // to share across requests and existing WebSocket sessions.
 type RoutingPolicy struct {
+	wakePlugins                     []compiledRule
 	rules                           []compiledRule
 	commands                        map[string]*RoutingCommand
 	defaultRoute                    string
@@ -275,7 +276,11 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		}
 		r.musicFromSite = reflect.DeepEqual(rule, defaultMusic)
 		if !rule.Disabled {
-			p.rules = append(p.rules, r)
+			if len(r.wakewordTags) != 0 && rule.Route == "command" && p.commands[rule.Command].Plugin != nil {
+				p.wakePlugins = append(p.wakePlugins, r)
+			} else {
+				p.rules = append(p.rules, r)
+			}
 		}
 	}
 	var err error
@@ -300,8 +305,22 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	return p, nil
 }
 func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
+	if d, ok := p.matchWakePlugin(text, wakewordTag); ok {
+		return d, true
+	}
+	return matchRules(p.rules, text, wakewordTag)
+}
+
+func (p *RoutingPolicy) matchWakePlugin(text, tag string) (RouteDecision, bool) {
+	if tag == "" || len(p.wakePlugins) == 0 {
+		return RouteDecision{}, false
+	}
+	return matchRules(p.wakePlugins, text, tag)
+}
+
+func matchRules(rules []compiledRule, text, wakewordTag string) (RouteDecision, bool) {
 	lower := strings.ToLower(text)
-	for _, r := range p.rules {
+	for _, r := range rules {
 		if len(r.wakewordTags) > 0 && !slices.Contains(r.wakewordTags, wakewordTag) {
 			continue
 		}

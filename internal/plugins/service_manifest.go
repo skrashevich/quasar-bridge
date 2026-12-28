@@ -150,7 +150,7 @@ func (m *Manifest) validateService() error {
 		}
 	}
 	for _, a := range m.Actions {
-		if (a.VoiceArguments != nil || len(a.Prefixes) > 0) && !a.accepts(a.VoiceArguments) {
+		if (a.VoiceArguments != nil || len(a.Prefixes) > 0 || len(a.WakeWords) > 0) && !a.accepts(a.VoiceArguments) {
 			return errors.New("missing or invalid voice arguments")
 		}
 		if m.Service == "" && (a.VoiceArguments != nil || a.Tool != "" || a.Parameters != nil || a.SuppressListening || a.Exact) || len(a.Parameters) > 8 || a.Tool != "" && !label(a.Tool, 512) {
@@ -220,8 +220,9 @@ func (m *Manifest) validateService() error {
 func (m Manifest) DefaultBindings() []Binding {
 	var result []Binding
 	for _, id := range slices.Sorted(maps.Keys(m.Actions)) {
-		if phrases := m.Actions[id].Prefixes; len(phrases) > 0 {
-			result = append(result, Binding{Action: id, Prefixes: phrases, Arguments: m.Actions[id].VoiceArguments})
+		a := m.Actions[id]
+		if len(a.Prefixes) > 0 || len(a.WakeWords) > 0 {
+			result = append(result, Binding{Action: id, Prefixes: a.Prefixes, WakeWords: a.WakeWords, Arguments: a.VoiceArguments})
 		}
 	}
 	return result

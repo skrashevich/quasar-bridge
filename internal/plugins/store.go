@@ -45,6 +45,7 @@ func FilePackage(raw []byte) (Package, error) {
 }
 
 type Binding struct {
+	WakeWords      []string       `json:"wake_words,omitempty"`
 	Arguments      map[string]any `json:"arguments,omitempty"`
 	Action         string         `json:"action"`
 	Prefixes       []string       `json:"prefixes"`

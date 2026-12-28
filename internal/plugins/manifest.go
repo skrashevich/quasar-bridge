@@ -51,6 +51,7 @@ type Uses struct {
 }
 
 type Action struct {
+	WakeWords         []string             `json:"wake_words,omitempty"`
 	VoiceArguments    map[string]any       `json:"voice_arguments,omitempty"`
 	Tool              string               `json:"tool,omitempty"`
 	Parameters        map[string]Parameter `json:"parameters,omitempty"`
@@ -201,16 +202,28 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	if len(m.Actions) > 24 || len(m.Settings) > 16 || len(m.Artifacts) == 0 {
 		return Manifest{}, errors.New("invalid number of actions, settings or artifacts")
 	}
-	titles, prefixes := map[string]bool{}, map[string]bool{}
+	titles, prefixes := map[string]bool{}, map[string]map[string]bool{}
 	for key, a := range m.Actions {
 		if !actionIDRE.MatchString(key) || !uniqueLabel(titles, a.Title) || !label(a.Example, 160) ||
 			(a.Effect != "read" && a.Effect != "write") || a.TimeoutMS < 0 || a.TimeoutMS > 60000 ||
 			a.ClassifierHint != "" && !label(a.ClassifierHint, 240) || a.Prefixes != nil && len(a.Prefixes) == 0 || len(a.Prefixes) > 16 {
 			return Manifest{}, errors.New("invalid plugin action")
 		}
-		for _, p := range a.Prefixes {
-			if !uniqueLabel(prefixes, p) {
-				return Manifest{}, errors.New("invalid or duplicate action prefix")
+		if err := validateWakeWords(a.WakeWords); err != nil {
+			return Manifest{}, fmt.Errorf("action %s: %w", key, err)
+		}
+		scopes := a.WakeWords
+		if len(scopes) == 0 {
+			scopes = []string{""}
+		}
+		for _, word := range scopes {
+			if prefixes[word] == nil {
+				prefixes[word] = map[string]bool{}
+			}
+			for _, p := range a.Prefixes {
+				if !uniqueLabel(prefixes[word], p) {
+					return Manifest{}, errors.New("invalid or duplicate action prefix")
+				}
 			}
 		}
 		if a.TimeoutMS == 0 {

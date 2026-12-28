@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -80,7 +82,38 @@ func (p *pluginPanel) register(register func(string, http.HandlerFunc)) {
 	register("GET "+pluginPrefix+"/jobs/{job}", p.handle)
 }
 
+// Only expose word IDs and availability. station-wakeword's settings can also
+// contain private webhook URLs and local commands.
+func stationWakeWords(path string) map[string]bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 128<<10 {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var cfg struct {
+		Tag    bool `json:"tag_alice_wakeword"`
+		DryRun bool `json:"dry_run"`
+		Words  map[string]struct {
+			Enabled bool     `json:"enabled"`
+			Actions []string `json:"actions"`
+		} `json:"words"`
+	}
+	if json.UnmarshalRead(io.LimitReader(f, 128<<10), &cfg) != nil {
+		return nil
+	}
+	words := make(map[string]bool)
+	for id, w := range cfg.Words {
+		words[id] = cfg.Tag && !cfg.DryRun && w.Enabled && (len(w.Actions) == 0 || slices.Contains(w.Actions, "alice"))
+	}
+	return words
+}
+
 func (p *pluginPanel) inventory(token string) any {
+	words := stationWakeWords("/data/wakeword/settings.json")
 	p.c.mu.Lock()
 	defer p.c.mu.Unlock()
 	type entry struct {
@@ -98,7 +131,7 @@ func (p *pluginPanel) inventory(token string) any {
 		}
 		list = append(list, e)
 	}
-	return map[string]any{"csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
+	return map[string]any{"wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
 }
 func (p *pluginPanel) catalog() any {
 	c := p.store.Catalog
@@ -265,9 +298,10 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 	// Decode first so a stalled client never holds a session or config lock.
 	var edit plugins.Edit
 	var request struct {
-		PlanID string `json:"plan_id"`
-		Text   string `json:"text,omitempty"`
-		Trust  bool   `json:"trust,omitzero"`
+		WakeWord string `json:"wake_word,omitempty"`
+		PlanID   string `json:"plan_id"`
+		Text     string `json:"text,omitempty"`
+		Trust    bool   `json:"trust,omitzero"`
 	}
 	var confirm struct {
 		ChallengeID string `json:"challenge_id"`
@@ -331,7 +365,7 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "preview":
 		if validDiagnosticText(w, request.Text) {
-			writeDiagnosticJSON(w, 200, plan.Policy.Preview(request.Text, ""))
+			writeDiagnosticJSON(w, 200, plan.Policy.Preview(request.Text, request.WakeWord))
 		}
 	case "apply", "challenge":
 		if !request.Trust && !plan.Removes() && plan.Operation != "disable" {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 )
@@ -39,6 +40,22 @@ type Plan struct {
 func (p *Plan) Downloads() bool { return p.Operation == "install" || p.Operation == "update" }
 func (p *Plan) Removes() bool   { return p.Operation == "remove" || p.Operation == "purge" }
 
+// station-wakeword tags the exact ID, not the display name.
+func validateWakeWords(words []string) error {
+	if words != nil && (len(words) == 0 || len(words) > 16) {
+		return errors.New("Укажите от одного до шестнадцати ID слов активации.")
+	}
+	for i, id := range words {
+		if !label(id, 80) || strings.ContainsFunc(id, unicode.IsSpace) {
+			return errors.New("ID слова активации должен содержать от 1 до 80 символов без пробелов.")
+		}
+		if slices.Contains(words[:i], id) {
+			return fmt.Errorf("Слово активации «%s» указано дважды.", id)
+		}
+	}
+	return nil
+}
+
 func validateSnapshot(s Snapshot) error {
 	m := s.Package.Manifest
 	if s.Autostart && !m.Autostart || s.Context && !m.Context || !subset(s.Events, m.Events) || !subset(s.Providers, m.Providers) {
@@ -61,8 +78,14 @@ func validateSnapshot(s Snapshot) error {
 			return errors.New("Проверьте параметры голосовой команды.")
 		}
 		used[b.Action] = true
-		if len(b.Prefixes) > 16 || len(b.Prefixes) == 0 && b.ClassifierHint == "" {
-			return errors.New("Укажите до шестнадцати фраз или описание для классификатора.")
+		if err := validateWakeWords(b.WakeWords); err != nil {
+			return err
+		}
+		if len(b.WakeWords) > 0 && b.ClassifierHint != "" {
+			return errors.New("Для действия со словом активации отключите выбор классификатором.")
+		}
+		if len(b.Prefixes) > 16 || len(b.Prefixes) == 0 && len(b.WakeWords) == 0 && b.ClassifierHint == "" {
+			return errors.New("Укажите слово активации, до шестнадцати фраз или описание для классификатора.")
 		}
 		if b.ClassifierHint != "" && !label(b.ClassifierHint, 240) {
 			return errors.New("Проверьте подсказку классификатора.")
@@ -165,15 +188,15 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 				}
 			}
 			cfg.Commands[id] = cmd
-			if len(b.Prefixes) > 0 {
-				match := bridge.RoutingMatch{StartsWithAny: b.Prefixes}
-				if p.Manifest.Actions[b.Action].Exact {
+			if len(b.Prefixes) > 0 || len(b.WakeWords) > 0 {
+				match := bridge.RoutingMatch{StartsWithAny: b.Prefixes, WakeWords: b.WakeWords}
+				if len(b.Prefixes) > 0 && p.Manifest.Actions[b.Action].Exact {
 					match.ExactPlugin = true
 					match.Aliases = p.Manifest.Aliases
 				}
 				cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: id, Route: "command", Command: id, Match: match})
 			}
-			if b.ClassifierHint != "" {
+			if b.ClassifierHint != "" && len(b.WakeWords) == 0 {
 				cfg.Classifier.Commands[id] = b.ClassifierHint
 			}
 		}
@@ -352,7 +375,13 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 			return nil, errors.New("Выбрано больше 96 инструментов расширений. Выключите часть инструментов модели.")
 		}
 	}
-	policy, err := bridge.CompileRouting(s.compose(base, p.next, replace))
+	candidate := s.compose(base, p.next, replace)
+	if !p.Removes() && i.Enabled {
+		if err := bridge.CheckPluginWakeWords(candidate); err != nil {
+			return nil, err
+		}
+	}
+	policy, err := bridge.CompileRouting(candidate)
 	if err != nil {
 		return nil, err
 	}
@@ -361,6 +390,12 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		for _, b := range i.Bindings {
 			if b.ClassifierHint != "" && !base.ClassifierEnabled() {
 				p.Warnings = append(p.Warnings, "Классификатор выключен в настройках маршрутизации.")
+			}
+			if len(b.WakeWords) > 0 {
+				if len(b.Prefixes) == 0 {
+					p.Warnings = append(p.Warnings, fmt.Sprintf("Действие «%s» получит все обычные запросы после слов активации «%s».", i.Package.Manifest.Actions[b.Action].Title, strings.Join(b.WakeWords, "», «")))
+				}
+				continue
 			}
 			for _, prefix := range b.Prefixes {
 				d := policy.Preview(prefix, "")

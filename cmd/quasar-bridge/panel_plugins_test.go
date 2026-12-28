@@ -9,12 +9,36 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/skrashevich/quasar-bridge/internal/assistant"
 )
+
+func TestStationWakeWords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if stationWakeWords(path) != nil {
+		t.Fatal("missing detector should be optional")
+	}
+	for _, tc := range []struct {
+		data   string
+		active bool
+	}{
+		{`{"tag_alice_wakeword":true,"on_hit_url":"private","words":{"one":{"enabled":true},"two":{"enabled":true,"actions":["webhook"]},"three":{"actions":["alice"]}}}`, true},
+		{`{"tag_alice_wakeword":false,"words":{"one":{"enabled":true,"actions":["alice"]}}}`, false},
+		{`{"tag_alice_wakeword":true,"dry_run":true,"words":{"one":{"enabled":true}}}`, false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		words := stationWakeWords(path)
+		if active, ok := words["one"]; !ok || active != tc.active || words["two"] || words["three"] || (tc.active && len(words) != 3) {
+			t.Fatalf("word status: %v", words)
+		}
+	}
+}
 
 func TestPanelPlugins(t *testing.T) {
 	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", "")
@@ -95,6 +119,16 @@ func TestPanelPlugins(t *testing.T) {
 		req("apply", data{"plan_id": external["plan_id"], "trust": true}, 403)
 	}
 	session.source.Catalog = true
+	action := edit["bindings"].([]data)[0]
+	action["wake_words"] = []string{"джарвис"}
+	scoped := req("plan", edit, 200)
+	for _, word := range []string{"джарвис", "другое", ""} {
+		r := req("preview", data{"plan_id": scoped["plan_id"], "text": "Привет", "wake_word": word}, 200)
+		if (r["command"] == "p.bridge-hello.hello") != (word == "джарвис") {
+			t.Fatalf("preview %q: %v", word, r)
+		}
+	}
+	delete(action, "wake_words")
 	plan := req("plan", edit, 200)
 	id := plan["plan_id"]
 	if r := req("preview", data{"plan_id": id, "text": "Привет"}, 200); r["command"] != "p.bridge-hello.hello" {

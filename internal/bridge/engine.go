@@ -305,7 +305,7 @@ type RoutingStatus struct {
 
 func (e *Engine) RoutingStatus() RoutingStatus {
 	p := e.policy()
-	return RoutingStatus{Revision: p.revision, ActiveRules: len(p.rules), ClassifierEnabled: p.classifierEnabled, DefaultRoute: p.defaultRoute}
+	return RoutingStatus{Revision: p.revision, ActiveRules: len(p.rules) + len(p.wakePlugins), ClassifierEnabled: p.classifierEnabled, DefaultRoute: p.defaultRoute}
 }
 func (e *Engine) IsRefusal(text string) bool { return e.policy().isRefusal(text) }
 func IsRefusal(text string) bool             { return builtInRouting.isRefusal(text) }
@@ -349,6 +349,12 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if dialogue.IsReset(text) {
 		return RouteDecision{Route: "llm", Source: "dialogue_reset"}
 	}
+	// An explicit wake-word binding takes priority over the current player,
+	// but never over recovery, configuration or dialogue controls.
+	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
+	if d, ok := p.matchWakePlugin(text, wakewordTag); ok {
+		return d
+	}
 	if e.Services != nil {
 		if action := mediaCommand(text); action != "" {
 			if call, ok := e.Services.Media(ctx, action); ok {
@@ -359,8 +365,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
 		return RouteDecision{Route: "playback", Source: "playback"}
 	}
-	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
-	if d, ok := p.match(text, wakewordTag); ok {
+	if d, ok := matchRules(p.rules, text, wakewordTag); ok {
 		if d.Route == "llm" && e.Music != nil && e.Music.CanStartMusic(text) {
 			d.Route = "music"
 		}
