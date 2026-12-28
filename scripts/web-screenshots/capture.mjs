@@ -144,6 +144,43 @@ async function checkRouting(page, output) {
   await page.getByRole("button", { name: "Изменить правило Свет в мастерской" }).waitFor({ state: "detached" });
 }
 
+async function captureCommandEditor(page, output) {
+  await page.getByRole("button", { name: "Добавить команду" }).click();
+  const dialog = page.locator("#command-dialog");
+  await dialog.getByLabel("ID команды").fill("voice_note");
+  await dialog.getByLabel("Тайм-аут").fill("5");
+  await dialog.getByLabel("Путь к программе").fill("/data/opt/quasar-bridge/commands/voice-note");
+  await dialog.getByRole("button", { name: "Добавить аргумент" }).click();
+  await dialog.getByLabel("Аргумент программы").fill("/data/opt/quasar-bridge/notes.jsonl");
+  await dialog.getByLabel("Когда выбирать эту команду").fill("Сохранить голосовую заметку в блокнот");
+  await dialog.getByRole("heading").click();
+  await dialog.screenshot({ path: path.join(output, "web-panel-command-editor.png"), animations: "disabled" });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth + 1), "mobile command editor overflow");
+  const requestCode = dialog.getByRole("button", { name: "Получить код", exact: true });
+  await requestCode.scrollIntoViewIfNeeded();
+  const notice = await dialog.locator("#command-code-notice").boundingBox();
+  const button = await requestCode.boundingBox();
+  assert.ok(notice && button && notice.y >= 0 && notice.y + notice.height <= button.y && button.y + button.height <= 844, "readable code notice above the mobile action");
+  // This off-device screenshot has no aliced; KUYASE exercises the native RPC.
+  const commandURL = "**/api/routing/command";
+  await page.route(commandURL, route => {
+    const edit = route.request().postDataJSON();
+    assert.equal(edit.action, "create");
+    assert.equal(edit.id, "voice_note");
+    return route.fulfill({ status: 202, json: { status: "confirmation_required", challenge_id: "demo-screenshot", expires_in: 90 } });
+  }, { times: 1 });
+  await requestCode.click();
+  const code = dialog.getByLabel("Код с колонки", { exact: true });
+  await code.waitFor();
+  assert.equal(await code.inputValue(), "");
+  assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth + 1), "mobile confirmation overflow");
+  await dialog.screenshot({ path: path.join(output, "web-panel-command-confirm.png"), animations: "disabled" });
+  await dialog.getByRole("button", { name: "Закрыть редактор команды" }).click();
+  await page.setViewportSize(viewport);
+}
+
 async function checkAccount(page, output) {
   await page.getByRole("link", { name: "ChatGPT", exact: true }).click();
   await page.getByText("Вход не выполнен", { exact: true }).waitFor();
@@ -384,6 +421,7 @@ async function capture(binary, output) {
     await page.getByRole("link", { name: "Редактор правил маршрутизации" }).waitFor();
     await page.screenshot({ path: path.join(output, "web-panel-settings.png"), animations: "disabled" });
     await checkRouting(page, output);
+    await captureCommandEditor(page, output);
     await checkAccount(page, output);
     await checkModelPicker(page, output);
     await page.setViewportSize({ width: 390, height: 844 });

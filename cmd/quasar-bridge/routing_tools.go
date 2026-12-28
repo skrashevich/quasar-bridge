@@ -24,6 +24,17 @@ func effectiveRoutingBehavior(cfg bridge.RoutingConfig) routingBehavior {
 	return routingBehavior{cfg.ClassifierEnabled(), cfg.DefaultDestination()}
 }
 
+type routingView struct {
+	bridge.RoutingConfig
+	CommandIDs []string `json:"command_ids,omitempty"`
+}
+
+func publicRouting(cfg bridge.RoutingConfig) routingView {
+	ids := slices.Sorted(maps.Keys(cfg.Commands))
+	cfg.Commands = nil // Only the command editor reads executable paths and arguments.
+	return routingView{cfg, ids}
+}
+
 func (c *configurationControl) GetRouting(ctx context.Context) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -43,43 +54,51 @@ func (c *configurationControl) GetRouting(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	return struct {
-		Active         bridge.RoutingConfig `json:"active"`
-		Saved          bridge.RoutingConfig `json:"saved"`
-		ActiveRevision string               `json:"active_revision"`
-		SavedRevision  string               `json:"saved_revision"`
-		Pending        bool                 `json:"pending"`
-		Order          string               `json:"order"`
-		ActiveBehavior routingBehavior      `json:"active_behavior"`
-		SavedBehavior  routingBehavior      `json:"saved_behavior"`
-	}{c.active.Routing, next.Routing, active.Revision(), saved.Revision(), !reflect.DeepEqual(c.active.Routing, next.Routing), "first enabled matching rule wins; Bridge configuration administration has priority over these rules", effectiveRoutingBehavior(c.active.Routing), effectiveRoutingBehavior(next.Routing)}, nil
+		Active         routingView     `json:"active"`
+		Saved          routingView     `json:"saved"`
+		ActiveRevision string          `json:"active_revision"`
+		SavedRevision  string          `json:"saved_revision"`
+		Pending        bool            `json:"pending"`
+		Order          string          `json:"order"`
+		ActiveBehavior routingBehavior `json:"active_behavior"`
+		SavedBehavior  routingBehavior `json:"saved_behavior"`
+	}{publicRouting(c.active.Routing), publicRouting(next.Routing), active.Revision(), saved.Revision(), !reflect.DeepEqual(c.active.Routing, next.Routing), "first enabled matching rule wins; Bridge configuration administration has priority over these rules", effectiveRoutingBehavior(c.active.Routing), effectiveRoutingBehavior(next.Routing)}, nil
+}
+
+func (c *configurationControl) routingForEdit(ctx context.Context, revision string) (config, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return config{}, nil, err
+	}
+	if c.restartPending() {
+		return config{}, nil, errors.New("restart already scheduled; wait for the new process")
+	}
+	raw, err := os.ReadFile(c.path)
+	if err != nil {
+		return config{}, nil, errors.New("cannot read configuration file")
+	}
+	cfg, err := parseConfig(raw, false)
+	if err != nil {
+		return config{}, nil, err
+	}
+	policy, err := bridge.CompileRouting(cfg.Routing)
+	if err != nil {
+		return config{}, nil, err
+	}
+	if revision == "" || revision != policy.Revision() {
+		return config{}, nil, errors.New("routing revision changed; read get_quasar_bridge_routing again before retrying")
+	}
+	if !reflect.DeepEqual(cfg.Routing, c.active.Routing) {
+		return config{}, nil, errors.New("routing has unapplied saved changes; explicitly apply or discard them first")
+	}
+	return cfg, raw, nil
 }
 
 func (c *configurationControl) MutateRouting(ctx context.Context, mutation assistant.RoutingMutation) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if c.restartPending() {
-		return nil, errors.New("restart already scheduled; wait for the new process")
-	}
-	raw, err := os.ReadFile(c.path)
-	if err != nil {
-		return nil, errors.New("cannot read configuration file")
-	}
-	cfg, err := parseConfig(raw, false)
+	cfg, raw, err := c.routingForEdit(ctx, mutation.ExpectedRevision)
 	if err != nil {
 		return nil, err
-	}
-	policy, err := bridge.CompileRouting(cfg.Routing)
-	if err != nil {
-		return nil, err
-	}
-	if mutation.ExpectedRevision == "" || mutation.ExpectedRevision != policy.Revision() {
-		return nil, errors.New("routing revision changed; read get_quasar_bridge_routing again before retrying")
-	}
-	if !reflect.DeepEqual(cfg.Routing, c.active.Routing) {
-		return nil, errors.New("routing has unapplied saved changes; explicitly apply or discard them before editing an individual rule")
 	}
 	rules := cfg.Routing.Rules
 	name := mutation.Name
@@ -167,50 +186,43 @@ func (c *configurationControl) applyRoutingChangesLocked(ctx context.Context, cf
 func (c *configurationControl) ConfigureRouting(ctx context.Context, options assistant.RoutingOptions) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if c.restartPending() {
-		return nil, errors.New("restart already scheduled; wait for the new process")
-	}
-	if options.ClassifierEnabled == nil && options.DefaultRoute == nil {
+	if options.ClassifierEnabled == nil && options.DefaultRoute == nil && options.ClassifierCommands == nil {
 		return nil, errors.New("at least one routing option is required")
 	}
 	if options.DefaultRoute != nil && !slices.Contains([]string{"llm", "yandex", "home"}, *options.DefaultRoute) {
 		return nil, errors.New("default_route must be llm, yandex or home")
 	}
-	raw, err := os.ReadFile(c.path)
-	if err != nil {
-		return nil, errors.New("cannot read configuration file")
-	}
-	cfg, err := parseConfig(raw, false)
+	cfg, raw, err := c.routingForEdit(ctx, options.ExpectedRevision)
 	if err != nil {
 		return nil, err
 	}
-	policy, err := bridge.CompileRouting(cfg.Routing)
-	if err != nil {
-		return nil, err
+	changes := map[string]jsontext.Value{}
+	if options.ClassifierEnabled != nil || options.DefaultRoute != nil {
+		// Resolve legacy defaults before changing either independent option.
+		enabled, route := cfg.Routing.ClassifierEnabled(), cfg.Routing.DefaultDestination()
+		if options.ClassifierEnabled != nil {
+			enabled = *options.ClassifierEnabled
+		}
+		if options.DefaultRoute != nil {
+			route = *options.DefaultRoute
+		}
+		cfg.Routing.Classifier.Enabled = new(enabled)
+		cfg.Routing.DefaultRoute = route
+		changes["routing.classifier.enabled"], _ = json.Marshal(enabled)
+		changes["routing.default_route"], _ = json.Marshal(route)
 	}
-	if options.ExpectedRevision == "" || options.ExpectedRevision != policy.Revision() {
-		return nil, errors.New("routing revision changed; read get_quasar_bridge_routing again before retrying")
+	if options.ClassifierCommands != nil {
+		cfg.Routing.Classifier.Commands = options.ClassifierCommands
+		if len(options.ClassifierCommands) == 0 {
+			cfg.Routing.Classifier.Commands = nil
+		}
+		commands, err := json.Marshal(options.ClassifierCommands, json.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+		changes["routing.classifier.commands"] = commands
 	}
-	if !reflect.DeepEqual(cfg.Routing, c.active.Routing) {
-		return nil, errors.New("routing has unapplied saved changes; explicitly apply or discard them first")
-	}
-	// Materialize legacy inference before changing either option, so choosing a
-	// new default cannot accidentally toggle classification and vice versa.
-	enabled, route := cfg.Routing.ClassifierEnabled(), cfg.Routing.DefaultDestination()
-	if options.ClassifierEnabled != nil {
-		enabled = *options.ClassifierEnabled
-	}
-	if options.DefaultRoute != nil {
-		route = *options.DefaultRoute
-	}
-	cfg.Routing.Classifier.Enabled = new(enabled)
-	cfg.Routing.DefaultRoute = route
-	enabledJSON, _ := json.Marshal(enabled)
-	routeJSON, _ := json.Marshal(route)
-	result, err := c.applyRoutingChangesLocked(ctx, cfg, raw, map[string]jsontext.Value{"routing.classifier.enabled": enabledJSON, "routing.default_route": routeJSON})
+	result, err := c.applyRoutingChangesLocked(ctx, cfg, raw, changes)
 	if err != nil {
 		return nil, err
 	}

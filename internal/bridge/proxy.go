@@ -114,6 +114,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var session Session
 	var nativeSession *Native
+	var private privatePrompts
 	var trace *conversation
 	downSend := Sender(down.Write)
 	if p.Journal != nil {
@@ -126,7 +127,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := down.Write(ctx, k, data); err != nil {
 				return err
 			}
-			if !isRawOggAudioFrame(k, data) {
+			if !isRawOggAudioFrame(k, data) && !private.hidden(data, wire.ServerToClient) {
 				trace.server(data, true)
 			}
 			return nil
@@ -193,17 +194,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Decode non-audio protobuf frames ONCE and share across journal, observer,
 			// subscription monitor, and native session (cuts ARM64 decode CPU ~3.5x).
 			decoded := wire.Decode(data, dir)
-			if trace != nil {
-				if direction == "client" {
-					trace.clientFrame(decoded)
-				} else {
-					trace.serverFrame(decoded, false)
+			if !private.hidden(data, dir) {
+				if trace != nil {
+					if direction == "client" {
+						trace.clientFrame(decoded)
+					} else {
+						trace.serverFrame(decoded, false)
+					}
 				}
-			}
-			if p.FrameObserver != nil {
-				p.FrameObserver(direction, kind, data, decoded)
-			} else if p.Observer != nil {
-				p.Observer(direction, kind, data)
+				if p.FrameObserver != nil {
+					p.FrameObserver(direction, kind, data, decoded)
+				} else if p.Observer != nil {
+					p.Observer(direction, kind, data)
+				}
 			}
 			if session != nil {
 				if fastSession != nil {
