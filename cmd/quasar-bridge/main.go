@@ -158,7 +158,7 @@ func main() {
 	}
 	var clientCount, serverCount atomic.Int64
 	subscriptions := new(bridge.SubscriptionMonitor)
-	proxy := &bridge.Proxy{Subscriptions: subscriptions, Upstream: cfg.Upstream, Observer: func(direction string, kind websocket.MessageType, data []byte) {
+	proxy := &bridge.Proxy{Subscriptions: subscriptions, Upstream: cfg.Upstream, FrameObserver: func(direction string, kind websocket.MessageType, data []byte, frame wire.Frame) {
 		d := wire.ClientToServer
 		var count int64
 		if direction == "server" {
@@ -167,7 +167,6 @@ func main() {
 		} else {
 			count = clientCount.Add(1)
 		}
-		frame := wire.Decode(data, d)
 		name := frame.Kind()
 		if (name != "opaque" && name != "AsrResult") || count <= 8 || count%100 == 0 {
 			attrs := []any{"direction", direction, "transport_type", int(kind), "event", name, "bytes", len(data), "count", count}
@@ -183,7 +182,7 @@ func main() {
 					attrs = append(attrs, "wait_client_approval", req.GetRequest().GetUniproxyOptions().GetWaitClientApproval())
 				}
 			}
-			if name == "opaque" && count <= 8 {
+			if name == "opaque" && count <= 8 && !bridge.IsStreamFrame(kind, data) {
 				attrs = append(attrs, "framing", wire.Probe(data, d))
 			}
 			if name == "opaque" && kind == websocket.MessageText {
@@ -271,6 +270,7 @@ func main() {
 	}
 	if cfg.AssistantTools.Enabled {
 		source := func() journal.Config {
+			logs.Flush()
 			c := logs.Config()
 			if c.Path == "" {
 				return cfg.ConversationLog
@@ -351,6 +351,7 @@ func main() {
 		slog.Error("conversation log rejected", "error", err)
 		os.Exit(1)
 	}
+	logs.EnableAsync()
 	defer logs.Close()
 	proxy.Journal = logs
 	if cfg.Mode == "hybrid" {
@@ -400,7 +401,7 @@ func main() {
 	var panel *diagnosticsListener
 	status := func() map[string]any {
 		state := engine.RoutingStatus()
-		return map[string]any{"status": "ok", "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
+		return map[string]any{"status": "ok", "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "conversation_log_dropped": logs.Dropped(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
 	}
 	localSpeaker := readSpeakerInfo(*speakerConfig, "/proc/cmdline")
 	panelStatus := func() map[string]any {

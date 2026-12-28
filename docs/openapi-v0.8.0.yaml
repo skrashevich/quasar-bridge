@@ -1739,6 +1739,10 @@ components:
           type: string
         conversation_log_enabled:
           type: boolean
+        conversation_log_dropped:
+          description: Число новых событий, пропущенных с запуска из-за заполнения очереди журнала (64 события). Ошибки записи учитываются отдельно.
+          type: integer
+          minimum: 0
         conversation_log_failures:
           type: integer
           minimum: 0
@@ -1769,6 +1773,7 @@ components:
       - routing_default_route
       - conversation_log_enabled
       - conversation_log_failures
+      - conversation_log_dropped
       - assistant_tools_enabled
       - dialogue_context_enabled
       - home_assistant_enabled

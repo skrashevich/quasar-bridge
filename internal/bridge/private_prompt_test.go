@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/skrashevich/quasar-bridge/internal/commandprompt"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
+	"github.com/skrashevich/quasar-bridge/internal/wire"
 	response "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_response"
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
 	stat "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/request_stat"
@@ -28,6 +29,10 @@ import (
 )
 
 func TestProxyForwardsPrivateSpeechWithoutPublishingIt(t *testing.T) {
+	t.Run("observer", func(t *testing.T) { testPrivateSpeech(t, false) })
+	t.Run("frameObserver", func(t *testing.T) { testPrivateSpeech(t, true) })
+}
+func testPrivateSpeech(t *testing.T, decoded bool) {
 	const streamID = 48
 	generation := func(id, text string) []byte {
 		return aa(&client.TClientMessage{Message: &client.TClientMessage_Event{Event: &client.TClientMessage_TEvent{
@@ -42,6 +47,7 @@ func TestProxyForwardsPrivateSpeechWithoutPublishingIt(t *testing.T) {
 		close := &stream.TStreamControl{StreamId: streamID, Action: &stream.TStreamControl_Close{Close: &stream.TStreamControl_TActionClose{}}}
 		return [][]byte{
 			aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: tts}}),
+			append(binary.BigEndian.AppendUint32(nil, streamID), speechFixture(1)...),
 			append(binary.BigEndian.AppendUint32(nil, streamID), words...),
 			aa(&server.TServerMessage{Message: &server.TServerMessage_StreamControl{StreamControl: close}}),
 			aa(&server.TServerMessage{Message: &server.TServerMessage_Event{Event: answer}}),
@@ -89,15 +95,27 @@ func TestProxyForwardsPrivateSpeechWithoutPublishingIt(t *testing.T) {
 	if err := log.Configure(config); err != nil {
 		t.Fatal(err)
 	}
+	log.EnableAsync()
 	var mu sync.Mutex
 	var observed []string
-	proxy := httptest.NewServer(&Proxy{Upstream: "ws" + strings.TrimPrefix(up.URL, "http"), Journal: &log,
+	handler := &Proxy{Upstream: "ws" + strings.TrimPrefix(up.URL, "http"), Journal: &log,
 		Observer: func(_ string, _ websocket.MessageType, data []byte) {
 			mu.Lock()
 			defer mu.Unlock()
 			observed = append(observed, string(data))
 		},
-	})
+	}
+	if decoded {
+		observe := handler.Observer
+		handler.Observer = nil
+		handler.FrameObserver = func(dir string, k websocket.MessageType, data []byte, _ wire.Frame) { observe(dir, k, data) }
+		handler.Subscriptions = new(SubscriptionMonitor)
+	}
+	finished := make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		handler.ServeHTTP(w, r)
+	}))
 	defer proxy.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -117,6 +135,13 @@ func TestProxyForwardsPrivateSpeechWithoutPublishingIt(t *testing.T) {
 			}
 		}
 	}
+	c.CloseNow()
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("proxy has not finished forwarding")
+	}
+	log.Flush()
 	want := []string{string(public)}
 	for _, reply := range publicReplies {
 		want = append(want, string(reply))
@@ -127,7 +152,7 @@ func TestProxyForwardsPrivateSpeechWithoutPublishingIt(t *testing.T) {
 		t.Error("packet observer must see exactly the ordinary exchange, even when the stream ID is reused")
 	}
 	entries, err := os.ReadFile(config.Path)
-	if err != nil || bytes.Contains(entries, []byte("private-fixture")) || !bytes.Contains(entries, []byte("public-fixture-speech")) {
+	if err != nil || bytes.Contains(entries, []byte("private-fixture")) || bytes.Count(entries, []byte("public-fixture-speech")) != 2 {
 		t.Errorf("conversation journal did not preserve the same privacy boundary: %v", err)
 	}
 }

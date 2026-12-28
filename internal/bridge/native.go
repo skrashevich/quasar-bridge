@@ -95,6 +95,7 @@ type Native struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	up, down         Sender
+	downFrame        frameSender
 	resolver         Resolver
 	mu               sync.Mutex
 	listenTurn       *nativeRequest // Most recently accepted input on this speaker connection.
@@ -134,13 +135,17 @@ func (n *Native) Close() {
 	n.wg.Wait()
 }
 func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byte) error {
+	return n.ClientFrame(ctx, k, decodeFrame(k, data, wire.ClientToServer))
+}
+
+func (n *Native) ClientFrame(ctx context.Context, k websocket.MessageType, f wire.Frame) error {
+	data := f.Raw
 	if err := n.ctx.Err(); err != nil {
 		return err
 	}
 	if k == websocket.MessageBinary {
 		n.collectWhisperAudio(data)
 	}
-	f := wire.Decode(data, wire.ClientToServer)
 	if f.Client == nil || f.Client.GetEvent() == nil {
 		return n.up(ctx, k, data)
 	}
@@ -325,19 +330,31 @@ func (n *Native) findLocked(h *header.TEventHeader) (*nativeRequest, bool) {
 	return nil, false
 }
 func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byte) error {
+	return n.ServerFrame(ctx, k, decodeFrame(k, data, wire.ServerToClient))
+}
+
+func (n *Native) ServerFrame(ctx context.Context, k websocket.MessageType, f wire.Frame) error {
+	data := f.Raw
 	n.serverMu.Lock()
 	defer n.serverMu.Unlock()
 	if err := n.ctx.Err(); err != nil {
 		return err
 	}
-	if held, err := n.holdCloud(wire.Decode(data, wire.ServerToClient), k, data); held || err != nil {
+	if held, err := n.holdCloud(f, k, data); held || err != nil {
 		return err
 	}
-	return n.server(ctx, k, data)
+	return n.serverFrame(ctx, k, f)
 }
 
-func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byte) error {
-	f := wire.Decode(data, wire.ServerToClient)
+func (n *Native) forward(ctx context.Context, k websocket.MessageType, f wire.Frame) error {
+	if n.downFrame != nil {
+		return n.downFrame(ctx, k, f)
+	}
+	return n.down(ctx, k, f.Raw)
+}
+
+func (n *Native) serverFrame(ctx context.Context, k websocket.MessageType, f wire.Frame) error {
+	data := f.Raw
 	if f.Server == nil {
 		if len(data) >= 4 {
 			n.mu.Lock()
@@ -360,7 +377,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				return nil
 			}
 		}
-		return n.down(ctx, k, data)
+		return n.forward(ctx, k, f)
 	}
 	if sc := f.Server.GetStreamControl(); sc != nil {
 		n.mu.Lock()
@@ -442,11 +459,11 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 		if drop {
 			return nil
 		}
-		return n.down(ctx, k, data)
+		return n.forward(ctx, k, f)
 	}
 	e := f.Server.GetEvent()
 	if e == nil {
-		return n.down(ctx, k, data)
+		return n.forward(ctx, k, f)
 	}
 
 	n.mu.Lock()
@@ -465,7 +482,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if p == nil {
 		n.mu.Unlock()
-		return n.down(ctx, k, data)
+		return n.forward(ctx, k, f)
 	}
 	if isTTS {
 		if p.canceled {
@@ -615,7 +632,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 		}
 	}
 	n.maybeResolve(p)
-	if err := n.down(ctx, k, data); err != nil {
+	if err := n.forward(ctx, k, f); err != nil {
 		return err
 	}
 	n.captureCloud(p, e)

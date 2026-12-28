@@ -296,6 +296,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		control.Logs.Flush()
 		result, err := assistant.SearchHistory(ctx, control.Logs.Config(), query, settings.HistoryMaxScanMB)
 		result.Timezone = settings.Timezone
 		writeDiagnosticResult(w, result, err)

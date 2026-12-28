@@ -52,14 +52,76 @@ type Writer struct {
 	size     int64
 	enabled  atomic.Bool
 	failures atomic.Uint64
+	dropped  atomic.Uint64
+
+	// Serialize submissions and lifecycle changes. The worker takes only mu,
+	// so a full queue never blocks a producer on a file write.
+	queueMu sync.Mutex
+	queue   chan queuedEvent
+	done    chan struct{}
 }
 
+type queuedEvent struct {
+	event   Event
+	flushed chan struct{}
+}
+
+// EnableAsync queues up to 64 events. When full, Record drops the newest
+// event and increments Dropped. Close drains the queue and stops the worker.
+func (w *Writer) EnableAsync() {
+	w.queueMu.Lock()
+	defer w.queueMu.Unlock()
+	if w.queue != nil {
+		return
+	}
+	q := make(chan queuedEvent, 64)
+	done := make(chan struct{})
+	w.queue, w.done = q, done
+	go func() {
+		defer close(done)
+		for item := range q {
+			if item.flushed != nil {
+				close(item.flushed)
+				continue
+			}
+			w.writeEvent(item.event)
+		}
+	}()
+}
+
+// Flush waits for all accepted events to be processed. It does not fsync.
+func (w *Writer) Flush() {
+	w.queueMu.Lock()
+	done := w.barrierLocked()
+	w.queueMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (w *Writer) barrierLocked() <-chan struct{} {
+	if w.queue == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	w.queue <- queuedEvent{flushed: done}
+	return done
+}
+
+func (w *Writer) Dropped() uint64  { return w.dropped.Load() }
 func (w *Writer) Config() Config   { w.mu.Lock(); defer w.mu.Unlock(); return w.config }
 func (w *Writer) Enabled() bool    { return w != nil && w.enabled.Load() }
 func (w *Writer) Failures() uint64 { return w.failures.Load() }
 func (w *Writer) Configure(c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
+	}
+	// Keep the old destination, retention and text limits until the last
+	// event accepted under that configuration has been processed.
+	w.queueMu.Lock()
+	defer w.queueMu.Unlock()
+	if done := w.barrierLocked(); done != nil {
+		<-done
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -123,6 +185,13 @@ func openLog(path string) (*os.File, int64, error) {
 	return f, info.Size(), nil
 }
 func (w *Writer) Close() error {
+	w.queueMu.Lock()
+	defer w.queueMu.Unlock()
+	if w.queue != nil {
+		close(w.queue)
+		<-w.done
+		w.queue, w.done = nil, nil
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.enabled.Store(false)
@@ -143,11 +212,26 @@ func (w *Writer) Record(e Event) {
 	if !w.Enabled() {
 		return
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.enabled.Load() || !w.config.Enabled {
+	w.queueMu.Lock()
+	defer w.queueMu.Unlock()
+	if !w.Enabled() {
 		return
 	}
+	e.Time = time.Now().UTC()
+	if w.queue == nil {
+		w.writeEvent(e)
+		return
+	}
+	select {
+	case w.queue <- queuedEvent{event: e}:
+	default:
+		w.dropped.Add(1)
+	}
+}
+
+func (w *Writer) writeEvent(e Event) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.file == nil {
 		var err error
 		w.file, w.size, err = openLog(w.config.Path)
@@ -156,7 +240,6 @@ func (w *Writer) Record(e Event) {
 			return
 		}
 	}
-	e.Time = time.Now().UTC()
 	var a, b bool
 	e.Text, a = shorten(e.Text, w.config.MaxTextChars)
 	e.Speech, b = shorten(e.Speech, w.config.MaxTextChars)

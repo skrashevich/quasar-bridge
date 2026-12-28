@@ -24,7 +24,8 @@ type privatePrompt struct {
 	until  time.Time
 }
 
-func (p *privatePrompts) hidden(data []byte, d wire.Direction) bool {
+func (p *privatePrompts) hidden(f wire.Frame, d wire.Direction) bool {
+	data := f.Raw
 	marked := bytes.Contains(data, []byte(commandprompt.Prefix))
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -36,7 +37,7 @@ func (p *privatePrompts) hidden(data []byte, d wire.Direction) bool {
 		p.recent = p.recent[1:]
 	}
 	if marked && d == wire.ClientToServer {
-		e := wire.Decode(data, d).Client.GetEvent()
+		e := f.Client.GetEvent()
 		if id := e.GetHeader().GetMessageId(); e.GetTtsGenerate() != nil && id != "" && len(id) <= 256 {
 			// One approval can be spoken at a time. Retain a few completed
 			// IDs too, for delayed stats and errors from the native client.
@@ -59,7 +60,7 @@ func (p *privatePrompts) hidden(data []byte, d wire.Direction) bool {
 		if data[0] == 0 {
 			return marked // Audio for another stream; protobuf never starts with zero.
 		}
-		m := wire.Decode(data, d).Server
+		m := f.Server
 		if e := m.GetEvent(); e.GetTtsSpeak() != nil {
 			speak = uint32(e.GetHeader().GetStreamId())
 		}
