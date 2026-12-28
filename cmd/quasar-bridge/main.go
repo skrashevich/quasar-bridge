@@ -267,18 +267,15 @@ func main() {
 	configuration.plugins.syncServices()
 	engine.Services = configuration.plugins.store
 	engine.Extensions = configuration.plugins.store
-	var airPlay *airPlayControl
 	cleanupServices := sync.OnceFunc(func() { stop(); configuration.plugins.store.CloseServices() })
 	defer cleanupServices()
-	if cfg.Mode == "hybrid" {
-		airPlay, err = newAirPlayControl(ctx, cfg.AirPlay)
-		if err != nil {
-			slog.Error("AirPlay configuration rejected", "error", err)
-			os.Exit(1)
-		}
-		if airPlay != nil {
-			airPlay.receiver.(*airPlayProcess).store = configuration.plugins.store
-		}
+	airPlay, err := newAirPlayControl(ctx, cfg.AirPlay)
+	if err != nil {
+		slog.Error("AirPlay configuration rejected", "error", err)
+		os.Exit(1)
+	}
+	if airPlay != nil {
+		airPlay.receiver.(*airPlayProcess).store = configuration.plugins.store
 	}
 	var musicQueue *assistant.MusicQueue
 	var hc *home.Controller

@@ -624,7 +624,7 @@ func (p *pluginPanel) syncServices() {
 	cfg := p.c.active
 	var opts map[string]plugins.ServiceOptions
 	if p.legacyReceiver() {
-		opts = map[string]plugins.ServiceOptions{"airplay": {Disabled: cfg.AirPlay.Disabled || cfg.Mode != "hybrid", Config: cfg.AirPlay}}
+		opts = map[string]plugins.ServiceOptions{"airplay": {Disabled: cfg.AirPlay.Disabled, Config: cfg.AirPlay}}
 	}
 	p.store.SyncServices(cfg.Routing, opts)
 }

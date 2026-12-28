@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-func TestHybridWithoutHomeProcess(t *testing.T) {
+func TestWithoutHomeProcess(t *testing.T) {
 	if action := os.Getenv("QUASAR_NO_HOME_CHILD"); action != "" {
 		flag.CommandLine = flag.NewFlagSet("quasar-bridge", flag.ExitOnError)
 		os.Args = []string{"quasar-bridge", "-config", os.Getenv("QUASAR_NO_HOME_CONFIG")}
@@ -50,6 +50,7 @@ func TestHybridWithoutHomeProcess(t *testing.T) {
 		{"route", `"route":"yandex"`, 0},
 		{"query", "Ответ модели", 1},
 		{"server", "", 0},
+		{"observe", "", 0},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "localhost:0")
@@ -58,22 +59,28 @@ func TestHybridWithoutHomeProcess(t *testing.T) {
 			}
 			address := listener.Addr().String()
 			listener.Close()
-			body, err := json.Marshal(map[string]any{"mode": "hybrid", "listen": address, "llm_base_url": api.URL + "/v1", "llm_model": "fixture", "home_warm_area": "Office"})
+			action, mode := tc.action, "hybrid"
+			cfg := map[string]any{"mode": "hybrid", "listen": address, "llm_base_url": api.URL + "/v1", "llm_model": "fixture", "home_warm_area": "Office"}
+			if tc.action == "observe" {
+				action, mode = "server", "observe"
+				cfg = map[string]any{"mode": mode, "listen": address}
+			}
+			body, err := json.Marshal(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
 			path := configFile(t, string(body))
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHybridWithoutHomeProcess$")
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWithoutHomeProcess$")
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "QUASAR_") {
 					child.Env = append(child.Env, entry)
 				}
 			}
-			child.Env = append(child.Env, "QUASAR_HOME_MCP_URL=", "QUASAR_NO_HOME_CHILD="+tc.action, "QUASAR_NO_HOME_CONFIG="+path)
+			child.Env = append(child.Env, "QUASAR_DATA_DIR="+t.TempDir(), "QUASAR_HOME_MCP_URL=", "QUASAR_NO_HOME_CHILD="+action, "QUASAR_NO_HOME_CONFIG="+path)
 			before := calls.Load()
-			if tc.action != "server" {
+			if action != "server" {
 				output, err := child.CombinedOutput()
 				if err != nil || !strings.Contains(string(output), tc.want) {
 					t.Fatalf("diagnostic failed: %v\n%s", err, output)
@@ -88,19 +95,22 @@ func TestHybridWithoutHomeProcess(t *testing.T) {
 					r, err := hc.Get("http://" + address + "/healthz")
 					if err == nil {
 						var state struct {
-							Mode string `json:"mode"`
-							Home *bool  `json:"home_assistant_enabled"`
+							Mode    string `json:"mode"`
+							AirPlay struct {
+								PluginRequired bool `json:"plugin_required"`
+							} `json:"airplay"`
+							Home *bool `json:"home_assistant_enabled"`
 						}
 						decodeErr := json.UnmarshalRead(r.Body, &state)
 						r.Body.Close()
-						if decodeErr != nil || state.Mode != "hybrid" || state.Home == nil || *state.Home {
+						if decodeErr != nil || state.Mode != mode || state.Home == nil || *state.Home || !state.AirPlay.PluginRequired {
 							t.Fatalf("wrong backend state: %+v %v", state, decodeErr)
 						}
 						break
 					}
 					select {
 					case <-ctx.Done():
-						t.Fatal("hybrid server did not start without HA")
+						t.Fatal("server did not start without HA")
 					case <-time.After(10 * time.Millisecond):
 					}
 				}
