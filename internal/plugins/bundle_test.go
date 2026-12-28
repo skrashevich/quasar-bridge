@@ -188,3 +188,17 @@ func TestBundleService(t *testing.T) {
 		})
 	}
 }
+
+func TestBundleExtractionBoundary(t *testing.T) {
+	dest, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dest, "share")); err != nil {
+		t.Fatal(err)
+	}
+	a, b := makeBundle(t, "share/value", tar.TypeReg)
+	if err := a.unpack("linux-sh", bytes.NewReader(b), dest); err == nil {
+		t.Fatal("accepted directory redirect")
+	}
+	if files, err := os.ReadDir(outside); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}

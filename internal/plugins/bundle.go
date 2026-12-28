@@ -68,6 +68,15 @@ func (a Artifact) unpack(target string, r io.Reader, dest string) error {
 	if !a.validFor(target, "stdio") {
 		return invalidBundle
 	}
+	var root *os.Root
+	if dest != "" {
+		var err error
+		root, err = os.OpenRoot(dest)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+	}
 	raw := bufio.NewReader(r)
 	z, err := gzip.NewReader(raw)
 	if err != nil {
@@ -109,12 +118,14 @@ func (a Artifact) unpack(target string, r io.Reader, dest string) error {
 		}
 		var f *os.File
 		var w io.Writer = io.Discard
-		if dest != "" {
-			name := filepath.Join(dest, h.Name)
-			if err = os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		if root != nil {
+			if !filepath.IsLocal(h.Name) {
+				return invalidBundle
+			}
+			if err = root.MkdirAll(filepath.Dir(h.Name), 0700); err != nil {
 				return err
 			}
-			f, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+			f, err = root.OpenFile(h.Name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
 				return err
 			}
