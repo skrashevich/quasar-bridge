@@ -135,7 +135,7 @@ dd { margin:4px 0 0; font-size:17px; font-weight:600; overflow-wrap:anywhere; }
 .setting-editor { min-width:0; }
 .setting-editor textarea { min-height:110px; font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
 .setting-editor textarea.large-editor { min-height:210px; }
-.switch-label { display:flex !important; align-items:center; gap:10px; min-height:44px; font-weight:400 !important; margin:0 !important; }
+.switch-label:not([hidden]) { display:flex !important; align-items:center; gap:10px; min-height:44px; font-weight:400 !important; margin:0 !important; }
 .setting-values { margin:9px 0 0; font-size:11px; color:var(--muted); line-height:1.6; }
 .setting-values code { font:inherit; overflow-wrap:anywhere; white-space:pre-wrap; }
 .setting-values>div+div { margin-top:3px; }

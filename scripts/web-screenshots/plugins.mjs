@@ -184,6 +184,7 @@ try {
   await mode.selectOption("wake");
   assert.ok(await rule.getByLabel(/Начало фразы/).isHidden());
   assert.ok(await rule.getByLabel(/Разрешить выбор моделью/).isDisabled());
+  assert.ok(await rule.getByLabel(/Разрешить выбор моделью/).isHidden());
   const ids = rule.getByLabel(/ID слов активации/);
   await ids.fill("  ");
   assert.ok(await ids.evaluate(el => !el.validity.valid));

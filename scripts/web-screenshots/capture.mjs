@@ -277,8 +277,13 @@ async function checkPlugins(page, output, binary, config) {
     await panel.locator('[data-field="laps"]').filter({hasText:"1"}).waitFor();
     await page.screenshot({path:path.join(output,"web-panel-stopwatch.png"), animations:"disabled"});
     await panel.getByRole("button", {name:"Настройки расширения"}).click();
-    const start = dialog.locator(".plugin-rule").filter({hasText:"запусти секундомер"}).locator("textarea").first();
-    await start.fill("начни отсчёт");
+    const start = dialog.locator(".plugin-rule").filter({hasText:"запусти секундомер"});
+    await start.getByLabel(/Точные фразы|Начало фразы/).fill("начни отсчёт");
+    const condition = start.getByLabel("Условие вызова");
+    await condition.selectOption("both");
+    await start.getByLabel(/ID слов активации/).fill("джарвис");
+    await start.screenshot({path:path.join(output,"web-panel-plugin-wakeword.png"), animations:"disabled"});
+    await condition.selectOption("phrase");
     await dialog.getByRole("checkbox", {name:"Сбросить", exact:true}).last().uncheck();
     await click("Проверить изменения");
     await approve("Сохранить настройки", true);
@@ -412,7 +417,7 @@ done
     await player.getByRole("button", {name:"Установить громкость"}).click();
     await player.getByRole("button", {name:"Пауза"}).click();
     await player.getByRole("button", {name:"Настройки расширения"}).click();
-    const voice = dialog.locator(".plugin-rule").filter({hasText:"включи эйрплей"}).locator("textarea").first();
+    const voice = dialog.locator(".plugin-rule").filter({hasText:"включи эйрплей"}).getByLabel(/Точные фразы|Начало фразы/);
     await voice.fill("включи приёмник");
     await dialog.getByRole("heading", {name:"Действия и фразы"}).scrollIntoViewIfNeeded();
     await dialog.screenshot({path:path.join(output,"web-panel-airplay-phrases.png"), animations:"disabled"});
