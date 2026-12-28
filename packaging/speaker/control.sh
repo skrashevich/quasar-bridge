@@ -30,7 +30,11 @@ start() {
  i=0
  while [ "$i" -lt 15 ]; do
   sleep 1
-  if running && healthy; then echo 'Bridge started and healthy'; return; fi
+  if running && healthy; then
+   nohup sh "$package/control.sh" logguard "$pid" > /dev/null 2>&1 < /dev/null &
+   echo 'Bridge started and healthy'
+   return
+  fi
   kill -0 "$(cat "$pidfile")" 2>/dev/null || break
   i=$((i+1))
  done
@@ -57,6 +61,18 @@ case "$action" in
   ;;
  status) running && healthy || exit 1; echo "Bridge healthy (PID $pid)"; exit 0 ;;
  logs) exec tail -n 100 "$state/service.log" ;;
+ logguard)
+  # Started by start: start rotates service.log only once, and a bridge that runs
+  # for weeks would otherwise fill the small data partition.
+  watched=${2:-}
+  while [ -n "$watched" ] && [ "$(cat "$pidfile" 2>/dev/null)" = "$watched" ] && kill -0 "$watched" 2>/dev/null; do
+   if [ -f "$state/service.log" ] && [ "$(wc -c < "$state/service.log")" -gt 1048576 ]; then
+    # The bridge keeps the log open in append mode, so copy it and truncate in place.
+    cp -f "$state/service.log" "$state/service.log.1" && : > "$state/service.log"
+   fi
+   sleep 300
+  done
+  ;;
  start|stop|restart)
   mkdir "$lock" 2>/dev/null || fail "Service operation in progress ($lock)."
   trap 'rmdir "$lock"' EXIT
