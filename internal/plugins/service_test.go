@@ -24,6 +24,9 @@ func receiverManifest(t *testing.T, binary []byte) []byte {
 	if err = json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
+	// The migration fixture represents the pinned release, even after the
+	// development manifest in the plugins module has moved on.
+	m.Version = strings.TrimPrefix(receiverTag, "airplay-v")
 	m.Artifacts = map[string]Artifact{"linux-amd64": {File: "receiver", SHA256: digestOf(binary), Size: int64(len(binary))}}
 	raw, err = json.Marshal(m)
 	if err != nil {

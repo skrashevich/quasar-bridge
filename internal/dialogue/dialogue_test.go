@@ -7,6 +7,37 @@ import (
 	"time"
 )
 
+func TestActionDialogueLimits(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxTurns, cfg.MaxChars = 2, 512
+	s := New(cfg)
+	ctx := t.Context()
+	_, first := s.Begin(ctx)
+	s.Commit(ctx, first, "тема", "ответ", true)
+	appendAnswer := func(answer string) Snapshot {
+		t.Helper()
+		_, ticket := s.Begin(ctx)
+		if !s.FinishAction(ctx, ticket, Append, "вопрос", answer) {
+			t.Fatal("action rejected")
+		}
+		return s.View(ctx)
+	}
+	for _, answer := range []string{"  ", strings.Repeat("я", cfg.MaxChars)} {
+		if got := appendAnswer(answer); len(got.Messages) != 2 || !got.PrivateHistory {
+			t.Fatal("empty or oversized answer displaced the topic", got)
+		}
+	}
+	if got := appendAnswer("раз"); len(got.Messages) != 4 || !got.PrivateHistory {
+		t.Fatal(got)
+	}
+	if got := appendAnswer("два"); len(got.Messages) != 4 || got.PrivateHistory || got.Messages[1].Content != "раз" {
+		t.Fatal("turn limit", got)
+	}
+	if got := appendAnswer(strings.Repeat("я", 505)); len(got.Messages) != 2 {
+		t.Fatal("character limit", got)
+	}
+}
+
 func TestHomeRouteSharesContextExpiryAndLimits(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MaxTurns = 1

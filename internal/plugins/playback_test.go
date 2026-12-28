@@ -61,7 +61,7 @@ func TestManagedPlayback(t *testing.T) {
 	if !ok {
 		t.Fatal("player not found")
 	}
-	if _, err = call(ctx); err != nil || len(got) != 3 || got[2].Command != "pause" {
+	if _, err = call.Run(ctx); err != nil || len(got) != 3 || got[2].Command != "pause" {
 		t.Fatal(got, err)
 	}
 	s.PlaybackEvent(ctx, got[1].Track, "finished")

@@ -8,7 +8,11 @@ import { pluginsRoot } from "./plugins-root.mjs";
 const assets = new URL("../../cmd/quasar-bridge/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("template/sh/plugin.json", pluginsRoot)));
 const ytMusic = JSON.parse(await readFile(new URL("yt-music/plugin.base.json", pluginsRoot)));
+// This fixture exercises a 1.0.0 → 1.1.0 upgrade regardless of the bundled version.
+manifest.version = "1.0.0";
 manifest.context = true;
+manifest.actions.hello.dialogue = "append";
+manifest.actions.bye.dialogue = "reset";
 manifest.settings = {
   token: {type:"secret", label:"Ключ сервиса"},
   constructor: {type:"string", label:"Метка", default:"Без метки"},
@@ -81,7 +85,8 @@ try {
         const secret_set = {token: body.settings?.token === undefined ? Boolean(inventory.installed[0]?.secret_set?.token) : !!body.settings.token};
         if (body.settings) delete body.settings.token;
         plan = {plan_id:"plan", confirmation:source.catalog ? "web" : "voice", operation:body.operation, installation:{source, enabled:true,
-          bindings:body.bindings, settings:body.settings, secret_set, context:body.context}, free_bytes:inventory.free_bytes, warnings:[]};
+          bindings:body.bindings, settings:body.settings, secret_set, context:body.context,
+          dialogue_overrides:body.dialogue_overrides, append_actions:body.append_actions}, free_bytes:inventory.free_bytes, warnings:[]};
         return reply(plan);
       case "api/plugins/preview":
         assert.equal(body.plan_id, plan.plan_id);
@@ -181,6 +186,19 @@ try {
   await dialog.getByLabel(/Разрешить выбор моделью/).first().check();
   const rule = dialog.locator(".plugin-rule").filter({has: page.locator("select")}).nth(1);
   const mode = rule.getByLabel("Условие вызова");
+  const dialogue = rule.getByLabel("Диалог после команды");
+  const consent = rule.getByLabel("Разрешить добавление в контекст модели");
+  assert.equal(await dialogue.inputValue(), "");
+  assert.ok(await consent.isHidden());
+  assert.ok(!await dialog.getByLabel("Разрешить добавление в контекст модели").first().isChecked());
+  await dialogue.selectOption("append");
+  assert.ok(!await consent.isChecked());
+  await consent.check();
+  await dialogue.selectOption("preserve");
+  assert.ok(await consent.isHidden());
+  await dialogue.selectOption("");
+  assert.ok(await rule.getByText(/забудет текущую тему/).isVisible());
+  await dialogue.selectOption("append");
   await mode.selectOption("wake");
   assert.ok(await rule.getByLabel(/Начало фразы/).isHidden());
   assert.ok(await rule.getByLabel(/Разрешить выбор моделью/).isDisabled());
@@ -201,6 +219,10 @@ try {
   await click("Проверить маршрут");
   await dialog.getByText(/p.bridge-hello.hello/).waitFor();
   assert.equal(cancels, 1);
+  assert.deepEqual(lastEdit.dialogue_overrides, {bye:"append"});
+  assert.deepEqual(lastEdit.append_actions, ["bye"]);
+  await dialog.getByText(/добавление не разрешено/).waitFor();
+  await dialog.getByText(/Добавить фразу и ответ .*ваш выбор/).waitFor();
   assert.equal(lastEdit.settings.token, "test-config-secret");
   assert.equal(lastEdit.context, true);
   assert.ok(!(await dialog.innerText()).includes("test-config-secret"));
@@ -232,6 +254,10 @@ try {
   manifest.install_instructions = '<img src=x onerror=alert(1)>\njavascript:alert(1)\nhttps://user@example.org/docs\nhttp://example.org/';
   await click("Обновить");
   assert.equal(await dialog.getByLabel("Новое действие", {exact:true}).isChecked(), false);
+  const firstAction = dialog.locator(".plugin-rule").first();
+  assert.equal(await firstAction.getByLabel("Диалог после команды").inputValue(), "append");
+  assert.ok(await firstAction.getByLabel("Разрешить добавление в контекст модели").isChecked());
+  await firstAction.getByLabel("Диалог после команды").selectOption("");
   assert.equal(await dialog.getByLabel("Метка").inputValue(), "Без метки");
   await fits();
   assert.equal(await instructions.locator(".plugin-value").innerText(), manifest.install_instructions);
@@ -239,6 +265,8 @@ try {
   await click("Проверить перед обновлением");
   await dialog.getByLabel(/Я доверяю этой версии/).waitFor();
   assert.equal(plan.operation, "update");
+  assert.deepEqual(lastEdit.dialogue_overrides, {});
+  assert.deepEqual(lastEdit.append_actions, []);
   assert.ok(!Object.hasOwn(lastEdit.settings, "token"));
   assert.equal(lastEdit.context, true);
   assert.equal(await instructions.first().locator(".plugin-value").innerText(), manifest.install_instructions);

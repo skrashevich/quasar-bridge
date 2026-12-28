@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 )
 
 const (
@@ -52,6 +54,7 @@ type Uses struct {
 }
 
 type Action struct {
+	Dialogue          dialogue.ActionMode  `json:"dialogue,omitzero"`
 	WakeWords         []string             `json:"wake_words,omitempty"`
 	VoiceArguments    map[string]any       `json:"voice_arguments,omitempty"`
 	Tool              string               `json:"tool,omitempty"`
@@ -148,6 +151,9 @@ func checkManifestJSON(raw []byte) error {
 			if dec.StackPointer() == "/install_instructions" && !label(strings.ReplaceAll(tok.String(), "\n", " "), 2048) {
 				return errors.New("invalid install_instructions")
 			}
+			if tok.String() == "" && dec.StackDepth() == 3 && strings.HasPrefix(string(dec.StackPointer()), "/actions/") && dec.StackPointer().LastToken() == "dialogue" {
+				return errors.New("empty action dialogue")
+			}
 			if tok.String() == "" && dec.StackPointer().LastToken() == "classifier_hint" {
 				return errors.New("empty classifier_hint")
 			}
@@ -210,6 +216,12 @@ func ParseManifest(raw []byte) (Manifest, error) {
 			a.ClassifierHint != "" && !label(a.ClassifierHint, 240) || a.Prefixes != nil && len(a.Prefixes) == 0 || len(a.Prefixes) > 16 {
 			return Manifest{}, errors.New("invalid plugin action")
 		}
+		if a.Dialogue == "" {
+			a.Dialogue = dialogue.Preserve
+		}
+		if !a.Dialogue.Valid() {
+			return Manifest{}, fmt.Errorf("invalid dialogue mode for action %s", key)
+		}
 		if err := validateWakeWords(a.WakeWords); err != nil {
 			return Manifest{}, fmt.Errorf("action %s: %w", key, err)
 		}
@@ -229,8 +241,8 @@ func ParseManifest(raw []byte) (Manifest, error) {
 		}
 		if a.TimeoutMS == 0 {
 			a.TimeoutMS = 10000
-			m.Actions[key] = a
 		}
+		m.Actions[key] = a
 	}
 	for key, s := range m.Settings {
 		if s.Type == "secret" {

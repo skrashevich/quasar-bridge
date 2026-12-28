@@ -282,9 +282,9 @@ func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
 	}
 	card := CardFor(local)
 	card.Repository, card.RepositoryID, card.OwnerID = pluginsRepository, pluginsRepositoryID, pluginsOwnerID
-	card.ReleaseID, card.Tag = 1, "bridge-hello-v1.0.0"
+	card.ReleaseID, card.Tag = 1, "bridge-hello-v"+card.Version
 	extra := card
-	extra.ID, extra.Tag, extra.ReleaseID = "yt-music", "yt-music-v1.0.0", 2
+	extra.ID, extra.Tag, extra.ReleaseID = "yt-music", "yt-music-v"+extra.Version, 2
 	idx := CatalogIndex{Schema: 1, Sequence: 1, Expires: time.Now().Add(time.Hour),
 		Entries: []Card{card, extra}, Revocations: []Revocation{}}
 	c.client.Transport = pluginTransport(func(r *http.Request) *http.Response {
@@ -323,7 +323,7 @@ func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := local
-	remote.Raw = bytes.Replace(local.Raw, []byte("1.0.0"), []byte("1.1.0"), 1)
+	remote.Raw = bytes.Replace(local.Raw, []byte(local.Manifest.Version), []byte("1.1.0"), 1)
 	remote.Manifest, err = ParseManifest(remote.Raw)
 	if err != nil {
 		t.Fatal(err)

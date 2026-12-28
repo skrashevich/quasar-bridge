@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
 )
 
 func playbackState(status map[string]any) string {
@@ -58,12 +60,12 @@ func (r *service) observe(ctx context.Context, req Request, status map[string]an
 	}
 }
 
-func (s *Store) Media(ctx context.Context, action string) (func(context.Context) (string, error), bool) {
+func (s *Store) Media(ctx context.Context, action string) (bridge.MediaAction, bool) {
 	req := Request{Method: "media", Args: map[string]any{"action": action}}
 	if raw, ok := strings.CutPrefix(action, "volume:"); ok {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 || n > 100 {
-			return nil, false
+			return bridge.MediaAction{}, false
 		}
 		req = Request{Method: "volume", Args: map[string]any{"volume": float64(n)}}
 	}
@@ -72,7 +74,7 @@ func (s *Store) Media(ctx context.Context, action string) (func(context.Context)
 	players := slices.Clone(p.players)
 	p.mu.RUnlock()
 	if len(players) == 0 {
-		return nil, false
+		return bridge.MediaAction{}, false
 	}
 	// One slow receiver should not add its full timeout to every other one.
 	probe, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
@@ -107,13 +109,13 @@ func (s *Store) Media(ctx context.Context, action string) (func(context.Context)
 		}
 	}
 	if best == nil || !supported {
-		return nil, false
+		return bridge.MediaAction{}, false
 	}
-	return func(ctx context.Context) (string, error) {
+	return bridge.MediaAction{Dialogue: best.item.dialogueMode(req.Method), Run: func(ctx context.Context) (string, error) {
 		if s.service(best.item.Package.Manifest.ID) != best {
 			return "", errUnavailable
 		}
 		res, err := best.call(ctx, req)
 		return res.Message, err
-	}, true
+	}}, true
 }

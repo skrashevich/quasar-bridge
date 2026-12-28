@@ -11,8 +11,8 @@ import (
 
 type playingService struct{}
 
-func (playingService) Media(context.Context, string) (func(context.Context) (string, error), bool) {
-	return func(context.Context) (string, error) { return "", nil }, true
+func (playingService) Media(context.Context, string) (bridge.MediaAction, bool) {
+	return bridge.MediaAction{Run: func(context.Context) (string, error) { return "", nil }}, true
 }
 
 func TestPluginWakeRouting(t *testing.T) {

@@ -32,8 +32,8 @@ type airPlayMediaFake struct {
 	action string
 }
 
-func (f *airPlayMediaFake) Media(_ context.Context, action string) (func(context.Context) (string, error), bool) {
-	return func(context.Context) (string, error) { f.action = action; return "", nil }, f.active
+func (f *airPlayMediaFake) Media(_ context.Context, action string) (MediaAction, bool) {
+	return MediaAction{Run: func(context.Context) (string, error) { f.action = action; return "", nil }}, f.active
 }
 
 func TestAirPlayOwnsMediaCommandsOnlyWithSender(t *testing.T) {

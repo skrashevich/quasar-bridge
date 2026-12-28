@@ -56,14 +56,15 @@ type RefusalConfig struct {
 	ContainsAny []string `json:"contains_any"`
 }
 type RouteDecision struct {
-	media    func(context.Context) (string, error)
-	ticket   dialogue.Ticket
-	prepared bool
-	handler  *RoutingCommand
-	Route    string `json:"route"`
-	Command  string `json:"command,omitempty"`
-	Rule     string `json:"rule,omitempty"`
-	Source   string `json:"source"`
+	media      func(context.Context) (string, error)
+	actionMode dialogue.ActionMode
+	ticket     dialogue.Ticket
+	prepared   bool
+	handler    *RoutingCommand
+	Route      string `json:"route"`
+	Command    string `json:"command,omitempty"`
+	Rule       string `json:"rule,omitempty"`
+	Source     string `json:"source"`
 }
 type compiledRule struct {
 	exact                bool

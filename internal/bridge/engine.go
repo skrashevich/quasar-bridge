@@ -34,6 +34,13 @@ type MusicStarter interface {
 	CanStartMusic(string) bool
 	StartMusic(context.Context, string) (string, error)
 }
+
+// MediaAction keeps the policy bound to the same service as the selected player.
+type MediaAction struct {
+	Run      func(context.Context) (string, error)
+	Dialogue dialogue.ActionMode
+}
+
 type Engine struct {
 	Extensions    ExtensionHost
 	Configuration bool
@@ -41,7 +48,7 @@ type Engine struct {
 	SystemPrompt  string
 	Diagnostics   func(context.Context, bool) (string, error)
 	Services      interface {
-		Media(context.Context, string) (func(context.Context) (string, error), bool)
+		Media(context.Context, string) (MediaAction, bool)
 	}
 	LLM       Completer
 	Assistant Completer
@@ -103,27 +110,51 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		}
 		return Resolution{Route: "llm", Answer: "Начинаем новый разговор."}, nil
 	}
-	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) {
-		if !e.dialogue().Clear(ctx, ticket) {
-			return Resolution{Route: route}, context.Canceled
-		}
-		snapshot = dialogue.Snapshot{}
-	}
 	result := Resolution{Route: route}
+	// Apply an action's dialogue policy after execution, including when it was
+	// selected by a classifier, a wake word or the active media player.
+	finishAction := func(answer string, err error) (Resolution, error) {
+		mode := decision.actionMode
+		if err != nil {
+			mode = dialogue.Preserve
+		}
+		if !e.dialogue().FinishAction(ctx, ticket, mode, text, answer) {
+			return result, context.Canceled
+		}
+		result.Answer = answer
+		return result, err
+	}
 	switch route {
 	case "command":
 		if decision.handler == nil {
 			err := errors.New("routing command is unavailable")
 			origin, _ := ctx.Value(commandOriginKey{}).(commandOrigin)
 			slog.Error("routing_command_failed", "command", decision.Command, "source", decision.Source, "rule", decision.Rule, "request", origin.logTag, "stage", "resolve", "error", err)
-			return result, err
+			return finishAction("", err)
 		}
-		answer, err := decision.handler.run(ctx, text, decision)
-		if !e.dialogue().Current(ctx, ticket) {
-			return result, context.Canceled
+		return finishAction(decision.handler.run(ctx, text, decision))
+	case "service_media":
+		if decision.media == nil {
+			return finishAction("", errors.New("media service unavailable"))
 		}
-		result.Answer = answer
-		return result, err
+		return finishAction(decision.media(ctx))
+	case "playback":
+		if e.Playback == nil {
+			return Resolution{Route: "yandex"}, nil
+		}
+		action := playback.Command(text)
+		if action == "" {
+			return finishAction("", errors.New("unknown playback control"))
+		}
+		return finishAction(e.Playback.Control(ctx, action))
+	}
+	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) {
+		if !e.dialogue().Clear(ctx, ticket) {
+			return Resolution{Route: route}, context.Canceled
+		}
+		snapshot = dialogue.Snapshot{}
+	}
+	switch route {
 	case "diagnostics":
 		enabled, ok := configvoice.DiagnosticsCommand(text)
 		if !ok || e.Diagnostics == nil {
@@ -143,32 +174,11 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		}
 		result.Answer = answer
 		return result, err
-	case "service_media":
-		if decision.media == nil {
-			return result, errors.New("media service unavailable")
-		}
-		answer, err := decision.media(ctx)
-		result.Answer = answer
-		return result, err
 	case "music":
 		if e.Music == nil {
 			return result, errors.New("music playback is unavailable")
 		}
 		answer, err := e.Music.StartMusic(ctx, text)
-		if !e.dialogue().Current(ctx, ticket) {
-			return result, context.Canceled
-		}
-		result.Answer = answer
-		return result, err
-	case "playback":
-		if e.Playback == nil {
-			return Resolution{Route: "yandex"}, nil
-		}
-		action := playback.Command(text)
-		if action == "" {
-			return result, errors.New("unknown playback control")
-		}
-		answer, err := e.Playback.Control(ctx, action)
 		if !e.dialogue().Current(ctx, ticket) {
 			return result, context.Canceled
 		}
@@ -331,9 +341,11 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		decision.prepared = true
 		if decision.Route == "command" {
 			decision.handler = p.commands[decision.Command]
+			if decision.handler != nil && decision.handler.Plugin != nil {
+				decision.actionMode = decision.handler.Plugin.Dialogue
+			}
 		}
 	}()
-	awaitingHomeReply := snapshot.Route == "home" && e.dialogue().TakeHomeQuestion(ctx, ticket)
 	if configvoice.RecoveryAction(text) != "" {
 		return RouteDecision{Route: "recovery", Source: "bridge_recovery"}
 	}
@@ -358,7 +370,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if e.Services != nil {
 		if action := mediaCommand(text); action != "" {
 			if call, ok := e.Services.Media(ctx, action); ok {
-				return RouteDecision{Route: "service_media", Source: "service_media", media: call}
+				return RouteDecision{Route: "service_media", Source: "service_media", media: call.Run, actionMode: call.Dialogue}
 			}
 		}
 	}
@@ -371,6 +383,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		}
 		return d
 	}
+	awaitingHomeReply := snapshot.Route == "home" && e.dialogue().TakeHomeQuestion(ctx, ticket)
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
 		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
 	}

@@ -11,6 +11,7 @@
 | Проверка маршрута и пробная фраза внутри редактора правила | `web-panel-routing.png`, `web-panel-rule-editor.png` |
 | Создание внешней команды для голосовых заметок и ввод кода с колонки на телефоне | `web-panel-command-editor.png`, `web-panel-command-confirm.png` |
 | Вход в ChatGPT по адресу колонки и выбор модели подписки | `web-panel-chatgpt-login.png`, `web-panel-chatgpt-model.png` |
+| Настройка диалога и разрешение для действия | `web-panel-plugin-dialogue.png` |
 | Встроенный каталог и план установки расширения | `web-panel-plugin-catalog.png`, `web-panel-plugin-plan.png` |
 | YouTube Music с очередью тестового плеера | `web-panel-yt-music.png` |
 | SoundCloud в публичном режиме без подключённой колонки | `web-panel-soundcloud.png` |

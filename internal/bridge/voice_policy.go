@@ -5,6 +5,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 )
 
 // VoicePolicy is immutable for a connection. A change reopens the connection,
@@ -95,7 +97,12 @@ func (e *Engine) resolveOffline(ctx context.Context, text string) (Resolution, e
 	if decision, ok := policy.match(text, tag); ok && decision.Route == "command" {
 		cmd := policy.commands[decision.Command]
 		if cmd != nil && cmd.Plugin != nil && cmd.Plugin.Offline {
+			// Bypass Decide's normal append policy. Offline speech must never
+			// become context for a subsequent online request.
 			decision.handler = cmd
+			if cmd.Plugin.Dialogue == dialogue.Reset {
+				decision.actionMode = dialogue.Reset
+			}
 			return e.ResolveDecision(ctx, text, decision)
 		}
 	}

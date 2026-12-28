@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/localfile"
 )
 
@@ -52,10 +53,12 @@ type Binding struct {
 	ClassifierHint string         `json:"classifier_hint"`
 }
 type Grants struct {
-	Autostart bool     `json:"autostart,omitzero"`
-	Context   bool     `json:"context,omitzero"`
-	Events    []string `json:"events,omitempty"`
-	Providers []string `json:"providers,omitempty"`
+	DialogueOverrides map[string]dialogue.ActionMode `json:"dialogue_overrides,omitempty"`
+	AppendActions     []string                       `json:"append_actions,omitempty"`
+	Autostart         bool                           `json:"autostart,omitzero"`
+	Context           bool                           `json:"context,omitzero"`
+	Events            []string                       `json:"events,omitempty"`
+	Providers         []string                       `json:"providers,omitempty"`
 }
 type Snapshot struct {
 	Grants
@@ -135,6 +138,18 @@ func (s *Store) readRegistry() ([]byte, error) {
 
 var instanceID = regexp.MustCompile("^[A-Z2-7]{26,64}$")
 
+// Installed manifests predate some action defaults. Reconstruct the same
+// representation as ParseManifest so bundled identity checks remain exact.
+func (s *Snapshot) restoreDefaults() {
+	restoreServiceDefaults(s)
+	for id, a := range s.Package.Manifest.Actions {
+		if a.Dialogue == "" {
+			a.Dialogue = dialogue.Preserve
+			s.Package.Manifest.Actions[id] = a
+		}
+	}
+}
+
 func (s *Store) load() error {
 	data, err := s.readRegistry()
 	if err != nil {
@@ -153,9 +168,9 @@ func (s *Store) load() error {
 	instances := map[string]bool{}
 	for n := range reg.Installed {
 		item := &reg.Installed[n]
-		restoreServiceDefaults(&item.Snapshot)
+		item.Snapshot.restoreDefaults()
 		if item.Previous != nil {
-			restoreServiceDefaults(item.Previous)
+			item.Previous.restoreDefaults()
 		}
 		id := item.Package.Manifest.ID
 		if !instanceID.MatchString(item.Instance) || seen[id] || instances[item.Instance] || !pluginIDRE.MatchString(id) {

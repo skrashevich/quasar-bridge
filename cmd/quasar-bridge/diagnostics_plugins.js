@@ -548,7 +548,37 @@ const plugins = (() => {
     return "После «" + binding.wake_words.join("» или «") + "»" + (binding.prefixes?.length ? "" : " — любая фраза");
   }
 
-  function actionEditor(id, spec, binding, install, reorder) {
+  const dialogueLabels = {
+    preserve: "Сохранить тему",
+    append: "Добавить фразу и ответ",
+    reset: "Завершить диалог"
+  };
+
+  function dialogueEditor(row, id, spec, previous) {
+    const author = spec.dialogue || "preserve";
+    const mode = element("select");
+    mode.append(new Option("По умолчанию · " + dialogueLabels[author], ""));
+    for (const [key, label] of Object.entries(dialogueLabels)) mode.append(new Option(label, key));
+    if (Object.hasOwn(previous?.dialogue_overrides || {}, id)) mode.value = previous.dialogue_overrides[id];
+    const allow = element("input");
+    allow.type = "checkbox";
+    allow.checked = previous?.append_actions?.includes(id) || false;
+    const consent = field("Разрешить добавление в контекст модели", allow);
+    const help = note("");
+    const update = () => {
+      const selected = mode.value || author;
+      consent.hidden = selected !== "append";
+      help.hidden = selected === "preserve";
+      help.textContent = selected === "reset" ? "После успешной команды Bridge забудет текущую тему на этой колонке." :
+        "Следующий запрос может передать фразу и ответ внешней модели. Без разрешения Bridge только сохранит прежнюю тему.";
+    };
+    mode.addEventListener("change", update);
+    update();
+    row.append(field("Диалог после команды", mode), consent, help);
+    row.readDialogue = () => ({id, mode: mode.value, append: !consent.hidden && allow.checked});
+  }
+
+  function actionEditor(id, spec, binding, install, reorder, previous) {
     const params = new Map();
     const active = element("input");
     active.type = "checkbox";
@@ -642,6 +672,7 @@ const plugins = (() => {
     }
     update();
     row.append(aiLabel, hintLabel);
+    dialogueEditor(row, id, spec, previous);
     row.readBinding = () => active.checked ? [{
       action: id, ...(params.size ? {arguments: readInputs(params)} : {}),
       prefixes: mode.value === "wake" ? [] : lines(prefixes),
@@ -677,7 +708,10 @@ const plugins = (() => {
       }
       const selected = key => grants[key].filter(([, input]) => input.checked).map(([id]) => id);
       const bindings = Array.from(rules.children).flatMap(row => row.readBinding());
+      const dialogue = Array.from(rules.children, row => row.readDialogue());
       review(operation, m.id, reopen, {source_id: sourceID, autostart: !!grants.autostart?.checked,
+        dialogue_overrides: Object.fromEntries(dialogue.filter(d => d.mode).map(d => [d.id, d.mode])),
+        append_actions: dialogue.filter(d => d.append).map(d => d.id),
         context: !!grants.context?.checked, events: selected("events"), providers: selected("providers"), settings: Object.fromEntries(values), bindings, disabled_tools: [...tools].filter(([, input]) => !input.checked).map(([id]) => id)});
     });
     const reopen = () => show(m.name, editor);
@@ -735,6 +769,7 @@ const plugins = (() => {
     editor.append(element("h3", "", "Действия и фразы"),
       note("Сначала проверяются действия со словом активации. При совпадении обычных фраз важен порядок действий. " + (inventory.classifier_enabled
         ? "Классификатор включён." : "Выбор моделью будет работать только после включения классификатора в разделе «Маршрутизация».")));
+    editor.append(note("Диалог после команды определяет, что запомнит модель. По умолчанию действует настройка автора. Сохранить тему — продолжить разговор без этой команды. Кнопки панели и инструменты модели работают независимо от этой настройки."));
     const saved = new Map((previous?.bindings || []).map(b => [b.action, b]));
     const ids = [...new Set([...saved.keys(), ...Object.keys(m.actions)])].filter(id => Object.hasOwn(m.actions, id));
     const reorder = () => {
@@ -743,7 +778,7 @@ const plugins = (() => {
         row.querySelector(".plugin-down").disabled = row === rules.lastElementChild;
       }
     };
-    for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder));
+    for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder, previous));
     if (ids.length > 1) reorder();
     editor.append(rules);
     for (const [id, spec] of Object.entries(m.actions)) {
@@ -773,15 +808,29 @@ const plugins = (() => {
     for (const id of item.events || []) settings.push(eventLabels[id]);
     for (const id of item.providers || []) settings.push(providerLabels[id]);
     if (settings.length) info.append(element("p", "plugin-value", settings.join("\n")));
+    const dialogueSummary = id => {
+      const override = Object.hasOwn(item.dialogue_overrides || {}, id) && item.dialogue_overrides[id];
+      const selected = override || m.actions[id]?.dialogue || "preserve";
+      if (selected === "append" && !item.append_actions?.includes(id)) return "Сохранить тему · добавление не разрешено";
+      return dialogueLabels[selected] + (override ? " (ваш выбор)" : "");
+    };
     for (const b of item.bindings || []) {
       const action = Object.hasOwn(m.actions || {}, b.action) ? m.actions[b.action] : {title: b.action};
       const details = [...(b.wake_words?.length ? [wakeLabel(b)] : []), ...(b.prefixes || []).map(s => "«" + s + "»"), b.classifier_hint ? "Классификатор — " + b.classifier_hint : "Классификатор выключен"];
+      details.push(dialogueSummary(b.action));
       for (const [key, value] of Object.entries(b.arguments || {})) details.push((action.parameters?.[key]?.label || key) + " — " + value);
       const row = group("plugin-sample", element("strong", "", action.title + (action.effect === "write" ? " · Изменяет данные" : "")),
         element("div", "small plugin-value", details.join(" · ")));
       info.append(row);
     }
     if (!item.bindings?.length) info.append(note("Голосовые фразы не выбраны."));
+    if (m.media) {
+      for (const id of ["media", "volume"]) {
+        if (m.actions[id] && !item.bindings?.some(b => b.action === id)) {
+          info.append(note(m.actions[id].title + " · " + dialogueSummary(id)));
+        }
+      }
+    }
     const enabled = Object.entries(m.actions).filter(([id, spec]) => spec.tool && !item.disabled_tools?.includes(id));
     if (enabled.length) info.append(note("Инструменты модели — " + enabled.map(([, spec]) => spec.title).join(", ")));
     return info;

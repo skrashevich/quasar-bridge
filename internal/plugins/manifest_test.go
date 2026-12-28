@@ -31,6 +31,9 @@ func TestParseManifestAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if m.Actions["add"].Dialogue != "preserve" {
+		t.Fatal("an existing plugin must preserve dialogue")
+	}
 	if m.Actions["add"].TimeoutMS != 10000 {
 		t.Fatal("default timeout")
 	}

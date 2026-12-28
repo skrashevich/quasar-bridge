@@ -217,7 +217,7 @@ func TestMediaFocusAndCapabilities(t *testing.T) {
 		if !ok {
 			t.Fatal("no player")
 		}
-		if got, err := cb(ctx); err != nil || got != want {
+		if got, err := cb.Run(ctx); err != nil || got != want {
 			t.Fatal(got, err)
 		}
 	}

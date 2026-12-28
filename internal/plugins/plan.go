@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
+	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 )
 
 var errRevoked = errors.New("Эта версия расширения отозвана.")
@@ -56,6 +58,20 @@ func validateWakeWords(words []string) error {
 	return nil
 }
 
+// Keep policy independent of voice bindings. Media and volume can be
+// selected by the active player even when no explicit phrase is configured.
+func (s Snapshot) requestedDialogue(id string) dialogue.ActionMode {
+	return cmp.Or(s.DialogueOverrides[id], s.Package.Manifest.Actions[id].Dialogue, dialogue.Preserve)
+}
+
+func (s Snapshot) dialogueMode(id string) dialogue.ActionMode {
+	mode := s.requestedDialogue(id)
+	if mode == dialogue.Append && !slices.Contains(s.AppendActions, id) {
+		return dialogue.Preserve
+	}
+	return mode
+}
+
 func validateSnapshot(s Snapshot) error {
 	m := s.Package.Manifest
 	if s.Autostart && !m.Autostart || s.Context && !m.Context || !subset(s.Events, m.Events) || !subset(s.Providers, m.Providers) {
@@ -63,6 +79,16 @@ func validateSnapshot(s Snapshot) error {
 	}
 	if _, err := s.Package.Manifest.ValidateSettings(s.runtimeSettings()); err != nil {
 		return err
+	}
+	for id, mode := range s.DialogueOverrides {
+		if _, ok := m.Actions[id]; !ok || !mode.Valid() {
+			return errors.New("Проверьте действие и режим диалога.")
+		}
+	}
+	for n, id := range s.AppendActions {
+		if _, ok := m.Actions[id]; !ok || s.requestedDialogue(id) != dialogue.Append || slices.Contains(s.AppendActions[:n], id) {
+			return errors.New("Проверьте разрешения на добавление реплик в диалог.")
+		}
 	}
 	for n, id := range s.DisabledTools {
 		if s.Package.Manifest.Actions[id].Tool == "" || slices.Contains(s.DisabledTools[:n], id) {
@@ -178,6 +204,7 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 			id := commandID(p.Manifest.ID, b.Action)
 			runCopy := run
 			runCopy.Prefixes = b.Prefixes
+			runCopy.Dialogue = i.dialogueMode(b.Action)
 			cmd := bridge.RoutingCommand{Path: exe, Args: []string{b.Action}, TimeoutMS: p.Manifest.Actions[b.Action].TimeoutMS, Plugin: &runCopy}
 			if p.Target == "linux-sh" {
 				cmd.Path = "/bin/sh"
