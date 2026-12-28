@@ -3,7 +3,9 @@ package plugins
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,7 +52,9 @@ func (spec STTSpec) valid() bool {
 
 func (s *Store) SpeechRecognizer() bridge.Recognizer {
 	if r := s.provider("stt"); r != nil && len(r.item.Package.Manifest.Uses.Network) == 0 {
-		return r.recognize
+		return func(ctx context.Context, lang string, audio <-chan []byte, partial chan<- string) (string, error) {
+			return r.recognize(ctx, lang, audio, partial, true)
+		}
 	}
 	return nil
 }
@@ -68,14 +72,14 @@ func (s *Store) RecognizeSample(ctx context.Context, id, key, language string, p
 	input := make(chan []byte, 1)
 	input <- pcm
 	close(input)
-	return r.recognize(ctx, language, input, nil)
+	return r.recognize(ctx, language, input, nil, false)
 }
 
 var errRecognition = errors.New("Служба распознавания вернула некорректный ответ.")
 
 // Keep the service and its PCM pipe pinned for one utterance. No replacement
 // process may receive the tail of a session if the original child exits.
-func (r *service) recognize(ctx context.Context, language string, audio <-chan []byte, partial chan<- string) (string, error) {
+func (r *service) recognize(ctx context.Context, language string, audio <-chan []byte, partial chan<- string, live bool) (string, error) {
 	spec := r.item.Package.Manifest.STT
 	if spec == nil || !slices.Contains(r.item.Providers, "stt") || !slices.Contains(spec.Languages, language) || audio == nil {
 		return "", errAction
@@ -98,6 +102,28 @@ func (r *service) recognize(ctx context.Context, language string, audio <-chan [
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// Only a microphone endpoint detected by the service can trigger a
+	// second pass. Never retry explicit EOF, cancellation or panel uploads.
+	var retry []byte
+	if !live || !spec.EndpointDetection {
+		return r.recognizeLocked(ctx, language, audio, partial, nil)
+	}
+	text, err := r.recognizeLocked(ctx, language, audio, partial, &retry)
+	if err != nil || len(retry) == 0 || ctx.Err() != nil || r.lifetime.Err() != nil {
+		return text, err
+	}
+	// Keep the same provider and lock, but use a fresh recognition session.
+	one := make(chan []byte, 1)
+	one <- retry
+	close(one)
+	text, err = r.recognizeLocked(ctx, language, one, nil, nil)
+	slog.Info("stt_short_retry", "samples", len(retry)/2, "recognized", err == nil && text != "")
+	return text, err
+}
+
+func (r *service) recognizeLocked(ctx context.Context, language string, audio <-chan []byte, partial chan<- string, retry *[]byte) (string, error) {
+	spec := r.item.Package.Manifest.STT
+	var short []byte
 	id := rand.Text()
 	completed := false
 	defer func() {
@@ -143,8 +169,16 @@ func (r *service) recognize(ctx context.Context, language string, audio <-chan [
 			if len(b) == 0 || len(b)%2 != 0 || len(b) > MaxSTTBytes-total {
 				return "", errAction
 			}
-			total += len(b)
 			for block := range slices.Chunk(b, sttChunkBytes) {
+				total += len(block)
+				if retry != nil {
+					if total <= 6*16000*2 {
+						short = append(short, block...)
+					} else {
+						short = nil
+						retry = nil
+					}
+				}
 				out, err := r.sttExchange(ctx, Request{SessionID: id, Method: "stt.push", Bytes: len(block), pcm: block}, 10*time.Second)
 				if err != nil {
 					return "", err
@@ -157,7 +191,11 @@ func (r *service) recognize(ctx context.Context, language string, audio <-chan [
 						return "", errRecognition
 					}
 					completed = true
-					return strings.TrimSpace(out.Text), nil
+					text := strings.TrimSpace(out.Text)
+					if text == "" && retry != nil && ctx.Err() == nil {
+						*retry = shortCommand(short)
+					}
+					return text, nil
 				}
 				if !spec.PartialResults {
 					return "", errRecognition
@@ -169,6 +207,54 @@ func (r *service) recognize(ctx context.Context, language string, audio <-chan [
 			}
 		}
 	}
+}
+
+// shortCommand re-frames a short utterance after an empty endpoint.
+// Require sustained energy above the noise floor and a distinct pause.
+// Keep 30 ms before the onset, 100 ms after it and clean padding on both
+// sides for the recognizer's own speech detector. The source stays intact.
+func shortCommand(pcm []byte) []byte {
+	const frame = 160 * 2 // 10 ms, s16le
+	var energy [600]int64
+	n := len(pcm) / frame
+	if n < 12 || n > len(energy) {
+		return nil
+	}
+	var peak, loudest int64
+	for i := range n {
+		for pos := i * frame; pos < (i+1)*frame; pos += 2 {
+			v := int64(int16(binary.LittleEndian.Uint16(pcm[pos:])))
+			peak = max(peak, v, -v)
+			energy[i] += v * v
+		}
+		loudest = max(loudest, energy[i])
+	}
+	if loudest < 160*400*400 {
+		return nil
+	}
+	// About 15 dB below the loudest frame.
+	start, end, active := n, 0, 0
+	for i, e := range energy[:n] {
+		if e*31 >= loudest {
+			start = min(start, i)
+			end = i + 1
+			active++
+		}
+	}
+	if active < 8 || end-start > 150 || n-active < 10 {
+		return nil
+	}
+	voice := pcm[max(0, start-3)*frame : min(n, end+9)*frame]
+	const lead, tail = 24 * frame, 20 * frame
+	out := make([]byte, lead+len(voice)+tail)
+	// Normalize towards -6 dBFS without amplifying noise by more than
+	// 12 dB. Use wide arithmetic for negative full-scale samples.
+	target := min(4*peak, 16384)
+	for i := 0; i < len(voice); i += 2 {
+		v := int64(int16(binary.LittleEndian.Uint16(voice[i:])))
+		binary.LittleEndian.PutUint16(out[lead+i:], uint16(v*target/peak))
+	}
+	return out
 }
 
 // Only stt.start may launch the process. All later frames require that same child.

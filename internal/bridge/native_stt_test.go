@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,7 +54,7 @@ func speechFrames(t *testing.T, tag string) [][]byte {
 }
 
 func TestLocalSpeechOnlyForwardsApprovedText(t *testing.T) {
-	for _, mode := range []string{"text", "missing", "failed", "damaged", "offline", "early"} {
+	for _, mode := range []string{"text", "missing", "failed", "damaged", "offline", "early", "no_speech", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -99,6 +100,19 @@ func TestLocalSpeechOnlyForwardsApprovedText(t *testing.T) {
 			}
 			n.voice = VoicePolicy{Mode: VoiceCloud, Language: "ru", Rules: []VoiceRule{{Word: "lab", Language: "uk", Mode: selection}}}
 			frames := speechFrames(t, stationWakewordTag("lab"))
+			accept := mode == "text" || mode == "early" || mode == "no_speech"
+			if mode == "no_speech" || mode == "cancel" {
+				spot := &stream.TStreamControl{MessageId: "speech", StreamId: 3,
+					Action: &stream.TStreamControl_SpotterEnd{SpotterEnd: &stream.TStreamControl_TActionSpotterEnd{}}}
+				frames = slices.Insert(frames, 3, aa(&client.TClientMessage{Message: &client.TClientMessage_StreamControl{StreamControl: spot}}))
+				reason := stream.TStreamControl_TActionClose_NO_SPEECH
+				if mode == "cancel" {
+					reason = stream.TStreamControl_TActionClose_CANCEL
+				}
+				close := &stream.TStreamControl{MessageId: "speech", StreamId: 3,
+					Action: &stream.TStreamControl_Close{Close: &stream.TStreamControl_TActionClose{Reason: reason}}}
+				frames[len(frames)-2] = aa(&client.TClientMessage{Message: &client.TClientMessage_StreamControl{StreamControl: close}})
+			}
 			if mode == "damaged" {
 				frames[3][4] ^= 1
 			}
@@ -112,7 +126,7 @@ func TestLocalSpeechOnlyForwardsApprovedText(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal("no final response")
 				case f := <-up:
-					if (mode != "text" && mode != "early") || f.Kind() != "TextInput" {
+					if !accept || f.Kind() != "TextInput" {
 						t.Fatalf("unexpected upstream %s", f.Kind())
 					}
 					e := f.Client.GetEvent()
@@ -127,7 +141,7 @@ func TestLocalSpeechOnlyForwardsApprovedText(t *testing.T) {
 				case f := <-down:
 					if f.Kind() == "AliceResponse" {
 						n.wg.Wait()
-						if len(up) != 0 || called.Load() != 0 || mode == "text" || mode == "early" {
+						if len(up) != 0 || called.Load() != 0 || accept {
 							t.Fatal("unexpected routing")
 						}
 						return
@@ -239,5 +253,70 @@ func TestSpotterEndDropsPrerollKeepsOpusState(t *testing.T) {
 	s.push(audio, true)
 	if len(s.pcm) != 1 || len(<-s.pcm) != 2*s.skipped {
 		t.Fatal("unexpected output")
+	}
+}
+
+func TestSilenceOpusLead(t *testing.T) {
+	const lsb = float32(1.0 / 32768)
+	for _, n := range []int{40, 160, 320, 960} {
+		noise := slices.Repeat([]float32{lsb / 2, -lsb / 2}, n/2)
+		silenceOpusLead(noise)
+		if !slices.Equal(noise, make([]float32, n)) {
+			t.Fatal("residual noise in initial silence")
+		}
+	}
+	samples := slices.Repeat([]float32{lsb / 2}, 480)
+	samples[200] = 16 * lsb
+	want := slices.Clone(samples)
+	clear(want[:160])
+	silenceOpusLead(samples)
+	if !slices.Equal(samples, want) {
+		t.Fatal("changed onset, quiet ending or timing")
+	}
+}
+
+func TestLocalSpeechStreamClose(t *testing.T) {
+	audio, err := os.ReadFile("testdata/whisper-voiced.ogg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		reason         stream.TStreamControl_TActionClose_EReason
+		preroll, abort bool
+	}{
+		{"normal", stream.TStreamControl_TActionClose_OK, false, false},
+		{"no_speech_after_input", stream.TStreamControl_TActionClose_NO_SPEECH, false, false},
+		{"no_speech_only_preroll", stream.TStreamControl_TActionClose_NO_SPEECH, true, true},
+		{"cancel", stream.TStreamControl_TActionClose_CANCEL, false, true},
+		{"error", stream.TStreamControl_TActionClose_INTERNAL_ERROR, false, true},
+		{"stop", stream.TStreamControl_TActionClose_STOP_RECORDING, false, true},
+		{"source_lost", stream.TStreamControl_TActionClose_AUDIO_SOURCE_STOPPED, false, true},
+		{"unknown", 99, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &localSpeech{pcm: make(chan []byte, 2), cancel: cancel}
+			if tc.preroll {
+				s.waitUntil = time.Now().Add(time.Minute)
+			}
+			n := &Native{voiceStreams: map[uint32]*localSpeech{1: s}}
+			s.push(audio, false)
+			sc := &stream.TStreamControl{StreamId: 1, Action: &stream.TStreamControl_Close{Close: &stream.TStreamControl_TActionClose{Reason: tc.reason}}}
+			f := wire.Frame{Client: &client.TClientMessage{Message: &client.TClientMessage_StreamControl{StreamControl: sc}}}
+			if handled, err := n.voiceControl(ctx, f); !handled || err != nil {
+				t.Fatal("missed close", err)
+			}
+			if !s.closed || len(n.voiceStreams) != 0 || (ctx.Err() != nil) != tc.abort || s.closeReason != tc.reason.String() {
+				t.Fatalf("close=%q closed=%v ctx=%v problem=%q", s.closeReason, s.closed, ctx.Err(), s.problem)
+			}
+			if tc.preroll && len(s.pcm) != 0 {
+				t.Fatal("forwarded activation audio")
+			}
+			if !tc.abort && (len(s.pcm) != 1 || s.problem != "") {
+				t.Fatal("lost audio", s.problem)
+			}
+		})
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"log/slog"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,9 @@ type localSpeech struct {
 	cancel         context.CancelFunc
 	bytes, samples int
 	peak           float32
+	peakAt         int
+	energy         float64
+	closeReason    string
 	gain           float32
 	problem        string
 	closed         bool
@@ -95,13 +100,20 @@ func (s *localSpeech) decode(chunk []byte, eof bool) bool {
 	if len(samples) == 0 {
 		return true
 	}
+	if s.peak == 0 {
+		silenceOpusLead(samples)
+	}
 	s.samples += len(samples)
 	b := make([]byte, len(samples)*2)
 	// Some firmware streams are very quiet. Limit gain to 40 dB and
 	// release slowly to avoid pumping background noise between words.
 	for i, v := range samples {
 		amplitude := max(v, -v)
-		s.peak = max(s.peak, amplitude)
+		s.energy += float64(v) * float64(v)
+		if amplitude > s.peak {
+			s.peak = amplitude
+			s.peakAt = s.samples - len(samples) + i
+		}
 		s.gain = max(amplitude, s.gain*0.9999)
 		v *= min(100, 0.75/max(0.001, s.gain))
 		binary.LittleEndian.PutUint16(b[2*i:], uint16(int16(max(-32768, min(32767, v*32768)))))
@@ -112,6 +124,23 @@ func (s *localSpeech) decode(chunk []byte, eof bool) bool {
 	default:
 		s.problem = "queue_limit"
 		return false
+	}
+}
+
+// Opus can decode a quiet lead-in into sub-LSB noise. The 40 dB gain
+// below would turn this into a signal that biases the recognizer on
+// short words. Keep the timing and pass the first audible frame intact.
+func silenceOpusLead(samples []float32) {
+	const frame = 160 // 10 ms at 16 kHz
+	for block := range slices.Chunk(samples, frame) {
+		var energy float32
+		for _, v := range block {
+			energy += v * v
+		}
+		if energy >= float32(len(block))/(32768*32768) {
+			return
+		}
+		clear(block)
 	}
 }
 
@@ -158,12 +187,20 @@ func (n *Native) voiceControl(ctx context.Context, f wire.Frame) (bool, error) {
 		}
 		if sc.GetClose() != nil {
 			delete(n.voiceStreams, key)
-			if s != nil {
-				if !s.closed && sc.GetClose().GetReason() != stream.TStreamControl_TActionClose_OK {
+			if s != nil && !s.closed {
+				reason := sc.GetClose().GetReason()
+				s.closeReason = reason.String()
+				// The Station can time out waiting for a cloud ASR result.
+				// Let the local recognizer finish audio already delivered
+				// after the wake word. Never flush a cancelled recording.
+				if reason == stream.TStreamControl_TActionClose_OK ||
+					(reason == stream.TStreamControl_TActionClose_NO_SPEECH && s.samples > 0) {
+					s.push(nil, true)
+				} else {
 					s.problem = "aborted"
 					s.cancel()
+					s.end()
 				}
-				s.push(nil, true)
 			}
 		}
 		return !ok || s != nil, nil
@@ -268,7 +305,11 @@ func (n *Native) startRecognition(p *nativeRequest, ctx context.Context) error {
 			text = ""
 		}
 		n.mu.Unlock()
-		slog.Info("native_local_stt", "request", requestTag(p.id), "mode", s.rule.Mode, "samples", s.samples, "skipped", s.skipped, "peak", int(s.peak*32768), "words", len(strings.Fields(text)), "invocation", raw != text, "issue", s.problem, "recognized", text != "", "elapsed_ms", time.Since(start).Milliseconds())
+		slog.Info("native_local_stt", "request", requestTag(p.id), "mode", s.rule.Mode,
+			"samples", s.samples, "skipped", s.skipped, "peak", int(s.peak*32768),
+			"peak_ms", s.peakAt/16, "rms", int(math.Sqrt(s.energy/float64(max(s.samples, 1)))*32768),
+			"close_reason", s.closeReason, "words", len(strings.Fields(text)), "invocation", raw != text,
+			"issue", s.problem, "recognized", text != "", "elapsed_ms", time.Since(start).Milliseconds())
 		result := &asr.TAsrResult{EndOfUtt: new(true), ResponseCode: recognition.EAsrResponseCode_OK.Enum(), Recognition: []*recognition.TAsrRecognition{{Normalized: new(text)}}}
 		if n.voiceEvent(p.ctx, p.id, &server.TServerMessage_TEvent{Event: &server.TServerMessage_TEvent_AsrResult{AsrResult: result}}) != nil {
 			return

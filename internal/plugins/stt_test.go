@@ -233,3 +233,66 @@ func TestSTTUnreadAudioAfterProviderError(t *testing.T) {
 		t.Fatal("stale PCM in next utterance", b, err)
 	}
 }
+
+func TestShortCommand(t *testing.T) {
+	const frame = 320
+	word := bytes.Repeat([]byte{0, 4, 0, 252}, 20*frame/4)
+	quiet := append(append(make([]byte, 50*frame), word...), make([]byte, 70*frame)...)
+	original := bytes.Clone(quiet)
+	out := shortCommand(quiet)
+	if !bytes.Equal(quiet, original) || len(out) != (24+3+20+9+20)*frame ||
+		!bytes.Equal(out[27*frame:47*frame], bytes.Repeat([]byte{0, 16, 0, 240}, 20*frame/4)) {
+		t.Fatalf("wrong alignment or gain, length=%d", len(out))
+	}
+	for _, pair := range [][]byte{{0, 45, 0, 211}, {0, 127, 0, 128}} {
+		normal := bytes.Clone(quiet)
+		copy(normal[50*frame:], bytes.Repeat(pair, 20*frame/4))
+		got := shortCommand(normal)
+		if len(got) != len(out) || got[27*frame+1] > 64 || got[27*frame+3] != 192 {
+			t.Fatal("ordinary or full-scale speech was lost or clipped")
+		}
+	}
+	for _, in := range [][]byte{nil, make([]byte, len(quiet)), word,
+		bytes.Repeat([]byte{0, 1}, len(quiet)/2),
+		append(make([]byte, 20*frame), word[:2*frame]...),
+		append(make([]byte, 20*frame), bytes.Repeat(word, 8)...),
+		append(make([]byte, 601*frame), word...)} {
+		if shortCommand(in) != nil {
+			t.Fatal("unexpected retry")
+		}
+	}
+}
+
+func TestShortEndpointRetriedOnceOnMicrophoneOnly(t *testing.T) {
+	script := strings.Replace(speechTestScript,
+		`echo '{"status":{"state":"running"},"recognition":{"text":"включи","final":false}}'`,
+		`if [ "$(wc -c <pcm)" -ge 9600 ]; then
+        echo '{"status":{"state":"running"},"recognition":{"text":"","final":true}}'
+      else
+        echo '{"status":{"state":"running"}}'
+      fi`, 1)
+	for _, live := range []bool{true, false} {
+		s, item := installSpeech(t, script, true)
+		pcm := append(make([]byte, 3200), bytes.Repeat([]byte{0, 4}, 1600)...)
+		pcm = append(pcm, make([]byte, 3200)...)
+		var text string
+		var err error
+		want := 1
+		if live {
+			input := make(chan []byte, 1)
+			input <- pcm
+			close(input)
+			text, err = s.SpeechRecognizer()(t.Context(), "ru", input, nil)
+			want = 2
+		} else {
+			text, err = s.RecognizeSample(t.Context(), item.Package.Manifest.ID, item.ServiceKey(), "ru", pcm)
+		}
+		if text != "" || err != nil {
+			t.Fatalf("text=%q err=%v", text, err)
+		}
+		log, err := os.ReadFile(filepath.Join(s.root, "data", item.Instance, "requests"))
+		if err != nil || bytes.Count(log, []byte("stt.start")) != want || bytes.Count(log, []byte("stt.push")) != 3*want {
+			t.Fatalf("live=%v log=%s err=%v", live, log, err)
+		}
+	}
+}
