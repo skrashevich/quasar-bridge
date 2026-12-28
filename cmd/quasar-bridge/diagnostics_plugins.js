@@ -448,7 +448,12 @@ const plugins = (() => {
     };
     for (const id of ids) rules.append(actionEditor(id, m.actions[id], saved.get(id), operation === "install", ids.length > 1 && reorder));
     if (ids.length > 1) reorder();
-    editor.append(rules, actions("Посмотреть план", previous ? () => manage(previous) : back || close));
+    const reviewLabel = {
+      install: "Проверить перед установкой",
+      update: "Проверить перед обновлением",
+      configure: "Проверить изменения"
+    };
+    editor.append(rules, actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
     reopen();
   }
 
@@ -520,7 +525,7 @@ const plugins = (() => {
   function review(operation, id, back, fields = {}) {
     const edit = {operation, id, generation: inventory.generation, routing_revision: inventory.routing_revision, ...fields};
     const returnToEditor = () => run("Отменяем план…", async () => { await cancel(); back(); });
-    run("Проверяем план…", async () => {
+    run("Проверяем изменения…", async () => {
       const plan = await api("plan", edit);
       planID = plan.plan_id;
       const item = plan.installation;

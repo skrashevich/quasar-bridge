@@ -125,7 +125,7 @@ try {
   await click("Разобрать ссылку");
   await dialog.getByText(/Сторонняя программа/).waitFor();
   await dialog.getByText("Напрямую из GitHub").waitFor();
-  await click("Посмотреть план");
+  await click("Проверить перед установкой");
   await click("Озвучить код");
   assert.equal(challenge, undefined);
   await dialog.getByLabel(/Я доверяю автору/).check();
@@ -143,7 +143,7 @@ try {
   await dialog.getByLabel(/Разрешить выбор моделью/).first().check();
   await click("Ниже — Поздороваться");
   await fits();
-  await click("Посмотреть план");
+  await click("Проверить перед установкой");
   await click("Проверить маршрут");
   await dialog.getByText(/p.bridge-hello.hello/).waitFor();
   assert.equal(cancels, 1);
@@ -170,11 +170,20 @@ try {
   await click("Обновить");
   assert.equal(await dialog.getByLabel("Новое действие", {exact:true}).isChecked(), false);
   assert.equal(await dialog.getByLabel("Метка").inputValue(), "Без метки");
-  await click("Посмотреть план");
+  await fits();
+  await click("Проверить перед обновлением");
   await dialog.getByLabel(/Я доверяю этой версии/).waitFor();
   assert.equal(plan.operation, "update");
   assert.deepEqual(plan.installation.bindings, inventory.installed[0].bindings);
   assert.deepEqual(plan.installation.settings, inventory.installed[0].settings);
+  await click("Закрыть");
+  await click("Управление");
+  await click("Настройки");
+  await dialog.getByRole("button", {name:"Проверить изменения"}).waitFor();
+  await fits();
+  await click("Проверить изменения");
+  await dialog.getByRole("button", {name:"Сохранить настройки"}).waitFor();
+  assert.equal(plan.operation, "configure");
   await click("Закрыть");
   await click("Управление");
   await click("Удалить с данными");
@@ -192,7 +201,7 @@ try {
   await click("Добавить из GitHub");
   await dialog.getByLabel("Публичный репозиторий").fill(collection + "-demo");
   await click("Разобрать ссылку");
-  await click("Посмотреть план");
+  await click("Проверить перед установкой");
   await dialog.getByLabel(/Я доверяю автору/).check();
   await click("Озвучить код");
   await dialog.getByLabel(/Три цифры/).fill("123");

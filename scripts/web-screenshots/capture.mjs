@@ -201,7 +201,7 @@ async function checkPlugins(page, output, binary, config) {
   await page.locator("#plugin-cards").screenshot({path: path.join(output, "web-panel-plugin-catalog.png"), animations: "disabled"});
   await page.setViewportSize(viewport);
   await details("bridge-hello");
-  await click("Посмотреть план");
+  await click("Проверить перед установкой");
   await click("Проверить маршрут");
   await dialog.getByText(/Вызов команды.*p\.bridge-hello\./).waitFor();
   await page.setViewportSize({width: 1040, height: 1570});
@@ -227,7 +227,7 @@ async function checkPlugins(page, output, binary, config) {
   ]) {
     await page.locator("#plugin-catalog").click();
     await details(id);
-    await click("Посмотреть план");
+    await click("Проверить перед установкой");
     await approve("Установить", true);
     for (const [phrase, answer] of queries) {
       const response = JSON.parse(cli("-query", phrase));
