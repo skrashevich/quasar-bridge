@@ -1,21 +1,26 @@
-// Command train regenerates weights.i8 from curated samples without network access.
+// Command train regenerates weights.i8 and effort.i8 from curated samples without network access.
 package main
 
 import (
-	"github.com/skrashevich/quasar-bridge/internal/ngram"
 	"math"
 	"os"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/skrashevich/quasar-bridge/internal/ngram"
 )
 
 func main() {
-	data, err := os.ReadFile("train/samples.tsv")
+	train("samples", "weights", ngram.Labels[:])
+	train("effort", "effort", []string{"default", "simple"})
+}
+func train(samples, out string, labels []string) {
+	data, err := os.ReadFile("train/" + samples + ".tsv")
 	if err != nil {
 		panic(err)
 	}
-	const classes = len(ngram.Labels)
+	classes := len(labels)
 	type example struct {
 		keys  []int
 		x     []float64
@@ -24,7 +29,7 @@ func main() {
 	var rows []example
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		label, text, _ := strings.Cut(line, "\t")
-		row := example{label: slices.Index(ngram.Labels[:], label)}
+		row := example{label: slices.Index(labels, label)}
 		counts, norm := ngram.Features(text)
 		if row.label < 0 || norm == 0 {
 			panic(line)
@@ -43,7 +48,7 @@ func main() {
 	for range 240 {
 		clear(grad)
 		for _, row := range rows {
-			var p [classes]float64
+			p := make([]float64, classes)
 			for j, k := range row.keys {
 				for i := range p {
 					p[i] += row.x[j] * w[k*classes+i]
@@ -72,7 +77,7 @@ func main() {
 	for i, v := range w {
 		quant[i] = byte(int8(max(-127, min(127, math.Round(v*ngram.Scale)))))
 	}
-	if err = os.WriteFile("weights.i8", quant, 0644); err != nil {
+	if err = os.WriteFile(out+".i8", quant, 0644); err != nil {
 		panic(err)
 	}
 }

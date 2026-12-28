@@ -16,9 +16,12 @@ import (
 func newLLMClient(cfg config, apiKey string) *llm.Client {
 	c := &llm.Client{
 		BaseURL: cfg.LLMBaseURL, Model: cfg.LLMModel, APIKey: apiKey,
-		API: cfg.LLMAPI, ReasoningEffort: cfg.LLMReasoningEffort,
+		API: cfg.LLMAPI, ReasoningEffort: cfg.LLMReasoningEffort, PromptCache: cfg.LLMPromptCache,
 		MaxOutputTokens: cfg.LLMMaxOutputTokens, HostedTools: cfg.LLMHostedTools,
 		ChatParameters: cfg.LLMChatParameters,
+	}
+	if c.ReasoningEffort == "auto" {
+		c.ReasoningEffort = ""
 	}
 	if cfg.LLMAPI == "chatgpt" {
 		c.HTTP = chatGPTHTTPClient()

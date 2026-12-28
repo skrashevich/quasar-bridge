@@ -88,6 +88,7 @@ func responseTelemetryFromContext(ctx context.Context) func(ResponseTelemetry) {
 // WithoutSpeech prevents a private or tool-backed response from being spoken
 // before the whole answer and its directives have been checked.
 func WithoutSpeech(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, textDoneKey{}, (func())(nil))
 	return context.WithValue(ctx, textDeltaKey{}, (func(string))(nil))
 }
 

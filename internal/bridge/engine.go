@@ -13,6 +13,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/configvoice"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/ngram"
 	"github.com/skrashevich/quasar-bridge/internal/playback"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
 	"github.com/skrashevich/quasar-bridge/internal/webaddress"
@@ -52,13 +53,14 @@ type Engine struct {
 	}
 	LLM Completer
 	// Classifier pins the selected backend and its cache identity for one decision.
-	Classifier func(ClassifierSettings) (Completer, string)
-	Assistant  Completer
-	Home       HomeHandler
-	Playback   PlaybackController
-	Music      MusicStarter
-	Dialogue   *dialogue.Store
-	TTSMarkup  bool
+	Classifier    func(ClassifierSettings) (Completer, string)
+	Assistant     Completer
+	Home          HomeHandler
+	Playback      PlaybackController
+	Music         MusicStarter
+	Dialogue      *dialogue.Store
+	AutoReasoning bool
+	TTSMarkup     bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
@@ -252,6 +254,11 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	}
 	if private || configuring || provider != nil {
 		ctx = llm.WithoutSpeech(ctx)
+	} else if e.AutoReasoning {
+		prompt := messages[len(messages)-1].Content
+		if !dialogue.IsFollowup(prompt) && ngram.Simple(prompt) {
+			ctx = llm.WithSimpleRequest(ctx)
+		}
 	}
 	if contextual, ok := answerer.(interface {
 		CompleteDialogue(context.Context, []llm.Message, bool) (string, bool, error)

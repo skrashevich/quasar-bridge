@@ -126,6 +126,7 @@ type Native struct {
 	DecisionDelay    time.Duration
 	StreamingTTS     bool
 	WarmToken        func(context.Context)
+	WarmConnection   func(context.Context)
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
 }
@@ -318,6 +319,9 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		n.requests[id] = p
 		n.disarmListenLocked()
 		n.listenTurn = p
+		if n.WarmConnection != nil && !p.isText && !p.offline() && !n.voice.Offline() {
+			n.WarmConnection(n.ctx)
+		}
 		if n.WarmToken != nil && !p.offline() && !n.voice.Offline() {
 			n.WarmToken(n.ctx)
 		}
@@ -789,10 +793,12 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				}
 				stop = sync.OnceFunc(stop)
 				resolveCtx := p.ctx
+				closeSpeech := func() {}
 				if decision.Route == "llm" && n.canStream(p) && decision.Source != "dialogue_retry" && decision.Source != "bridge_configuration" {
-					resolveCtx = n.speechContext(p, stop)
+					resolveCtx, closeSpeech = n.speechContext(p, stop)
 				}
 				result, err = routed.ResolveDecision(resolveCtx, text, decision)
+				closeSpeech()
 				stop()
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)

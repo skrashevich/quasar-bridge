@@ -220,7 +220,7 @@ func main() {
 	}}
 	logs := new(journal.Writer)
 	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
-	engine := &bridge.Engine{LLM: lc, Classifier: classifierClient(lc), SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
+	engine := &bridge.Engine{AutoReasoning: cfg.LLMReasoningEffort == "auto", LLM: lc, Classifier: classifierClient(lc), SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	// Recovery is a direct command path, independent of assistant tool settings
 	// and of the availability of either the classifier or the dialogue model.
 	engine.Recovery = func(ctx context.Context, action string) (string, error) {
@@ -397,12 +397,17 @@ func main() {
 		}
 
 		proxy.Voice = configuration.plugins.store.VoicePolicy
+		var warmConnection func(context.Context)
+		if cfg.LLMConnectionWarmup && cfg.LLMAPI == "chatgpt" {
+			warmConnection = chatGPTWarmup(lc.HTTP)
+		}
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
 			n.StreamingTTS = cfg.StreamingTTS && (cfg.LLMAPI == "chatgpt" || cfg.LLMAPI == "responses")
 			n.WarmToken = lc.WarmToken
+			n.WarmConnection = warmConnection
 			if cfg.LocalProgress.Enabled {
 				n.ProgressAfter = time.Duration(cfg.LocalProgress.AfterMS) * time.Millisecond
 				n.ProgressInterval = time.Duration(cfg.LocalProgress.IntervalMS) * time.Millisecond

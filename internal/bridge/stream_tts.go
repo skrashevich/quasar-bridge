@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,42 +32,47 @@ func (n *Native) canStream(p *nativeRequest) bool {
 	return ok && !voices.HasTTS()
 }
 
-// The SSE reader owns the text buffer. Keep at most one synthesis in flight.
-// While audio is being delivered, accumulate subsequent sentences as one
-// contiguous prefix. Only the validated final result enters the dialogue.
-func (n *Native) speechContext(p *nativeRequest, stopProgress func()) context.Context {
+const firstSpeechBudget = 350 * time.Millisecond
+
+// Serialize the one-shot timer with SSE callbacks. The resolver joins any
+// in-flight send before comparing the validated answer with spokenPrefix.
+func (n *Native) speechContext(p *nativeRequest, stopProgress func()) (context.Context, func()) {
+	var mu sync.Mutex
 	var buf strings.Builder
+	var timer *time.Timer
+	var firstText time.Time
 	p.streamStart = time.Now()
 	chunks := 0
 	stopped := false
-	return llm.WithTextDelta(p.ctx, func(delta string) {
-		if stopped || delta == "" || p.ctx.Err() != nil {
+
+	send := func(done bool) {
+		if stopped || p.ctx.Err() != nil || buf.Len() == 0 || chunks >= 16 {
 			return
 		}
-		if buf.Len()+len(delta) > 32<<10 || chunks >= 16 || strings.ContainsAny(delta, "<>{}[]`｜") {
-			stopped = true
-			return
-		}
-		buf.WriteString(delta)
 		text := strings.TrimLeftFunc(buf.String(), unicode.IsSpace)
 		tail := text[len(p.spokenPrefix):]
-		// Bound rescanning when a model emits a long unbroken string.
 		if len(tail) > 4096 || ttsMarkup.MatchString(tail) || llm.ValidateAnswer(tail) != nil {
 			stopped = true
 			return
 		}
-		// Keep a lookahead word. A boundary at the end of a delta could be a
-		// decimal, abbreviation or the very end of the answer.
-		minRunes := 36
-		if chunks == 0 {
-			minRunes = 12
-		}
-		cut := findSentenceCut(tail, minRunes, chunks == 0)
-		if cut <= 0 || strings.TrimSpace(tail[cut:]) == "" {
-			return
+		cut := len(tail)
+		if !done {
+			slow := time.Since(firstText) >= firstSpeechBudget
+			cut = sentenceCut(tail, chunks == 0, slow)
+			if cut <= 0 {
+				return
+			}
+			// A word split needs lookahead. At an SSE boundary even a
+			// Cyrillic dot could still be part of a URL.
+			if strings.TrimSpace(tail[cut:]) == "" && !canSpeakBoundary(tail[:cut], slow) {
+				return
+			}
 		}
 		part := strings.TrimSpace(tail[:cut])
-		if part == "" || speechText(part) != part {
+		if part == "" {
+			return
+		}
+		if speechText(part) != part {
 			stopped = true
 			return
 		}
@@ -76,7 +82,48 @@ func (n *Native) speechContext(p *nativeRequest, stopProgress func()) context.Co
 		}
 		chunks++
 		slog.Info("native_stream_chunk", "request", requestTag(p.id), "part", chunks, "elapsed_ms", time.Since(p.streamStart).Milliseconds(), "chars", utf8.RuneCountInString(part))
+	}
+
+	ctx := llm.WithTextDelta(llm.WithTraceTag(p.ctx, requestTag(p.id)), func(delta string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped || delta == "" || p.ctx.Err() != nil {
+			return
+		}
+		if buf.Len()+len(delta) > 32<<10 || chunks >= 16 || strings.ContainsAny(delta, "<>{}[]`｜") {
+			stopped = true
+			return
+		}
+		buf.WriteString(delta)
+		if timer == nil && strings.TrimSpace(delta) != "" {
+			firstText = time.Now()
+			slog.Info("native_stream_first_text", "request", requestTag(p.id), "elapsed_ms", firstText.Sub(p.streamStart).Milliseconds())
+			timer = time.AfterFunc(firstSpeechBudget, func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if chunks == 0 {
+					send(false)
+				}
+			})
+		}
+		send(false)
 	})
+	ctx = llm.WithTextDone(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		send(true)
+	})
+	ctx = llm.WithResponseTelemetry(ctx, func(m llm.ResponseTelemetry) {
+		slog.Info("native_stream_usage", "request", requestTag(p.id), "input_tokens", m.InputTokens, "cached_tokens", m.CachedTokens)
+	})
+	return ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		stopped = true
+		if timer != nil {
+			timer.Stop()
+		}
+	}
 }
 
 func (n *Native) startSpeechPart(p *nativeRequest, prefix, part string) bool {
@@ -152,9 +199,6 @@ func (n *Native) startSpeechPart(p *nativeRequest, prefix, part string) bool {
 	return true
 }
 
-const firstClauseMinRunes = 36
-const firstWordFallbackRunes = 96
-
 var commonAbbrevs = map[string]bool{
 	"г": true, "т": true, "д": true, "е": true, "см": true, "руб": true,
 	"тыс": true, "млн": true, "млрд": true, "ул": true, "кв": true,
@@ -175,7 +219,31 @@ var danglingClauseWords = map[string]bool{
 	"через": true, "между": true, "перед": true, "после": true, "около": true,
 }
 
-func findSentenceCut(s string, minRunes int, isFirst bool) int {
+func canSpeakBoundary(part string, slow bool) bool {
+	if strings.HasSuffix(part, "\n") {
+		return true
+	}
+	end := strings.TrimSpace(part)
+	last, size := utf8.DecodeLastRuneInString(end)
+	switch last {
+	case '!', '?', '…':
+		return true
+	case '.':
+		return slow && isSafeCyrillicSentenceDot(end, len(end)-size)
+	case ',', ';', ':', '—':
+		return slow && !isPrecededByDigit(end, len(end)-size)
+	}
+	return false
+}
+
+func sentenceCut(s string, isFirst, slow bool) int {
+	minRunes, clauseMin, wordMin := 36, 36, 96
+	if isFirst {
+		minRunes = 8
+		if slow {
+			minRunes, clauseMin, wordMin = 6, 22, 54
+		}
+	}
 	runes := 0
 	clauseCut := -1
 	wordCut := -1
@@ -208,7 +276,7 @@ func findSentenceCut(s string, minRunes int, isFirst bool) int {
 			}
 		}
 		balanced := parenDepth == 0 && bracketDepth == 0 && boldCount%2 == 0
-		if runes >= minRunes {
+		if balanced && runes >= minRunes {
 			if r == '\n' {
 				return next
 			}
@@ -247,12 +315,12 @@ func findSentenceCut(s string, minRunes int, isFirst bool) int {
 						return end
 					}
 				} else if isFirst && balanced && clauseCut < 0 && isSafeCyrillicSentenceDot(s, i) {
-					// A >=3-letter Cyrillic word followed by '.' cannot be a domain, decimal, or initial.
+					// Check the final word before considering a trailing dot.
 					return end
 				}
 			}
 		}
-		if isFirst && balanced && runes >= firstClauseMinRunes && clauseCut < 0 {
+		if isFirst && balanced && runes >= clauseMin && clauseCut < 0 {
 			if r == ',' || r == ';' || r == ':' || r == '—' {
 				if next < len(s) {
 					after, _ := utf8.DecodeRuneInString(s[next:])
@@ -265,7 +333,7 @@ func findSentenceCut(s string, minRunes int, isFirst bool) int {
 				}
 			}
 		}
-		if isFirst && balanced && runes >= firstWordFallbackRunes && wordCut < 0 && unicode.IsSpace(r) {
+		if isFirst && balanced && runes >= wordMin && wordCut < 0 && unicode.IsSpace(r) {
 			if !endsWithDanglingWord(s[:i]) && !endsWithBareNumber(s[:i]) {
 				wordCut = i
 			}

@@ -62,6 +62,7 @@ type Client struct {
 	SearchContextSize string
 	WebSearchLocation map[string]string
 	PromptCacheKey    string
+	PromptCache       bool
 	TextVerbosity     string
 	ChatParameters    map[string]any
 	HTTP              *http.Client
@@ -260,7 +261,7 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 			return nil, errors.New("ChatGPT sign-in is required")
 		}
 	}
-	body, err := json.Marshal(request)
+	body, err := json.Marshal(request, json.Deterministic(c.PromptCache))
 	if err != nil {
 		return nil, errors.New("cannot encode LLM request")
 	}
@@ -290,7 +291,7 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 			clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			hc = &clone
 		}
-		resp, err = hc.Do(req)
+		resp, err = hc.Do(traceGeneration(req))
 		if err == nil {
 			if attempt == 0 && ctx.Err() == nil {
 				if resp.StatusCode == http.StatusUnauthorized && c.API == "chatgpt" && c.OnUnauthorized != nil && c.AccessToken != nil {
@@ -326,6 +327,11 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if path == "/responses" && (c.PromptCache || ctx.Value(simpleRequestKey{}) == true) {
+			if rejected := rejectedOptimization(resp); rejected != nil {
+				return nil, rejected
+			}
+		}
 		if c.API == "chatgpt" {
 			return nil, chatGPTHTTPError(resp)
 		}
