@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
@@ -18,10 +17,23 @@ type replayState struct {
 // ReplaySnapshot keeps the previous answer for eligibility checks only. Generation
 // receives Messages followed by Question, as if that question first chose the LLM.
 type ReplaySnapshot struct {
-	Messages       []llm.Message `json:"context"`
-	Question       string        `json:"question"`
-	PreviousAnswer string        `json:"previous_answer"`
-	PrivateHistory bool          `json:"private_history"`
+	Messages        []llm.Message `json:"context"`
+	Question        string        `json:"question"`
+	PreviousAnswer  string        `json:"previous_answer"`
+	PrivateHistory  bool          `json:"private_history"`
+	routingQuestion string
+	routingMessages []llm.Message
+}
+
+// RoutingQuestion returns the canonical question for choosing the retry handler.
+func (v ReplaySnapshot) RoutingQuestion() string { return v.routingQuestion }
+
+// RoutingMessages keeps handler selection independent of the LLM rendering.
+func (v ReplaySnapshot) RoutingMessages() []llm.Message {
+	if v.routingMessages != nil {
+		return v.routingMessages
+	}
+	return v.Messages
 }
 
 // SkipEmpty preserves a completed target when the recognizer confirms silence.
@@ -59,11 +71,20 @@ func (s *Store) Replay(ctx context.Context, ticket Ticket) (ReplaySnapshot, bool
 	for i, t := range turns {
 		out.PrivateHistory = out.PrivateHistory || t.private
 		if i == len(turns)-1 {
-			out.Question = t.user
+			out.Question = t.modelQuestion()
+			out.routingQuestion = t.user
 			out.PreviousAnswer = t.answer
 			break
 		}
-		out.Messages = append(out.Messages, llm.Message{Role: "user", Content: t.user}, llm.Message{Role: "assistant", Content: t.answer})
+		out.Messages = append(out.Messages, llm.Message{Role: "user", Content: t.modelQuestion()}, llm.Message{Role: "assistant", Content: t.answer})
+	}
+	for i, t := range turns[:len(turns)-1] {
+		if t.llmUser != "" {
+			if out.routingMessages == nil {
+				out.routingMessages = slices.Clone(out.Messages)
+			}
+			out.routingMessages[i*2].Content = t.user
+		}
 	}
 	return out, out.Question != ""
 }
@@ -71,11 +92,11 @@ func (s *Store) Replay(ctx context.Context, ticket Ticket) (ReplaySnapshot, bool
 func (s *Store) trimReplay(turns []turn) []turn {
 	chars := 0
 	for _, t := range turns {
-		chars += utf8.RuneCountInString(t.user) + utf8.RuneCountInString(t.answer)
+		chars += t.chars()
 	}
 	first := 0
 	for first < len(turns) && (len(turns)-first > s.cfg.MaxTurns || chars > s.cfg.MaxChars) {
-		chars -= utf8.RuneCountInString(turns[first].user) + utf8.RuneCountInString(turns[first].answer)
+		chars -= turns[first].chars()
 		first++
 	}
 	if first > 0 {
@@ -121,7 +142,14 @@ func (s *Store) CaptureReplay(ctx context.Context, ticket Ticket, question, text
 	} else {
 		e.replayPartial += text
 	}
-	if utf8.RuneCountInString(e.replayPartial)+utf8.RuneCountInString(question) > s.cfg.MaxChars {
+	completed := turn{user: question, answer: e.replayPartial, private: private}
+	if retry && ticket.replay != nil {
+		previous := ticket.replay.turns[len(ticket.replay.turns)-1]
+		completed.user, completed.llmUser = previous.user, previous.llmUser
+	} else {
+		completed.keepRoutingText(ctx)
+	}
+	if completed.chars() > s.cfg.MaxChars {
 		e.replayInvalid = true
 		e.replayPartial = ""
 		e.replay = nil
@@ -138,9 +166,8 @@ func (s *Store) CaptureReplay(ctx context.Context, ticket Ticket, question, text
 			return
 		}
 		e.replay = slices.Clone(ticket.replay.turns[:len(ticket.replay.turns)-1])
-		question = ticket.replay.turns[len(ticket.replay.turns)-1].user
 	}
-	e.replay = append(e.replay, turn{user: question, answer: e.replayPartial, private: private})
+	e.replay = append(e.replay, completed)
 	e.replay = s.trimReplay(e.replay)
 	e.replayReady = len(e.replay) > 0
 	e.replayPartial = ""

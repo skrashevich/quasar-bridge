@@ -43,6 +43,7 @@ var voiceSettings = []voiceSetting{
 	{"llm_tts_markup", "Логическое: разрешать модели использовать TTS-разметку. При false её ответы озвучиваются обычным голосом.", "", true},
 	{"home_warm_area", "Название области Home Assistant для прогрева кэша; строка, пустая отключает прогрев.", "QUASAR_HOME_WARM_AREA", true},
 	{"listen_after_reply", "Логическое: слушать следующий вопрос после локального ответа.", "", true},
+	{"asr_llm_use_words", "Логическое: передавать исходные слова штатного ASR в LLM; маршрутизация использует Normalized. По умолчанию false.", "QUASAR_ASR_LLM_USE_WORDS", true},
 	{"dialogue_context.enabled", "Логическое: хранить контекст последовательных вопросов.", "", true},
 	{"dialogue_context.ttl_seconds", "Время жизни контекста в секундах: целое число 30..86400.", "", true},
 	{"dialogue_context.max_turns", "Максимум пар вопрос/ответ в контексте: целое число 1..20.", "", true},
