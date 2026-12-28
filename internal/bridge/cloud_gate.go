@@ -7,8 +7,8 @@ import (
 	"errors"
 
 	"github.com/coder/websocket"
-	directive "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/directives"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
+	directive "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/directives"
 )
 
 const (
@@ -122,7 +122,7 @@ func (n *Native) hasCloudStreamLocked(p *nativeRequest) bool {
 // replayCloud runs under serverMu so fresh incoming output cannot overtake it.
 func (n *Native) replayCloud(ctx context.Context, p *nativeRequest, frames []cloudFrame) error {
 	for _, frame := range frames {
-		decoded := wire.Decode(frame.data, wire.ServerToClient)
+		decoded := decodeFrame(frame.kind, frame.data, wire.ServerToClient)
 		if sc := decoded.Server.GetStreamControl(); sc.GetClose() != nil {
 			n.mu.Lock()
 			if n.cloudStreams[uint32(sc.GetStreamId())] == p {
@@ -130,7 +130,7 @@ func (n *Native) replayCloud(ctx context.Context, p *nativeRequest, frames []clo
 			}
 			n.mu.Unlock()
 		}
-		if err := n.server(ctx, frame.kind, frame.data); err != nil {
+		if err := n.serverFrame(ctx, frame.kind, decoded); err != nil {
 			return err
 		}
 	}

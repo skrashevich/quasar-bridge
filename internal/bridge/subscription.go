@@ -55,6 +55,7 @@ type subscriptionSession struct {
 	monitor              *SubscriptionMonitor
 	id                   uint64
 	up, down             Sender
+	downFrame            frameSender
 	delegate             Session
 	deviceID             string
 	speaker              SpeakerInfo
@@ -64,13 +65,17 @@ type subscriptionSession struct {
 }
 
 func (m *SubscriptionMonitor) NewSession(up, down Sender, delegate Session) Session {
+	return m.newSession(up, down, delegate, nil)
+}
+
+func (m *SubscriptionMonitor) newSession(up, down Sender, delegate Session, sendFrame frameSender) *subscriptionSession {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sessions == nil {
 		m.sessions = make(map[uint64]*subscriptionSession)
 	}
 	m.next++
-	s := &subscriptionSession{monitor: m, id: m.next, up: up, down: down, delegate: delegate, deviceSubscription: "unknown", aliceProSubscription: "unknown", endpoints: make(map[string]SubscriptionEndpoint)}
+	s := &subscriptionSession{monitor: m, id: m.next, up: up, down: down, downFrame: sendFrame, delegate: delegate, deviceSubscription: "unknown", aliceProSubscription: "unknown", endpoints: make(map[string]SubscriptionEndpoint)}
 	m.sessions[s.id] = s
 	return s
 }
@@ -106,10 +111,11 @@ func (m *SubscriptionMonitor) Speaker() SpeakerInfo {
 }
 
 func (s *subscriptionSession) Client(ctx context.Context, kind websocket.MessageType, data []byte) error {
-	return s.ClientFrame(ctx, kind, data, wire.Decode(data, wire.ClientToServer))
+	return s.ClientFrame(ctx, kind, decodeFrame(kind, data, wire.ClientToServer))
 }
 
-func (s *subscriptionSession) ClientFrame(ctx context.Context, kind websocket.MessageType, data []byte, f wire.Frame) error {
+func (s *subscriptionSession) ClientFrame(ctx context.Context, kind websocket.MessageType, f wire.Frame) error {
+	data := f.Raw
 	if e := f.Client.GetEvent(); e != nil {
 		if update := e.GetCapabilityUpdateState(); update != nil {
 			s.capability(update.GetEndpointId(), update.GetCapability(), update.GetAnyCapability())
@@ -189,7 +195,7 @@ func (s *subscriptionSession) ClientFrame(ctx context.Context, kind websocket.Me
 	}
 	if s.delegate != nil {
 		if fast, ok := s.delegate.(frameSession); ok {
-			return fast.ClientFrame(ctx, kind, data, f)
+			return fast.ClientFrame(ctx, kind, f)
 		}
 		return s.delegate.Client(ctx, kind, data)
 	}
@@ -350,12 +356,16 @@ func (s *subscriptionSession) Server(ctx context.Context, kind websocket.Message
 	return nil
 }
 
-func (s *subscriptionSession) ServerFrame(ctx context.Context, kind websocket.MessageType, data []byte, f wire.Frame) error {
+func (s *subscriptionSession) ServerFrame(ctx context.Context, kind websocket.MessageType, f wire.Frame) error {
+	data := f.Raw
 	if s.delegate != nil {
 		if fast, ok := s.delegate.(frameSession); ok {
-			return fast.ServerFrame(ctx, kind, data, f)
+			return fast.ServerFrame(ctx, kind, f)
 		}
 		return s.delegate.Server(ctx, kind, data)
+	}
+	if s.downFrame != nil {
+		return s.downFrame(ctx, kind, f)
 	}
 	if s.down != nil {
 		return s.down(ctx, kind, data)
