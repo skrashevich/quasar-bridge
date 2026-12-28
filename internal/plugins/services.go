@@ -196,9 +196,12 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 		if req.Method == "status" || req.Method == "stop" || req.Method == "bridge.event" {
 			return Response{Status: map[string]any{"state": "stopped", "error": r.failure}, Message: m.Name + " выключен."}, nil
 		}
-		c, err := launch(r.exe, r.dir, r.settings, r.item.Package.Target == "linux-sh")
+		c, err := r.launch()
 		if err != nil {
 			r.failure = "Не удалось запустить службу."
+			if r.item.Package.Artifact.Format != "" {
+				r.failure += " " + err.Error()
+			}
 			return Response{}, errors.New(r.failure)
 		}
 		r.child = c

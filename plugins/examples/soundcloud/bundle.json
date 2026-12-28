@@ -1,0 +1,5 @@
+{
+  "linux-arm64": {"storage": "compressed", "min_memory": 33554432, "audio": "station"},
+  "linux-armv7": {"storage": "compressed", "min_memory": 33554432, "audio": "station"},
+  "linux-amd64": {"storage": "compressed", "min_memory": 33554432, "audio": "station"}
+}

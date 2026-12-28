@@ -216,6 +216,13 @@ func (s *Store) verify(snap Snapshot, instance string) error {
 	if err != nil || !bytes.Equal(cfg, settingsBytes(snap.runtimeSettings())) {
 		return invalid
 	}
+	if artifact.Storage == "unpacked" {
+		sum, err := treeDigest(filepath.Join(dir, "package"))
+		if err != nil || sum != artifact.TreeSHA256 {
+			return invalidBundle
+		}
+		return nil
+	}
 	return checkFile(filepath.Join(dir, "run"), target, artifact)
 }
 
@@ -281,8 +288,8 @@ func (s *Store) StageWithReader(ctx context.Context, p Package, upload io.Reader
 	if digestOf(p.Raw) != p.Pin.ManifestSHA256 {
 		return "", errors.New("Хеш манифеста изменился.")
 	}
-	if free := s.FreeBytes(); free >= 0 && free < p.Artifact.Size+(2<<20) {
-		return "", errors.New("Недостаточно свободного места.")
+	if err := p.Artifact.checkResources(s.FreeBytes()); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(s.path("staging"), 0700); err != nil {
 		return "", err
@@ -314,6 +321,23 @@ func (s *Store) StageWithReader(ctx context.Context, p Package, upload io.Reader
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		return "", err
+	}
+	if p.Artifact.Format != "" {
+		if err = os.Chmod(path, 0600); err != nil {
+			return "", err
+		}
+		if p.Artifact.Storage == "unpacked" {
+			dest := filepath.Join(stage, "package")
+			if err = extractPackage(path, p, dest); err != nil {
+				return "", err
+			}
+			if sum, err := treeDigest(dest); err != nil || sum != p.Artifact.TreeSHA256 {
+				return "", invalidBundle
+			}
+			if err = os.Remove(path); err != nil {
+				return "", err
+			}
+		}
 	}
 	if err = atomicFile(filepath.Join(stage, "plugin.json"), p.Raw, 0600); err != nil {
 		return "", err

@@ -50,6 +50,12 @@ jobs:
             fi
             QUASAR_TEST_PLUGIN_DIR="$dir" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
           done
+      - name: Keep the installable YouTube Music plugin
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: plugin-yt-music
+          path: ${{ runner.temp }}/plugin-yt-music/dist/*
+          if-no-files-found: error
       - name: Keep the installable SoundCloud plugin
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -60,8 +66,9 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/plugin-collection"
           sh plugins/export.sh collection "$dir"
-          for id in counter yt-music; do
-            GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$id-v1.0.0" python3 "$dir/build.py"
+          for tag in counter-v1.0.0 yt-music-v1.1.0; do
+            id=$(echo "$tag" | sed 's/-v[0-9.]*$//')
+            GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$tag" python3 "$dir/build.py"
             QUASAR_TEST_PLUGIN_DIR="$dir/dist/$id" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
           done
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge

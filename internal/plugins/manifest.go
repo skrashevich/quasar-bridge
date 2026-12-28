@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -74,6 +72,15 @@ type Setting struct {
 }
 
 type Artifact struct {
+	TreeSHA256   string `json:"tree_sha256,omitzero"`
+	Format       string `json:"format,omitzero"`
+	Entrypoint   string `json:"entrypoint,omitzero"`
+	Storage      string `json:"storage,omitzero"`
+	UnpackedSize int64  `json:"unpacked_size,omitzero"`
+	MinMemory    int64  `json:"min_memory,omitzero"`
+	Audio        string `json:"audio,omitzero"`
+	GStreamer    string `json:"gstreamer,omitzero"`
+
 	File   string `json:"file"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
@@ -191,7 +198,7 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	if len(m.Actions) == 0 {
 		return Manifest{}, errors.New("missing plugin actions")
 	}
-	if len(m.Actions) > 16 || len(m.Settings) > 16 || len(m.Artifacts) == 0 {
+	if len(m.Actions) > 24 || len(m.Settings) > 16 || len(m.Artifacts) == 0 {
 		return Manifest{}, errors.New("invalid number of actions, settings or artifacts")
 	}
 	titles, prefixes := map[string]bool{}, map[string]bool{}
@@ -234,10 +241,8 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	}
 	names := map[string]bool{"plugin.json": true}
 	for target, a := range m.Artifacts {
-		switch target {
-		case "linux-arm64", "linux-armv7", "linux-amd64", "linux-sh":
-		default:
-			return Manifest{}, errors.New("unsupported plugin target")
+		if !validTarget(target) || !a.validFor(target, m.Service) {
+			return Manifest{}, errors.New("unsupported plugin target or invalid bundle")
 		}
 		name := strings.ToLower(a.File)
 		if !artifactFileRE.MatchString(a.File) || names[name] || a.Size < 1 || a.Size > maxArtifactBytes || !ValidSHA256(a.SHA256) {
@@ -310,19 +315,5 @@ func (s Setting) accepts(v any) bool {
 }
 
 func (m Manifest) SelectArtifact() (string, Artifact, error) {
-	if runtime.GOOS == "linux" {
-		target := "linux-" + runtime.GOARCH
-		if runtime.GOARCH == "arm" {
-			target = "linux-armv7"
-		}
-		if a, ok := m.Artifacts[target]; ok {
-			return target, a, nil
-		}
-	}
-	if a, ok := m.Artifacts["linux-sh"]; ok {
-		if fi, err := os.Stat("/bin/sh"); err == nil && fi.Mode().IsRegular() && fi.Mode()&0111 != 0 {
-			return "linux-sh", a, nil
-		}
-	}
-	return "", Artifact{}, errors.New("no compatible plugin artifact for this device")
+	return m.selectFor(CurrentDevice())
 }

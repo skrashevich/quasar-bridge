@@ -63,6 +63,10 @@ type child struct {
 }
 
 func launch(path, dir, settings string, shell bool) (*child, error) {
+	return launchWithRoot(path, dir, settings, shell, "", nil)
+}
+
+func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func()) (*child, error) {
 	in, send, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -81,6 +85,9 @@ func launch(path, dir, settings string, shell bool) (*child, error) {
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout = in, out
 	cmd.Env = []string{"QUASAR_PLUGIN_CONFIG=" + settings}
+	if root != "" {
+		cmd.Env = append(cmd.Env, "QUASAR_PLUGIN_ROOT="+root, "QUASAR_PLUGIN_DATA="+dir)
+	}
 	for _, key := range []string{"PATH", "LANG", "LC_ALL", "TMPDIR", "TZ", "LD_LIBRARY_PATH", "ALSA_CONFIG_PATH", "ALSA_CONFIG_DIR", "STATION_PCM_LIBRARY", "STATION_PCM_BACKEND"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
@@ -93,7 +100,16 @@ func launch(path, dir, settings string, shell bool) (*child, error) {
 		return nil, err
 	}
 	c := &child{cmd: cmd, write: send, read: read, replies: bufio.NewReaderSize(read, 64<<10), done: make(chan struct{})}
-	go func() { _ = cmd.Wait(); close(c.done) }()
+	go func() {
+		_ = cmd.Wait()
+		// A wrapper can exit or crash before its helpers. Reap the remaining
+		// members of its private process group before releasing the runtime.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if cleanup != nil {
+			cleanup()
+		}
+		close(c.done)
+	}()
 	return c, nil
 }
 func (c *child) close(force bool) {

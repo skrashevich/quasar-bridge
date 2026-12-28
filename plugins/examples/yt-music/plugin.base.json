@@ -3,18 +3,37 @@
   "protocol": 1,
   "id": "yt-music",
   "name": "YouTube Music",
-  "version": "1.0.0",
-  "summary": "Ищет музыку, управляет очередью и воспроизведением. Требуется плеер ytm-alice с доступом в интернет.",
-  "install_instructions": "Установите и запустите плеер ytm-alice на той же колонке, где работает Quasar Bridge. Плагин управляет плеером и не устанавливает его.\nhttps://github.com/Artem-Babich/ytm-alice\n\nПроверьте, что открывается панель плеера. Если вы меняли порт, укажите его в настройках плагина. По умолчанию используется порт 24721.",
+  "version": "1.1.0",
+  "summary": "Поиск, очередь и управление YouTube Music. В комплект для Станции 2 входит плеер ytm-alice 0.7.8.",
+  "install_instructions": "На Станции 2 оставьте режим «Автоматически». Если на выбранном порту уже работает ytm-alice, расширение подключится к нему. Чтобы избежать повторной обработки фраз, отключите у внешнего плеера голосовые команды. Если плеера нет, расширение запустит встроенный.\n\nВход в Google необязателен. Для лайков и личных плейлистов нажмите «Войти по коду» в разделе YouTube Music.",
   "license": "Apache-2.0",
   "data_version": 1,
   "uses": {
-    "storage": false,
+    "storage": true,
     "network": [
-      "127.0.0.1"
+      "127.0.0.1",
+      "youtube.com",
+      "youtubei.googleapis.com",
+      "googlevideo.com",
+      "ytimg.com",
+      "googleapis.com",
+      "googleusercontent.com",
+      "accounts.google.com",
+      "oauth2.googleapis.com",
+      "gstatic.com"
     ]
   },
   "settings": {
+    "player_mode": {
+      "type": "choice",
+      "label": "Плеер",
+      "default": "Автоматически",
+      "options": [
+        "Автоматически",
+        "Встроенный",
+        "Внешний"
+      ]
+    },
     "port": {
       "type": "integer",
       "label": "Порт локальной панели ytm-alice",
@@ -164,9 +183,10 @@
       "exact": true
     },
     "start": {
-      "title": "Подключить управление",
+      "title": "Запустить службу",
       "effect": "write",
-      "example": "Подключи управление YouTube Music"
+      "example": "Подключи управление YouTube Music",
+      "timeout_ms": 20000
     },
     "status": {
       "title": "Проверить связь",
@@ -175,7 +195,7 @@
       "timeout_ms": 3000
     },
     "stop": {
-      "title": "Отключить управление",
+      "title": "Отключить службу",
       "effect": "write",
       "example": "Отключи управление YouTube Music"
     },
@@ -199,6 +219,24 @@
         }
       },
       "suppress_listening": true
+    },
+    "login": {
+      "title": "Войти по коду",
+      "example": "Войти по коду",
+      "effect": "write",
+      "timeout_ms": 25000
+    },
+    "cancel-login": {
+      "title": "Отменить вход",
+      "example": "Отменить вход",
+      "effect": "write",
+      "timeout_ms": 25000
+    },
+    "logout": {
+      "title": "Выйти из аккаунта",
+      "example": "Выйти из аккаунта",
+      "effect": "write",
+      "timeout_ms": 25000
     }
   },
   "service": "stdio",
@@ -207,7 +245,7 @@
   "context": true,
   "panel": {
     "title": "YouTube Music",
-    "description": "Поиск и управление плеером ytm-alice на этом устройстве. Отключение управления оставляет плеер запущенным.",
+    "description": "Для поиска музыки достаточно указать исполнителя или трек. Войдите по коду, чтобы слушать понравившиеся композиции.",
     "fields": [
       {
         "key": "state",
@@ -232,6 +270,39 @@
       {
         "key": "up_next",
         "label": "Дальше"
+      },
+      {
+        "key": "engine",
+        "label": "Источник"
+      },
+      {
+        "key": "account",
+        "label": "Аккаунт"
+      },
+      {
+        "key": "activation",
+        "label": "Вход с телефона",
+        "type": "link",
+        "hosts": [
+          "youtube.com",
+          "www.youtube.com",
+          "accounts.google.com",
+          "google.com",
+          "www.google.com"
+        ],
+        "when": "waiting"
+      },
+      {
+        "key": "code",
+        "label": "Код входа",
+        "type": "code",
+        "when": "waiting"
+      },
+      {
+        "key": "expires",
+        "label": "Код действует до",
+        "type": "expires",
+        "when": "waiting"
       }
     ],
     "controls": [
@@ -264,6 +335,21 @@
       },
       {
         "action": "queue"
+      },
+      {
+        "action": "login",
+        "when": "can_login",
+        "hide_unavailable": true
+      },
+      {
+        "action": "cancel-login",
+        "when": "waiting",
+        "hide_unavailable": true
+      },
+      {
+        "action": "logout",
+        "when": "logged_in",
+        "hide_unavailable": true
       },
       {
         "action": "start"

@@ -44,7 +44,7 @@
       }
     },
     "actions":{
-      "type":"object","maxProperties":16,
+      "type":"object","maxProperties":24,
       "propertyNames":{"pattern":"^[a-z][a-z0-9-]{0,22}$"},
       "additionalProperties":{"$ref":"#/$defs/action"}
     },
@@ -54,11 +54,9 @@
     },
     "artifacts":{
       "type":"object","minProperties":1,"additionalProperties":false,
-      "properties":{
-        "linux-arm64":{"$ref":"#/$defs/artifact"},
-        "linux-armv7":{"$ref":"#/$defs/artifact"},
-        "linux-amd64":{"$ref":"#/$defs/artifact"},
-        "linux-sh":{"$ref":"#/$defs/artifact"}
+      "patternProperties":{
+        "^linux-(arm64|armv7|amd64|sh)$":{"$ref":"#/$defs/artifact"},
+        "^linux-(arm64|armv7|amd64|sh)@[a-z0-9][a-z0-9_-]{0,47}$":{"$ref":"#/$defs/artifact","required":["format"]}
       }
     }
   },
@@ -85,12 +83,14 @@
         "fields":{"type":"array","maxItems":16,"items":{
           "type":"object","required":["key","label"],"additionalProperties":false,
           "properties":{"key":{"$ref":"#/$defs/key"},"label":{"$ref":"#/$defs/label"},
+            "type":{"enum":["link","code","expires"]},"when":{"$ref":"#/$defs/key"},
+            "hosts":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9.-]+[.][a-z0-9-]+$"}},
             "values":{"type":"object","maxProperties":16,"additionalProperties":{"$ref":"#/$defs/label"}}}
         }},
         "controls":{"type":"array","maxItems":32,"items":{
           "type":"object","required":["action"],"additionalProperties":false,
           "properties":{"action":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,22}$"},
-            "label":{"$ref":"#/$defs/label"},"when":{"$ref":"#/$defs/key"},"arguments":{"$ref":"#/$defs/arguments"}}
+            "label":{"$ref":"#/$defs/label"},"when":{"$ref":"#/$defs/key"},"hide_unavailable":{"type":"boolean"},"arguments":{"$ref":"#/$defs/arguments"}}
         }}
       }
     },
@@ -124,7 +124,19 @@
     },
     "artifact":{
       "type":"object","additionalProperties":false,"required":["file","size","sha256"],
+      "if":{"required":["format"]},
+      "then":{"required":["storage","entrypoint","unpacked_size"],
+        "if":{"properties":{"storage":{"const":"unpacked"}}},"then":{"required":["tree_sha256"]},"else":{"properties":{"tree_sha256":false}}},
+      "else":{"maxProperties":3},
       "properties":{
+        "format":{"const":"tar.gz"},
+        "storage":{"enum":["compressed","unpacked"]},
+        "entrypoint":{"type":"string","maxLength":220,"pattern":"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}(/[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}){0,10}$"},
+        "unpacked_size":{"type":"integer","minimum":1,"maximum":67108864},
+        "min_memory":{"type":"integer","minimum":0,"maximum":4294967296},
+        "audio":{"enum":["alsa","station"]},
+        "gstreamer":{"enum":["any","elf32","elf64"]},
+        "tree_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
         "file":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"},
         "size":{"type":"integer","minimum":1,"maximum":16777216},
         "sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}

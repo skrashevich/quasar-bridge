@@ -336,6 +336,14 @@ async function checkPlugins(page, output, binary, config) {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const cmd = JSON.parse(Buffer.concat(chunks));
+        if (cmd.action.startsWith("auth-tv-")) {
+          const waiting = cmd.action !== "auth-tv-cancel";
+          res.end(JSON.stringify({tv_login: waiting ? {
+            status:"waiting", user_code:"DEMO-1234", verification_url:"https://www.youtube.com/activate",
+            expires_at:Math.floor(Date.now()/1000)+300
+          } : {status:"idle"}}));
+          return;
+        }
         commands.push(cmd);
         if (cmd.action === "play") {
           state.queue = [{title:cmd.query}, {title:"Летний вечер"}];
@@ -355,6 +363,11 @@ async function checkPlugins(page, output, binary, config) {
       await page.getByRole("link", {name:"YouTube Music", exact:true}).click();
       const music = page.locator("#service-yt-music");
       await music.locator('[data-field="state"]').filter({hasText:"Работает"}).waitFor();
+      await music.getByRole("button", {name:"Войти по коду"}).click();
+      await music.getByText("DEMO-1234").waitFor();
+      assert.equal(await music.locator('[data-field="activation"] a').getAttribute("href"), "https://www.youtube.com/activate");
+      await music.getByRole("button", {name:"Отменить вход"}).click();
+      await music.locator('[data-field="code"]').waitFor({state:"hidden"});
       await music.getByLabel("Исполнитель или трек").fill("Вечерний джаз");
       await music.getByRole("button", {name:"Найти и включить"}).click();
       await music.locator('[data-field="track"]').filter({hasText:"Вечерний джаз"}).waitFor();
@@ -362,7 +375,7 @@ async function checkPlugins(page, output, binary, config) {
       await music.getByRole("button", {name:"Пауза"}).click();
       await music.locator('[data-field="player"]').filter({hasText:"Пауза"}).waitFor();
       await page.screenshot({path:path.join(output,"web-panel-yt-music.png"), animations:"disabled"});
-      await music.getByRole("button", {name:"Отключить управление"}).click();
+      await music.getByRole("button", {name:"Отключить службу"}).click();
       await music.locator('[data-field="state"]').filter({hasText:"Остановлена"}).waitFor();
       assert.deepEqual(commands, [{action:"play", query:"Вечерний джаз"}, {action:"pause"}]);
       await page.getByRole("link", {name:"Расширения", exact:true}).click();

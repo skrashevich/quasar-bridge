@@ -143,14 +143,14 @@ try {
   assert.equal(await dialog.getByText(/терминал|SSH|plugin-approval/).count(), 0);
   await fits();
   await click("Закрыть");
-  manifest.install_instructions = ytMusic.install_instructions;
+  manifest.install_instructions = ytMusic.install_instructions + "\nhttps://github.com/SPAWNRYS-ban/ytm-alice";
   const checkInstructions = async () => {
     const text = instructions.locator(".plugin-value");
     await text.waitFor();
-    assert.equal(await text.textContent(), ytMusic.install_instructions);
+    assert.equal(await text.textContent(), manifest.install_instructions);
     assert.match(await text.innerText(), /ytm-alice/);
     const link = instructions.getByRole("link");
-    assert.equal(await link.getAttribute("href"), "https://github.com/Artem-Babich/ytm-alice");
+    assert.equal(await link.getAttribute("href"), "https://github.com/SPAWNRYS-ban/ytm-alice");
     assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
     await fits();
   };

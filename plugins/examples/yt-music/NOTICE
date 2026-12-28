@@ -9,3 +9,9 @@ Adapted from Artem-Babich/quasar-bridge, internal/ytmusic (Apache-2.0).
 https://github.com/Artem-Babich/quasar-bridge/tree/00a27df9b50df1d36daba3ea32c8c71702a1531e/internal/ytmusic
 Changes include a loopback-only HTTP client, explicit plugin actions and
 text responses for Quasar Bridge command protocol v1.
+
+Station 2 bundle includes ytm-alice 0.7.8 (MIT, ytm-alice contributors)
+https://github.com/SPAWNRYS-ban/ytm-alice/tree/94f0b00c6f41502707c4013bb3e3b2d5ede089fa
+Changes: optional external voice handling via YTM_ALICE_VOICE=0.
+Original notices, licenses and credits for media components and dependencies
+are included under share/ytm-alice. The YAM installer is not used.

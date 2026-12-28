@@ -17,6 +17,13 @@ copy_plugin() {
     mkdir -- "$dest"
     if [ -f "$src/plugin.base.json" ]; then
         cp "$src"/*.go "$src/plugin.base.json" "$root/template/go/build.sh" "$root/template/go/.gitignore" "$dest/"
+        if [ -f "$src/bundle.json" ]; then
+            cp "$root/template/go/bundle.py" "$src/bundle.json" "$dest/"
+            for file in "$src/prepare.py" "$src"/*.patch; do
+                if [ -f "$file" ]; then cp "$file" "$dest/"; fi
+            done
+            if [ -d "$src/resources" ]; then cp -R "$src/resources" "$dest/"; fi
+        fi
         if [ "$3" = standalone ]; then
             mkdir -p "$dest/.github/workflows"
             cp "$root/template/go/release.yml" "$dest/.github/workflows/"

@@ -99,9 +99,7 @@ func (idx CatalogIndex) Validate() error {
 			return fmt.Errorf("invalid or conflicting catalog card %q", c.ID)
 		}
 		for i, target := range c.Targets {
-			switch target {
-			case "linux-amd64", "linux-arm64", "linux-armv7", "linux-sh":
-			default:
+			if !validTarget(target) {
 				return fmt.Errorf("invalid target for %s", c.ID)
 			}
 			if i > 0 && c.Targets[i-1] == target {

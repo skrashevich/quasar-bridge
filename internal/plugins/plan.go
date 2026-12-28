@@ -224,8 +224,8 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		if s.Catalog.Revoked(pkg.Artifact.SHA256) {
 			return nil, errRevoked
 		}
-		if p.FreeBytes >= 0 && p.FreeBytes < pkg.Artifact.Size+(2<<20) {
-			return nil, errors.New("Недостаточно свободного места.")
+		if err := pkg.Artifact.checkResources(p.FreeBytes); err != nil {
+			return nil, err
 		}
 	}
 	switch e.Operation {

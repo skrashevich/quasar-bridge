@@ -24,9 +24,11 @@ type track struct {
 }
 
 type state struct {
-	Status string  `json:"status"`
-	Queue  []track `json:"queue"`
-	Index  int     `json:"index"`
+	LoggedIn bool    `json:"logged_in"`
+	Announce bool    `json:"announce"`
+	Status   string  `json:"status"`
+	Queue    []track `json:"queue"`
+	Index    int     `json:"index"`
 }
 
 func (s state) current() (track, bool) {
@@ -49,7 +51,15 @@ func (e *panelError) Error() string {
 	return fmt.Sprintf("ytm-alice refused (%d)", e.status)
 }
 
+type login struct {
+	Status  string `json:"status"`
+	Code    string `json:"user_code"`
+	URL     string `json:"verification_url"`
+	Expires int64  `json:"expires_at"`
+}
 type panel struct {
+	owned  *managedPlayer
+	login  login
 	last   state
 	origin string
 	client http.Client
@@ -82,10 +92,11 @@ func (p *panel) send(ctx context.Context, cmd command) (state, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", p.origin)
 	req.Header.Set("X-Ytm-Client", "web")
-	return p.do(req)
+	return p.doCommand(req, cmd.Action)
 }
 
-func (p *panel) do(req *http.Request) (state, error) {
+func (p *panel) do(req *http.Request) (state, error) { return p.doCommand(req, "") }
+func (p *panel) doCommand(req *http.Request, action string) (state, error) {
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return state{}, err
@@ -97,12 +108,24 @@ func (p *panel) do(req *http.Request) (state, error) {
 		return state{}, errors.New("invalid ytm-alice reply size")
 	}
 	var r struct {
-		State *state `json:"state"`
-		Error string `json:"error"`
+		State *state    `json:"state"`
+		Login *login    `json:"tv_login"`
+		Auth  *struct{} `json:"auth"`
+		Error string    `json:"error"`
 	}
 	err = json.Unmarshal(data, &r)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || r.Error != "" {
 		return state{}, &panelError{resp.StatusCode, r.Error}
+	}
+	if err == nil && action == "auth-logout" && r.Auth != nil {
+		p.last.LoggedIn = false
+		return p.last, nil
+	}
+	if err == nil && r.Login != nil && (action == "auth-tv-start" || action == "auth-tv-status" || action == "auth-tv-cancel") {
+		p.login = *r.Login
+		if r.State == nil {
+			return p.last, nil
+		}
 	}
 	if err != nil || r.State == nil {
 		return state{}, errors.New("invalid ytm-alice reply")

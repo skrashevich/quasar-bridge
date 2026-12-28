@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run from anywhere. Pass a plugin directory or copy this file next to plugin.base.json.
 set -eu
+packer=$(CDPATH= cd "$(dirname "$0")" && pwd)/bundle.py
 cd "${1:-$(dirname "$0")}"
 id=$(python3 - <<'PY'
 import json, pathlib, re
@@ -40,3 +41,6 @@ for arch in ("arm64", "armv7", "amd64"):
     manifest["artifacts"][target] = dict(file=f.name, size=len(data), sha256=hashlib.sha256(data).hexdigest())
 pathlib.Path("dist/plugin.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
 PY
+if [ -f bundle.json ]; then
+    python3 "$packer"
+fi

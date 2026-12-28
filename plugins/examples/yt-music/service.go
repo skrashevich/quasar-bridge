@@ -15,7 +15,8 @@ type request struct {
 	Method string `json:"method"`
 	Text   string `json:"text"`
 	Config struct {
-		Port int `json:"port"`
+		Port int    `json:"port"`
+		Mode string `json:"player_mode"`
 	} `json:"config"`
 	Args struct {
 		Query  string `json:"query"`
@@ -35,6 +36,11 @@ type response struct {
 
 func serve(in io.Reader, out io.Writer) error {
 	var p *panel
+	defer func() {
+		if p != nil {
+			p.owned.stop()
+		}
+	}()
 	sc := bufio.NewScanner(in)
 	for sc.Scan() {
 		var req request
@@ -50,7 +56,13 @@ func serve(in io.Reader, out io.Writer) error {
 				res.Error = "Укажите порт плеера от 1 до 65535."
 				break
 			}
-			p = localPanel(req.Config.Port)
+			if p == nil {
+				p = localPanel(req.Config.Port)
+			}
+			if err := p.start(req.Config.Mode, req.Config.Port); err != nil {
+				res.Error = err.Error()
+				break
+			}
 			res.Status["state"] = "running"
 			res.Message = "Управление YouTube Music включено."
 		default:
@@ -75,6 +87,13 @@ func serve(in io.Reader, out io.Writer) error {
 
 func (p *panel) handle(req request) response {
 	res := response{Status: map[string]any{"state": "running", "connected": false}}
+	if p.owned != nil {
+		select {
+		case <-p.owned.done:
+			return response{Status: map[string]any{"state": "stopped"}, Error: "Встроенный плеер завершился. Запустите службу повторно."}
+		default:
+		}
+	}
 	method := req.Method
 	switch method {
 	case "status":
@@ -86,6 +105,25 @@ func (p *panel) handle(req request) response {
 			res.Message = failureText(err)
 			return res
 		}
+		if p.login.Status == "waiting" {
+			if _, err := p.send(ctx, command{Action: "auth-tv-status"}); err != nil {
+				res.Error = "Не удалось проверить вход."
+				return res
+			}
+		}
+	case "login", "cancel-login", "logout":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		action := map[string]string{"login": "auth-tv-start", "cancel-login": "auth-tv-cancel", "logout": "auth-logout"}[method]
+		if _, err := p.send(ctx, command{Action: action}); err != nil {
+			res.Error = "Плеер не смог выполнить запрос аккаунта. Проверьте интернет и повторите попытку."
+			return res
+		}
+		if method != "login" {
+			p.login = login{}
+		}
+		_, _ = p.current(ctx)
+		method = "status"
 	case "halt":
 		method = "stop"
 	case "media":
@@ -114,6 +152,26 @@ func (p *panel) handle(req request) response {
 		res.Message = msg
 	}
 	s := p.last
+	res.Status["engine"] = "Внешний ytm-alice"
+	if p.owned != nil {
+		res.Status["engine"] = "Встроенный ytm-alice"
+	}
+	res.Status["account"] = "Без входа"
+	if s.LoggedIn {
+		res.Status["account"] = "Вход выполнен"
+	}
+	waiting := p.login.Status == "waiting" && p.login.Expires > time.Now().Unix()
+	res.Status["logged_in"] = s.LoggedIn
+	res.Status["waiting"] = waiting
+	res.Status["can_login"] = !s.LoggedIn && !waiting
+	if waiting {
+		res.Status["code"] = p.login.Code
+		res.Status["activation"] = p.login.URL
+		res.Status["expires"] = p.login.Expires
+		res.Status["account"] = "Подтвердите вход по коду"
+	} else if p.login.Status == "failed" || p.login.Status == "waiting" {
+		res.Status["account"] = "Не удалось войти. Запросите новый код."
+	}
 	res.Status["connected"] = s.active()
 	res.Status["playback_state"] = s.Status
 	res.Status["capabilities"] = []string{"pause", "resume", "stop", "previous", "next", "restart"}

@@ -15,7 +15,17 @@ const plugins = (() => {
   };
   let loadNumber = 0, commandLoad = 0;
 
+  // Discovery and opening #plugins can run concurrently on a first visit.
+  // Share the request that issues the session cookie and matching CSRF token.
+  let firstInventory;
   function api(path, body) {
+    if (path === "installed" && !inventory && !body) {
+      if (!firstInventory) {
+        firstInventory = request("api/plugins/installed", {mode: "same-origin"}, 15000)
+          .finally(() => { firstInventory = undefined; });
+      }
+      return firstInventory;
+    }
     const options = { mode: "same-origin" };
     if (body) {
       options.method = "POST";
@@ -107,6 +117,17 @@ const plugins = (() => {
       note([target, artifact.file, bytes(artifact.size)].join(" · ")),
       note("По заявлению автора. " + network(manifest) + ". " +
         (manifest.uses.storage ? "Сохраняет данные на устройстве." : "Не сохраняет данные.")));
+    if (artifact.format) {
+      const tmp = artifact.storage === "compressed";
+      const memory = (artifact.min_memory || 0) + (tmp ? artifact.unpacked_size + 2 * 1024 * 1024 : 0);
+      const disk = artifact.size + (tmp ? 0 : artifact.unpacked_size) + 2 * 1024 * 1024;
+      const d = inventory.device || {};
+      info.append(element("strong", "", "Совместимость и место"),
+        note(["Совместимая сборка", d.model, d.gstreamer && "GStreamer " + d.gstreamer].filter(Boolean).join(" · ")),
+        note("Для установки с резервом нужно " + bytes(disk) + ". Доступно " + bytes(inventory.free_bytes) + "."),
+        note((tmp ? "Распаковка при запуске во временный каталог" : "Распаковка при установке") + " · " + bytes(artifact.unpacked_size)),
+        note("Оперативная память с учётом распаковки — от " + bytes(memory) + (d.memory > 0 ? ". Доступно " + bytes(d.memory) : "")));
+    }
     const card = catalogEntry(source);
     if (card && card.manifest_sha256 === pin.manifest_sha256 && (card.review || card.pr)) info.append(reviewNote(card));
     if (!source.catalog) {
@@ -325,7 +346,7 @@ const plugins = (() => {
     input.required = true;
     const editor = form(() => resolve({}, previous, () => localFiles(previous), Array.from(input.files)));
     editor.append(field("Файлы расширения", input),
-      note("Распакуйте архив и выберите вместе plugin.json и файлы программы. Bridge выберет файл для вашей колонки. Передача программы начнётся после подтверждения."),
+      note("Если скачали ZIP из GitHub Actions, распакуйте его. Выберите plugin.json и файлы из той же папки. Пакеты .tar.gz оставьте целыми. Bridge выберет файл для вашей колонки. Передача программы начнётся после подтверждения."),
       actions("Проверить расширение", previous ? () => manage(previous) : close));
     show("Установка из файлов", editor);
   }
@@ -941,9 +962,30 @@ const plugins = (() => {
       panel.fields.forEach((f, index) => {
         const value = Object.hasOwn(status, f.key) ? status[f.key] : undefined;
         const mapped = f.values && Object.hasOwn(f.values, String(value)) ? f.values[value] : undefined;
-        values[index].textContent = mapped ?? (value === undefined || typeof value === "object" ? "—" : String(value));
+        const node = values[index];
+        node.parentElement.hidden = !!f.when && status[f.when] !== true;
+        node.textContent = "—";
+        if (node.parentElement.hidden || value == null || typeof value === "object") return;
+        if (f.type === "link") {
+          try {
+            const url = new URL(String(value));
+            if (url.protocol !== "https:" || url.username || url.password || url.port || !f.hosts.includes(url.hostname)) return;
+            const link = element("a", "", url.hostname + url.pathname);
+            link.href = url.href;
+            link.target = "_blank";
+            link.rel = "noreferrer noopener";
+            node.replaceChildren(link);
+          } catch { /* Ignore malformed or unapproved destinations. */ }
+        } else if (f.type === "code") {
+          node.replaceChildren(element("code", "", String(value)));
+        } else if (f.type === "expires") {
+          const expiry = new Date(Number(value) * 1000);
+          if (Number.isFinite(expiry.getTime())) node.textContent = expiry > new Date() ? expiry.toLocaleTimeString() : "Срок истёк";
+        } else node.textContent = mapped ?? String(value);
       });
       panel.controls.forEach((c, index) => {
+        const container = buttons[index].closest("form") || buttons[index];
+        container.hidden = !!c.hide_unavailable && status[c.when] !== true;
         buttons[index].disabled = working || !status.state || (c.when && status[c.when] !== true)
           || (c.action === "start" && status.state !== "stopped") || (c.action === "stop" && status.state === "stopped");
       });

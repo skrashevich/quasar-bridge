@@ -23,15 +23,19 @@ type Panel struct {
 	Controls    []PanelControl `json:"controls"`
 }
 type PanelField struct {
+	Type   string            `json:"type,omitzero"`
+	When   string            `json:"when,omitzero"`
+	Hosts  []string          `json:"hosts,omitempty"`
 	Key    string            `json:"key"`
 	Label  string            `json:"label"`
 	Values map[string]string `json:"values,omitempty"`
 }
 type PanelControl struct {
-	Action    string         `json:"action"`
-	Label     string         `json:"label,omitempty"`
-	When      string         `json:"when,omitempty"`
-	Arguments map[string]any `json:"arguments,omitempty"`
+	HideUnavailable bool           `json:"hide_unavailable,omitzero"`
+	Action          string         `json:"action"`
+	Label           string         `json:"label,omitempty"`
+	When            string         `json:"when,omitempty"`
+	Arguments       map[string]any `json:"arguments,omitempty"`
 }
 
 func (p Parameter) schema() map[string]any {
@@ -184,6 +188,19 @@ func (m *Manifest) validateService() error {
 		if keys[f.Key] || !settingIDRE.MatchString(f.Key) || !label(f.Label, 80) || len(f.Values) > 16 {
 			return errors.New("invalid panel field")
 		}
+		if f.When != "" && !settingIDRE.MatchString(f.When) || f.Type != "" && f.Type != "code" && f.Type != "link" && f.Type != "expires" || (f.Type == "link") != (len(f.Hosts) > 0) || len(f.Hosts) > 8 || f.Type != "" && len(f.Values) > 0 {
+			return errors.New("invalid panel field presentation")
+		}
+		for _, host := range f.Hosts {
+			if len(host) > 253 || !strings.Contains(host, ".") || host != strings.ToLower(host) {
+				return errors.New("invalid link host")
+			}
+			for part := range strings.SplitSeq(host, ".") {
+				if !hostLabelRE.MatchString(part) {
+					return errors.New("invalid link host")
+				}
+			}
+		}
 		keys[f.Key] = true
 		for k, v := range f.Values {
 			if !label(k, 80) || !label(v, 80) {
@@ -193,7 +210,7 @@ func (m *Manifest) validateService() error {
 	}
 	for _, c := range p.Controls {
 		a, ok := m.Actions[c.Action]
-		if !ok || c.Label != "" && !label(c.Label, 80) || c.When != "" && !settingIDRE.MatchString(c.When) || c.Arguments != nil && !a.accepts(c.Arguments) {
+		if c.HideUnavailable && c.When == "" || !ok || c.Label != "" && !label(c.Label, 80) || c.When != "" && !settingIDRE.MatchString(c.When) || c.Arguments != nil && !a.accepts(c.Arguments) {
 			return errors.New("invalid panel control")
 		}
 	}
