@@ -15,8 +15,15 @@ import (
 	"sync"
 	"time"
 
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
 	"github.com/skrashevich/quasar-bridge/internal/localfile"
-	bundled "github.com/skrashevich/quasar-bridge/plugins"
+)
+
+const (
+	DefaultCatalogURL   = "https://raw.githubusercontent.com/" + pluginsRepository + "/plugin-catalog/catalog.json"
+	pluginsRepository   = "skrashevich/quasar-bridge-plugins"
+	pluginsRepositoryID = 1514731663
+	pluginsOwnerID      = 15078499
 )
 
 var bundledDirs = []string{"template/sh", "examples/counter", "examples/station-status"}
@@ -35,6 +42,8 @@ type Catalog struct {
 	initErr   error
 	mu        sync.RWMutex
 	index     CatalogIndex
+	offline   []Card
+	checked   time.Time
 	revoked   map[string]string
 }
 
@@ -83,13 +92,17 @@ func copyBundled(dir string, a Artifact, w io.Writer) error {
 }
 
 func NewCatalog(root string, gh *GitHub) *Catalog {
-	c := &Catalog{github: gh, url: os.Getenv("QUASAR_PLUGIN_CATALOG_URL")}
+	address, configured := os.LookupEnv("QUASAR_PLUGIN_CATALOG_URL")
+	if !configured || address == "https://raw.githubusercontent.com/skrashevich/quasar-bridge/plugin-catalog/catalog.json" {
+		address = DefaultCatalogURL
+	}
+	c := &Catalog{github: gh, url: address}
 	c.initErr = c.init(root)
 	return c
 }
 
 func (c *Catalog) init(root string) error {
-	if c.url == "" {
+	if c.url == "" || c.url == DefaultCatalogURL {
 		c.bundled = make(map[string]string)
 		for _, dir := range bundledDirs {
 			demo, err := bundledSource(dir)
@@ -101,8 +114,10 @@ func (c *Catalog) init(root string) error {
 				return fmt.Errorf("duplicate bundled plugin %s", id)
 			}
 			c.bundled[id] = dir
-			c.index.Entries = append(c.index.Entries, CardFor(demo))
+			c.offline = append(c.offline, CardFor(demo))
 		}
+	}
+	if c.url == "" {
 		return nil
 	}
 	u, err := url.Parse(c.url)
@@ -135,10 +150,46 @@ func (c *Catalog) publish(idx CatalogIndex) {
 	}
 }
 
+// Keep bundled scripts available offline. An official newer release replaces
+// the card, never the installed package or the bundled approval policy.
+func (c *Catalog) cards() []Card {
+	cards := slices.Clone(c.offline)
+	for _, entry := range c.index.Entries {
+		if _, exists := c.bundled[entry.ID]; !exists {
+			cards = append(cards, entry)
+			continue
+		}
+		if !officialSource(entry.Repository, entry.RepositoryID, entry.OwnerID) || !time.Now().Before(c.index.Expires) {
+			continue
+		}
+		for i, local := range c.offline {
+			if entry.ID == local.ID && newer(entry.Version, local.Version) {
+				cards[i] = entry
+			}
+		}
+	}
+	return cards
+}
+
+func officialSource(repo string, repositoryID, ownerID int64) bool {
+	return repo == pluginsRepository && repositoryID == pluginsRepositoryID && ownerID == pluginsOwnerID
+}
+
+func (c *Catalog) IsDefault() bool { return c.url == DefaultCatalogURL }
+
+// RefreshDue is a hint to the web panel. Opening the catalog shows the cache
+// first. CLI invocations and Bridge startup never initiate a catalog fetch.
+func (c *Catalog) RefreshDue() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.url != "" && c.initErr == nil && (time.Since(c.checked) >= 15*time.Minute ||
+		!time.Now().Before(c.index.Expires))
+}
+
 func (c *Catalog) List() []Card {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	entries := slices.Clone(c.index.Entries)
+	entries := c.cards()
 	for i := range entries {
 		entries[i].Targets = slices.Clone(entries[i].Targets)
 	}
@@ -154,7 +205,7 @@ func (c *Catalog) Status() string {
 	case c.url == "":
 		return "Встроенные расширения · без сети"
 	case c.index.Sequence == 0:
-		return "Обновите каталог для первой загрузки"
+		return "Каталог ещё не загружен"
 	}
 	date := c.index.Expires.UTC().Format(time.RFC3339)
 	if !time.Now().Before(c.index.Expires) {
@@ -215,6 +266,7 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 		if !reflect.DeepEqual(next, c.index) {
 			return errors.New("catalog changed without incrementing sequence")
 		}
+		c.checked = time.Now()
 		return nil
 	}
 	seen := make(map[string]bool, len(next.Revocations))
@@ -233,6 +285,7 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 		return err
 	}
 	c.publish(next)
+	c.checked = time.Now()
 	return nil
 }
 
@@ -240,11 +293,11 @@ func (c *Catalog) find(id string) (Card, error) {
 	if c.initErr != nil {
 		return Card{}, c.initErr
 	}
-	if c.url != "" && !time.Now().Before(c.index.Expires) {
-		return Card{}, errors.New("catalog missing or expired")
-	}
-	for _, entry := range c.index.Entries {
+	for _, entry := range c.cards() {
 		if entry.ID == id {
+			if entry.RepositoryID != 0 && !time.Now().Before(c.index.Expires) {
+				return Card{}, errors.New("catalog missing or expired")
+			}
 			return entry, nil
 		}
 	}
@@ -259,7 +312,7 @@ func (c *Catalog) Resolve(ctx context.Context, id string) (Source, error) {
 		return Source{}, err
 	}
 	var s Source
-	if dir, ok := c.bundled[id]; ok {
+	if dir, ok := c.bundled[id]; ok && card.RepositoryID == 0 {
 		s, err = bundledSource(dir)
 	} else {
 		s, err = c.github.ResolveRelease(ctx, card.Repository, card.Tag, card.ManifestSHA256)
@@ -301,7 +354,7 @@ func (c *Catalog) Download(ctx context.Context, s Source, w io.Writer) error {
 		return err
 	}
 	dir, ok := c.bundled[s.Manifest.ID]
-	if !ok {
+	if !ok || s.Pin.RepositoryID != 0 {
 		return c.github.Download(ctx, s, w)
 	}
 	if err := ctx.Err(); err != nil {

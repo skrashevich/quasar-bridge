@@ -7,33 +7,31 @@ import (
 	"io"
 	"path/filepath"
 
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
 	"github.com/skrashevich/quasar-bridge/internal/localfile"
-	bundled "github.com/skrashevich/quasar-bridge/plugins"
 )
 
-// Automatic migration can only use the project's own release, never a
-// configurable catalog or an arbitrary repository claiming the airplay ID.
-const (
-	bridgeRepository   = "skrashevich/quasar-bridge"
-	bridgeRepositoryID = 1433549623
-	bridgeOwnerID      = 15078499
-)
+// Migration uses one reviewed package independent of Bridge's own version.
+// Never use a custom catalog, the latest tag or a name-only repository match.
+const receiverTag = "airplay-v1.1.0"
+const receiverManifestSHA = "9d8fc6ca3ba0975f00173897a4eb2e979583bb6da89df9e6b2fdc6a55a7d2f65"
+
+func (s *Store) receiverRelease(ctx context.Context, digest string) (Package, error) {
+	src, err := s.GitHub.ResolveRelease(ctx, pluginsRepository, receiverTag, digest)
+	if err != nil {
+		return Package{}, err
+	}
+	if !officialSource(src.Pin.Repository, src.Pin.RepositoryID, src.Pin.OwnerID) || !isReceiver(src.Manifest) || src.Pin.Tag != receiverTag {
+		return Package{}, errors.New("неверный источник или версия службы AirPlay")
+	}
+	return Package{Source: src}, nil
+}
 
 func (s *Store) AirPlayPackage(ctx context.Context, version, source string) (Package, io.ReadCloser, error) {
 	invalid := errors.New("неверный источник или версия службы AirPlay")
 	if source == "release" {
-		tag := "v" + version
-		if version == "dev" {
-			tag = ""
-		}
-		src, err := s.GitHub.ResolveRelease(ctx, bridgeRepository, tag, "")
-		if err != nil {
-			return Package{}, nil, err
-		}
-		if src.Pin.RepositoryID != bridgeRepositoryID || src.Pin.OwnerID != bridgeOwnerID || !isReceiver(src.Manifest) || src.Pin.Tag != "v"+src.Manifest.Version {
-			return Package{}, nil, invalid
-		}
-		return Package{Source: src}, nil, nil
+		pkg, err := s.receiverRelease(ctx, receiverManifestSHA)
+		return pkg, nil, err
 	}
 	// Offline packages supply a manifest and native binary from the same
 	// verified installer archive. Never search user-writable data directories.
@@ -45,7 +43,7 @@ func (s *Store) AirPlayPackage(ctx context.Context, version, source string) (Pac
 	if err != nil {
 		return Package{}, nil, err
 	}
-	if !isReceiver(pkg.Manifest) || version != "dev" && pkg.Manifest.Version != version {
+	if !isReceiver(pkg.Manifest) || version != "dev" && pkg.Manifest.Version != version && digestOf(raw) != receiverManifestSHA {
 		return Package{}, nil, invalid
 	}
 	f, _, err := localfile.Open(filepath.Join(source, pkg.Artifact.File), localfile.NoFollow)

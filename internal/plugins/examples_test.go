@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
+
 	"encoding/json/v2"
 	"fmt"
 	"os"
@@ -38,7 +40,7 @@ func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 // All examples should work without editing the default routing rules.
 func TestGoExampleRoutes(t *testing.T) {
 	for _, path := range []string{"template/go", "examples/shopping-list", "examples/yt-music", "examples/soundcloud"} {
-		data, err := os.ReadFile(filepath.Join("../../plugins", path, "plugin.base.json"))
+		data, err := bundled.Examples.ReadFile(path + "/plugin.base.json")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +141,16 @@ func checkBuiltPlugin(dir string) error {
 }
 
 func TestCheckOffline(t *testing.T) {
-	path := filepath.Join("..", "..", "plugins", "template", "sh")
+	path := t.TempDir()
+	for _, file := range []string{"hello.sh", "plugin.json"} {
+		data, err := bundled.Scripts.ReadFile("template/sh/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(path, file), data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := checkBuiltPlugin(path); err != nil {
 		t.Fatal(err)
 	}

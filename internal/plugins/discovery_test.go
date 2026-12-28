@@ -258,3 +258,28 @@ func TestCollectionLegacyCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestMovedReleasesMatchOnlySpecifiedTagsAndOwner(t *testing.T) {
+	old := Pin{Repository: "skrashevich/quasar-bridge", RepositoryID: 1433549623, OwnerID: pluginsOwnerID, Tag: "yt-music-v1.0.0", ReleaseID: 500377572}
+	next := Pin{Repository: pluginsRepository, RepositoryID: pluginsRepositoryID, OwnerID: pluginsOwnerID, Tag: "yt-music-v1.1.0"}
+	if !sameSource(old, next) || sameSource(next, old) {
+		t.Fatal("wrong direction")
+	}
+	for _, change := range []func(*Pin){
+		func(p *Pin) { p.Tag = "yt-music-v1.0.1" },
+		func(p *Pin) { p.Path = "plugins/fork" },
+		func(p *Pin) { p.OwnerID++ },
+		func(p *Pin) { p.ReleaseID++ },
+		func(p *Pin) { p.RepositoryID++ },
+	} {
+		p := old
+		change(&p)
+		if sameSource(p, next) || p.updateOrigin() != p {
+			t.Fatal("accepted unrelated package", p)
+		}
+	}
+	next.Tag = "counter-v1.1.0"
+	if sameSource(old, next) {
+		t.Fatal("crossed streams")
+	}
+}

@@ -1,9 +1,0 @@
---- a/main.go
-+++ b/main.go
-@@ -864 +864,5 @@
--			q := normalize(ev.Text)
-+			// Bridge owns all voice commands. Keep only volume ducking during speech.
-+			if os.Getenv("YTM_ALICE_VOICE") == "0" {
-+				continue
-+			}
-+			q := normalize(ev.Text)

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
+	airplay "github.com/skrashevich/quasar-bridge-plugins/airplayrpc"
 )
 
 type airPlayConfig airplay.Config

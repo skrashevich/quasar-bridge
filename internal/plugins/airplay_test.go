@@ -18,15 +18,15 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 	copy(exe, "\x7fELF\x02\x01\x01")
 	exe[16], exe[18] = 2, 62
 	raw := receiverManifest(t, exe)
-	const base = "/repos/" + bridgeRepository
-	owner, repo := bridgeOwnerID, bridgeRepositoryID
+	const base = "/repos/" + pluginsRepository
+	owner, repo := pluginsOwnerID, pluginsRepositoryID
 	downloads := 0
 	s.GitHub.client.Transport = pluginTransport(func(r *http.Request) *http.Response {
 		switch r.URL.Path {
 		case base:
-			return ghResult(200, fmt.Sprintf(`{"id":%d,"owner":{"id":%d},"full_name":"skrashevich/quasar-bridge"}`, repo, owner))
-		case base + "/releases/tags/v1.1.0":
-			return ghResult(200, fmt.Sprintf(`{"id":12,"tag_name":"v1.1.0","assets":[
+			return ghResult(200, fmt.Sprintf(`{"id":%d,"owner":{"id":%d},"full_name":"skrashevich/quasar-bridge-plugins"}`, repo, owner))
+		case base + "/releases/tags/airplay-v1.1.0":
+			return ghResult(200, fmt.Sprintf(`{"id":12,"tag_name":"airplay-v1.1.0","assets":[
     {"id":13,"name":"plugin.json","state":"uploaded","size":%d},
     {"id":14,"name":"receiver","state":"uploaded","size":64}]}`, len(raw)))
 		case base + "/releases/assets/13":
@@ -39,20 +39,23 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 			return nil
 		}
 	})
-	pkg, reader, err := s.AirPlayPackage(t.Context(), "1.1.0", "release")
-	if err != nil || reader != nil || pkg.File || pkg.Catalog || pkg.Pin.Tag != "v1.1.0" {
+	if _, _, err := s.AirPlayPackage(t.Context(), "9.0.0", "release"); err == nil {
+		t.Fatal("accepted a different manifest")
+	}
+	pkg, err := s.receiverRelease(t.Context(), digestOf(raw))
+	if err != nil || pkg.File || pkg.Catalog || pkg.Pin.Tag != "airplay-v1.1.0" {
 		t.Fatal(err)
 	}
 	if _, err := s.Stage(t.Context(), pkg); err != nil {
 		t.Fatal(err)
 	}
 	owner++
-	if _, _, err := s.AirPlayPackage(t.Context(), "1.1.0", "release"); err == nil {
+	if _, err := s.receiverRelease(t.Context(), digestOf(raw)); err == nil {
 		t.Fatal("transferred repository accepted")
 	}
 	owner--
 	repo++
-	if _, _, err := s.AirPlayPackage(t.Context(), "1.1.0", "release"); err == nil {
+	if _, err := s.receiverRelease(t.Context(), digestOf(raw)); err == nil {
 		t.Fatal("replacement repository accepted")
 	}
 	if downloads != 1 {

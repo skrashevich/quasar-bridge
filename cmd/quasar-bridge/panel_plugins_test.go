@@ -1,6 +1,8 @@
 package main
 
 import (
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
+
 	"bytes"
 	"context"
 	"encoding/json/v2"
@@ -201,7 +203,7 @@ func TestPanelPlugins(t *testing.T) {
 
 	// Even a byte-for-byte copy of a bundled script requires approval when
 	// selected from files. It can be uploaded only once, by this session.
-	raw, err := os.ReadFile("../../plugins/examples/counter/plugin.json")
+	raw, err := bundled.Scripts.ReadFile("examples/counter/plugin.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +225,7 @@ func TestPanelPlugins(t *testing.T) {
 	req("resolve", data{"manifest": string(raw), "catalog_id": "counter"}, 400)
 	resolved := req("resolve", data{"manifest": string(raw)}, 200)
 	artifact := resolved["source"].(data)["artifact"].(data)
-	program, err := os.ReadFile("../../plugins/examples/counter/" + artifact["file"].(string))
+	program, err := bundled.Scripts.ReadFile("examples/counter/" + artifact["file"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}

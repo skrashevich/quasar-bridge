@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
 )
 
 func TestBundledPlugin(t *testing.T) {
@@ -256,5 +258,107 @@ func TestCatalogStrictJSON(t *testing.T) {
 		if _, err := openCatalog([]byte(input)); err == nil {
 			t.Fatalf("accepted %s", input)
 		}
+	}
+}
+
+func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
+	const key = "QUASAR_PLUGIN_CATALOG_URL"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	c := NewCatalog(root, nil)
+	if c.url != DefaultCatalogURL || !c.RefreshDue() || len(c.List()) != 3 {
+		t.Fatal("missing default catalog or offline fallback", c.Status())
+	}
+	local, err := c.Resolve(t.Context(), "bridge-hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := CardFor(local)
+	card.Repository, card.RepositoryID, card.OwnerID = pluginsRepository, pluginsRepositoryID, pluginsOwnerID
+	card.ReleaseID, card.Tag = 1, "bridge-hello-v1.0.0"
+	extra := card
+	extra.ID, extra.Tag, extra.ReleaseID = "yt-music", "yt-music-v1.0.0", 2
+	idx := CatalogIndex{Schema: 1, Sequence: 1, Expires: time.Now().Add(time.Hour),
+		Entries: []Card{card, extra}, Revocations: []Revocation{}}
+	c.client.Transport = pluginTransport(func(r *http.Request) *http.Response {
+		if r.URL.String() != DefaultCatalogURL || r.Method != http.MethodGet {
+			t.Fatal("unexpected request", r.URL)
+		}
+		data, err := json.Marshal(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ghResult(200, string(data))
+	})
+	if err := c.Refresh(t.Context()); err != nil || c.RefreshDue() {
+		t.Fatal(err, c.Status())
+	}
+	if cards := c.List(); len(cards) != 4 || cards[0].RepositoryID != 0 || cards[3].ID != extra.ID {
+		t.Fatal("duplicate local card or missing remote entry", cards)
+	}
+	if err := c.Download(t.Context(), local, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	cached := NewCatalog(root, nil)
+	cached.client.Transport = pluginTransport(func(*http.Request) *http.Response { return ghResult(503, "") })
+	if cached.Refresh(t.Context()) == nil || len(cached.List()) != 4 || cached.Check(local) != nil {
+		t.Fatal("lost cache or local fallback on refresh failure")
+	}
+	store := testStore(t)
+	store.Catalog = c
+	current := Package{Source: local, Catalog: true}
+	plan := examplePlan(t, store, current)
+	stage, err := store.Stage(t.Context(), current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(plan, stage); err != nil {
+		t.Fatal(err)
+	}
+	remote := local
+	remote.Raw = bytes.Replace(local.Raw, []byte("1.0.0"), []byte("1.1.0"), 1)
+	remote.Manifest, err = ParseManifest(remote.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.Pin = Pin{Repository: pluginsRepository, RepositoryID: pluginsRepositoryID, OwnerID: pluginsOwnerID,
+		Tag: "bridge-hello-v1.1.0", ReleaseID: 3, AssetID: 4, ManifestSHA256: digestOf(remote.Raw)}
+	c.github = &catalogFixture{remote}
+	idx.Entries[0] = CardFor(remote)
+	idx.Entries[0].OwnerID++
+	idx.Sequence++
+	idx.Entries = idx.Entries[:1]
+	if err := c.Refresh(t.Context()); err != nil || c.Check(local) != nil {
+		t.Fatal("another owner shadowed a bundled ID", err)
+	}
+	idx.Entries[0].OwnerID--
+	idx.Sequence++
+	if err := c.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := c.Resolve(t.Context(), local.Manifest.ID)
+	if err != nil || next.Pin != remote.Pin || c.Check(local) == nil {
+		t.Fatal("incorrect remote selection or stale plan accepted", err)
+	}
+	pkg := Package{Source: next, Catalog: true}
+	if c.IsBundled(pkg) {
+		t.Fatal("remote upgrade bypassed confirmation")
+	}
+	edit := Edit{Operation: "update", ID: local.Manifest.ID, Generation: store.State().Generation, Bindings: plan.Item.Bindings}
+	upgrade, err := store.Plan(bridge.DefaultRoutingConfig(), edit, pkg)
+	if err != nil || upgrade.Item.Previous == nil || upgrade.Item.Instance != plan.Item.Instance {
+		t.Fatal("could not update bundled plugin in place", err)
+	}
+	c.index.Expires = time.Now().Add(-time.Minute)
+	if c.Check(local) != nil || c.Check(remote) == nil || !c.RefreshDue() {
+		t.Fatal("expired catalog did not fall back to the bundled release")
+	}
+	t.Setenv(key, "")
+	offline := NewCatalog(root, nil)
+	if offline.RefreshDue() || offline.url != "" || len(offline.List()) != 3 {
+		t.Fatal("explicit offline configuration ignored")
 	}
 }

@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
+
 	"bytes"
 	"encoding/json/v2"
 	"os"
@@ -14,7 +16,7 @@ import (
 
 func receiverManifest(t *testing.T, binary []byte) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("../../plugins/airplay/plugin.base.json")
+	raw, err := bundled.Examples.ReadFile("airplay/plugin.base.json")
 	if err != nil {
 		t.Fatal(err)
 	}

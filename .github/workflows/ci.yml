@@ -38,39 +38,6 @@ jobs:
       - run: python3 scripts/check-public-tree.py
       - run: go test -race ./... -count=1 -timeout=60s
       - run: go vet ./...
-      - name: Build and validate standalone plugin examples
-        run: |
-          for example in sh go counter station-status shopping-list yt-music soundcloud stopwatch; do
-            dir="$RUNNER_TEMP/plugin-$example"
-            sh plugins/export.sh "$example" "$dir"
-            if [ -f "$dir/build.sh" ]; then
-              # The Bridge release tag is independent of the plugin version.
-              (cd "$dir" && go test ./*.go && GITHUB_REF_TYPE= sh build.sh)
-              dir="$dir/dist"
-            fi
-            QUASAR_TEST_PLUGIN_DIR="$dir" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
-          done
-      - name: Keep the installable YouTube Music plugin
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: plugin-yt-music
-          path: ${{ runner.temp }}/plugin-yt-music/dist/*
-          if-no-files-found: error
-      - name: Keep the installable SoundCloud plugin
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: plugin-soundcloud
-          path: ${{ runner.temp }}/plugin-soundcloud/dist/*
-          if-no-files-found: error
-      - name: Build two independent plugins from one repository
-        run: |
-          dir="$RUNNER_TEMP/plugin-collection"
-          sh plugins/export.sh collection "$dir"
-          for tag in counter-v1.0.0 yt-music-v1.1.0; do
-            id=$(echo "$tag" | sed 's/-v[0-9.]*$//')
-            GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$tag" python3 "$dir/build.py"
-            QUASAR_TEST_PLUGIN_DIR="$dir/dist/$id" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
-          done
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge
       - name: Keep receiver and codecs out of Bridge
         run: |
@@ -145,22 +112,6 @@ jobs:
           else
             python3 scripts/build-speaker-package.py --arch "$PACKAGE_ARCH" --upx
           fi
-      - name: Build and check the standalone AirPlay plugin
-        if: matrix.arch == 'arm64'
-        run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            python3 scripts/build-airplay-plugin.py --upx --tag "$GITHUB_REF_NAME"
-          else
-            python3 scripts/build-airplay-plugin.py --upx
-          fi
-      - name: Keep the optional receiver separate from the speaker archives
-        if: matrix.arch == 'arm64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: speaker-release-airplay
-          path: dist/airplay/*
-          if-no-files-found: error
-          retention-days: 7
       - name: Keep speaker release assets
         if: inputs.upload-speaker
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

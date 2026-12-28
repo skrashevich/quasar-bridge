@@ -121,9 +121,42 @@ func (g *GitHub) treeChoices(ctx context.Context, repo string) ([]GitHubChoice, 
 }
 
 // Update keeps the directory or release namespace from the installed pin.
-// The original commit/tag is replaced, never the owner, repository or ID.
+// Only the eight releases actually moved by the maintainer may cross the
+// repository boundary. A fork, tree install or later tag is never remapped.
+func (p Pin) MigratedRelease() bool {
+	if p.Repository != "skrashevich/quasar-bridge" || p.RepositoryID != 1433549623 || p.OwnerID != pluginsOwnerID || p.Commit != "" || p.Path != "" {
+		return false
+	}
+	switch p.Tag {
+	case "yt-music-v1.0.0":
+		return p.ReleaseID == 500377572
+	case "stopwatch-v1.0.0":
+		return p.ReleaseID == 500377869
+	case "station-status-v1.0.0":
+		return p.ReleaseID == 500378128
+	case "shopping-list-v1.0.0":
+		return p.ReleaseID == 500377756
+	case "counter-v1.0.0":
+		return p.ReleaseID == 500378078
+	case "count-question-v1.0.0":
+		return p.ReleaseID == 500377919
+	case "bridge-hello-v1.0.0":
+		return p.ReleaseID == 500378020
+	case "airplay-v1.1.0":
+		return p.ReleaseID == 500377429
+	}
+	return false
+}
+
+func (p Pin) updateOrigin() Pin {
+	if p.MigratedRelease() {
+		p.Repository, p.RepositoryID = pluginsRepository, pluginsRepositoryID
+	}
+	return p
+}
+
 func (g *GitHub) Update(ctx context.Context, installed Source) (Source, error) {
-	p := installed.Pin
+	p := installed.Pin.updateOrigin()
 	if _, err := g.repository(ctx, p); err != nil {
 		return Source{}, err
 	}
@@ -161,6 +194,9 @@ func (g *GitHub) Update(ctx context.Context, installed Source) (Source, error) {
 }
 
 func sameSource(old, next Pin) bool {
+	if old.MigratedRelease() && officialSource(next.Repository, next.RepositoryID, next.OwnerID) {
+		old = old.updateOrigin()
+	}
 	if old.OwnerID != next.OwnerID || old.RepositoryID != next.RepositoryID || !strings.EqualFold(old.Repository, next.Repository) || old.Path != next.Path {
 		return false
 	}

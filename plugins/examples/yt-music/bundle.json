@@ -1,8 +1,0 @@
-{
-  "linux-arm64@yandexstation_2": {
-    "storage": "compressed",
-    "min_memory": 67108864,
-    "audio": "alsa",
-    "gstreamer": "any"
-  }
-}

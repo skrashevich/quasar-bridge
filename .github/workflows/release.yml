@@ -58,16 +58,14 @@ jobs:
           fi
           # A failed upload leaves a draft that a rerun can complete.
           gh release upload "$RELEASE_TAG" --clobber \
-            ./install.sh ./plugin.json ./airplay-linux-arm64 ./airplay-linux-armv7 \
+            ./install.sh \
             ./quasar-bridge-source.tar.gz ./quasar-bridge-source.tar.gz.sha256 \
             ./quasar-bridge-linux-arm64.tar.gz ./quasar-bridge-linux-arm64.tar.gz.sha256 \
             ./quasar-bridge-linux-armv7.tar.gz ./quasar-bridge-linux-armv7.tar.gz.sha256
           downloaded=$(mktemp -d)
           gh release download "$RELEASE_TAG" --dir "$downloaded" \
-            --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' --pattern install.sh --pattern plugin.json --pattern 'airplay-linux-*'
-          for file in install.sh plugin.json airplay-linux-arm64 airplay-linux-armv7; do
-            cmp "$file" "$downloaded/$file"
-          done
+            --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' --pattern install.sh
+          cmp install.sh "$downloaded/install.sh"
           for arch in arm64 armv7; do
             package="quasar-bridge-linux-$arch.tar.gz"
             cmp "$package" "$downloaded/$package"

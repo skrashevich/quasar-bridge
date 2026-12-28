@@ -240,7 +240,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		p.next.Installed = append(p.next.Installed, i)
 	case "update":
 		old := i.Package
-		if (old.Manifest.Service == "") != (pkg.Manifest.Service == "") || old.File != pkg.File || old.Catalog != pkg.Catalog || !sameSource(old.Pin, pkg.Pin) {
+		fromBundle := s.Catalog.IsBundled(old) && pkg.Catalog && s.Catalog.IsDefault() &&
+			officialSource(pkg.Pin.Repository, pkg.Pin.RepositoryID, pkg.Pin.OwnerID)
+		if (old.Manifest.Service == "") != (pkg.Manifest.Service == "") || old.File != pkg.File || old.Catalog != pkg.Catalog || !(sameSource(old.Pin, pkg.Pin) || fromBundle) {
 			return nil, errors.New("Изменился источник, папка, формат тега или владелец расширения.")
 		}
 		if !newer(pkg.Manifest.Version, old.Manifest.Version) {

@@ -9,7 +9,7 @@ import (
 	"math"
 	"time"
 
-	rpc "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
+	rpc "github.com/skrashevich/quasar-bridge-plugins/airplayrpc"
 	"github.com/skrashevich/quasar-bridge/internal/plugins"
 )
 

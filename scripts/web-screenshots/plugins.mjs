@@ -3,10 +3,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { examplesRoot } from "./examples.mjs";
 
 const assets = new URL("../../cmd/quasar-bridge/", import.meta.url);
-const manifest = JSON.parse(await readFile(new URL("../../plugins/template/sh/plugin.json", import.meta.url)));
-const ytMusic = JSON.parse(await readFile(new URL("../../plugins/examples/yt-music/plugin.base.json", import.meta.url)));
+const manifest = JSON.parse(await readFile(new URL("template/sh/plugin.json", examplesRoot)));
+const ytMusic = JSON.parse(await readFile(new URL("examples/yt-music/plugin.base.json", examplesRoot)));
 manifest.context = true;
 manifest.settings = {
   token: {type:"secret", label:"Ключ сервиса"},
@@ -26,7 +27,7 @@ let lastEdit, plan, challenge, applied, confirmed, polls = 0, cancels = 0;
 const collection = "acme/collection";
 const base = "https://github.com/" + collection;
 const commit = "b".repeat(40);
-let selected, updated;
+let selected, updated, refreshes = 0;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({viewport:{width:375, height:720}, colorScheme:"dark"});
@@ -47,7 +48,11 @@ try {
       case "api/status": return reply({});
       case "api/config": return reply({settings:[]});
       case "api/plugins/installed": return reply(inventory);
-      case "api/plugins/catalog": return reply(catalog);
+      case "api/plugins/catalog": return reply({...catalog, refresh_due: refreshes === 0});
+      case "api/plugins/refresh": {
+        refreshes++;
+        return reply({...catalog, entries: [...catalog.entries, {...ytMusic, repository: collection, targets:["linux-arm64"]}]});
+      }
       case "api/plugins/resolve":
         if (body.repository === collection) {
           const choices = ["counter", "bridge-hello"].map(id => body.tree
@@ -107,6 +112,12 @@ try {
   const fits = async () => assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await page.goto("http://localhost:18443/diagnostics/#plugins");
   await page.getByText(/Сборка проверена .* PR №77/).waitFor();
+  const youtube = page.locator("#plugin-cards article").filter({hasText: ytMusic.name});
+  await youtube.getByRole("button", {name:"Подробнее"}).waitFor();
+  assert.equal(refreshes, 1);
+  assert.equal(await page.locator("#plugin-cards article").count(), 2);
+  assert.equal(await page.getByRole("link", {name:"AirPlay", exact:true}).count(), 0);
+  await page.locator("#plugin-search").fill("bridge-hello");
   for (const tree of [false, true]) {
     await click("Добавить из GitHub");
     await dialog.getByLabel("Публичный репозиторий").fill(collection);

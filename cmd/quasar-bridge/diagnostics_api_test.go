@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	airplay "github.com/skrashevich/quasar-bridge/internal/airplayrpc"
+	airplay "github.com/skrashevich/quasar-bridge-plugins/airplayrpc"
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"

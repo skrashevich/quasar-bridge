@@ -25,7 +25,6 @@
       <a href="#account" class="nav-link"><span aria-hidden="true">◎</span> ChatGPT</a>
       <a href="#settings" class="nav-link"><span aria-hidden="true">≡</span> Настройки <span id="nav-dirty" class="nav-count" hidden></span></a>
       <a href="#query" class="nav-link"><span aria-hidden="true">↗</span> Чат</a>
-      <a href="#airplay" class="nav-link"><span aria-hidden="true">♫</span> AirPlay</a>
       <a href="#history" class="nav-link"><span aria-hidden="true">◷</span> История</a>
       <a href="#logs" class="nav-link"><span aria-hidden="true">▤</span> Журнал событий</a>
     </nav>
@@ -201,7 +200,7 @@
       <p id="config-message" class="notice" role="status" hidden></p><p id="config-summary" class="muted small">Загружаем каталог настроек…</p>
       <form id="settings-form" novalidate><div id="settings-fields"></div><div class="save-bar"><div><strong id="dirty-summary">Нет несохранённых изменений</strong><span id="pending-summary" class="muted small"></span></div><div class="actions"><button id="discard-config" type="button" class="quiet" disabled>Отменить правки</button><button id="save-config" type="submit" class="primary" disabled>Сохранить в файл</button></div></div></form>
       <section class="apply-section" aria-labelledby="apply-title"><div><h3 id="apply-title">Применение настроек</h3><p id="apply-help" class="muted">После сохранения здесь появится способ применения.</p></div><div class="actions"><button id="reload-config" type="button" disabled>Применить без перезапуска</button><button id="restart-config" type="button" disabled>Перезапустить Bridge…</button></div></section>
-      <div id="restart-confirmation" class="confirmation" hidden><div><strong>Перезапустить Bridge сейчас?</strong><p>Текущие запросы и AirPlay прервутся. Панель попробует подключиться к новому процессу автоматически.</p></div><div class="actions"><button id="cancel-restart" type="button">Отмена</button><button id="confirm-restart" type="button" class="danger">Перезапустить</button></div></div>
+      <div id="restart-confirmation" class="confirmation" hidden><div><strong>Перезапустить Bridge сейчас?</strong><p>Текущие запросы и работа расширений прервутся. Панель попробует подключиться к новому процессу автоматически.</p></div><div class="actions"><button id="cancel-restart" type="button">Отмена</button><button id="confirm-restart" type="button" class="danger">Перезапустить</button></div></div>
     </section>
     <section id="query" class="page" aria-labelledby="query-title" hidden>
       <h2 id="query-title" class="visually-hidden">Чат с колонкой</h2>
@@ -217,14 +216,6 @@
       <p id="execute-help" class="chat-footnote">Ответы приходят без озвучивания. Воспроизведение имитируется. Внешние команды, команды умного дома и изменения настроек выполняются.</p>
       <details id="query-diagnostics" class="surface technical-details query-diagnostics"><summary>Проверка маршрутизации</summary><p class="muted small">Введите фразу в поле чата и проверьте, кто её обработает. Эти проверки не отправляют сообщение и не выполняют команду.</p><div class="query-actions"><button id="decide-query" type="button">Проверить маршрут</button><button id="preview-query" type="button">Сравнить правила</button></div><p id="query-message" class="notice" role="status" hidden></p><div id="route-result" class="route-result" hidden></div><section id="decision-section" aria-labelledby="decision-title" hidden><div class="section-heading"><h3 id="decision-title">Выбранный маршрут</h3><span id="decision-meta" class="muted small"></span></div><p id="decision-route" class="route-name"></p><p id="decision-source" class="route-explanation"></p><details class="raw-state"><summary>Результат в JSON</summary><pre id="decision-json" tabindex="0" aria-label="Результат проверки маршрута в JSON"></pre></details></section></details>
     </section>
-    <section id="airplay" data-service-slot="airplay" class="page" aria-labelledby="airplay-title" hidden>
-      <h2 id="airplay-title" class="visually-hidden">Управление AirPlay</h2>
-      <section id="airplay-install" class="surface" hidden>
-        <h3>Расширение AirPlay</h3>
-        <p>Чтобы принимать звук с телефона или компьютера, установите или включите расширение AirPlay. Приёмник запускается только по команде.</p>
-        <button id="airplay-plugins" type="button" class="primary">Открыть AirPlay в расширениях</button>
-      </section>
-    </section>
     <section id="history" class="page" aria-labelledby="history-title" hidden>
       <h2 id="history-title" class="visually-hidden">История диалогов</h2>
       <button type="button" id="history-filter-toggle" aria-expanded="false" aria-controls="history-form">Поиск и фильтры</button>
@@ -238,7 +229,7 @@
     <section id="logs" class="page" aria-labelledby="log-title" hidden>
       <div class="section-heading"><div><h2 id="log-title">Журнал событий</h2><p class="muted small">Нажмите на строку с треугольником, чтобы увидеть поля пакета. Расшифровка доступна только в панели.</p></div><div class="actions"><button id="pause" type="button" aria-pressed="false">Приостановить обновление</button><a class="button primary" href="download" download>Скачать журнал (.txt)</a></div></div>
       <div class="log-tools"><label class="search-field"><span class="visually-hidden">Поиск в журнале</span><input id="log-search" type="search" placeholder="Найти событие, ошибку или запрос"></label><label class="level-field">Уровень<select id="log-level"><option value="">Все события</option><option value="DEBUG">Отладка</option><option value="INFO">Информация</option><option value="WARN">Предупреждения</option><option value="ERROR">Ошибки</option></select></label></div>
-      <p id="connection" class="muted small" role="status">Журнал загрузится при открытии раздела.</p><div id="log" role="region" tabindex="0" aria-label="Журнал событий Quasar Bridge"><div id="log-empty">Загружаем журнал…</div></div><p id="limit" class="muted small">Доступны события с запуска Bridge, до 1 МиБ. Файл содержит журнал, версию и текущее состояние AirPlay.</p><p class="muted small">Для разбора проблемы приложите файл к issue и укажите модель колонки, приложение и версию системы отправителя.</p>
+      <p id="connection" class="muted small" role="status">Журнал загрузится при открытии раздела.</p><div id="log" role="region" tabindex="0" aria-label="Журнал событий Quasar Bridge"><div id="log-empty">Загружаем журнал…</div></div><p id="limit" class="muted small">Доступны события с запуска Bridge, до 1 МиБ. Файл содержит журнал и сведения о работе Bridge.</p><p class="muted small">Для разбора проблемы приложите файл к issue и укажите модель колонки, приложение и версию системы отправителя.</p>
     </section>
     <footer>Quasar Bridge <span aria-hidden="true">/</span> <span id="last-updated">Ожидаем состояние колонки</span></footer>
   </main>

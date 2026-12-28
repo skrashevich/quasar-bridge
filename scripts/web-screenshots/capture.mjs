@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
+import { examplesRoot } from "./examples.mjs";
 import { declineAccountLogin } from "./account.mjs";
 
 const HOST = "127.0.0.1";
@@ -193,10 +194,8 @@ async function checkPlugins(page, output, binary, config) {
     await dialog.getByRole("button", {name: operation, exact: true}).click();
     await click("Готово");
   };
-  await page.getByRole("link", { name: "AirPlay", exact:true }).click();
-  await page.locator("#airplay-plugins").click();
-  await page.getByRole("button", {name: "Установить из GitHub", exact: true}).waitFor();
-  await page.locator("#plugin-search").fill("");
+  await page.getByRole("link", {name: "Расширения", exact:true}).click();
+  assert.equal(await page.getByRole("link", {name: "AirPlay", exact:true}).count(), 0);
   const cards = page.locator("#plugin-cards article");
   await cards.filter({hasText: "builtin/counter"}).waitFor();
   await cards.filter({hasText: "builtin/station-status"}).waitFor();
@@ -248,7 +247,7 @@ async function checkPlugins(page, output, binary, config) {
   if (process.getuid?.() !== 0) {
     await click("Установить из файлов");
     const files = ["plugin.json", "hello.sh"].map(name =>
-      fileURLToPath(new URL("../../plugins/template/sh/" + name, import.meta.url)));
+      fileURLToPath(new URL("template/sh/" + name, examplesRoot)));
     await dialog.locator("input[type=file]").setInputFiles(files);
     await click("Проверить расширение");
     await click("Проверить перед установкой");
@@ -260,7 +259,7 @@ async function checkPlugins(page, output, binary, config) {
 
     await click("Установить из файлов");
     const stopwatch = ["plugin.json", "stopwatch.sh"].map(name =>
-      fileURLToPath(new URL("../../plugins/examples/stopwatch/" + name, import.meta.url)));
+      fileURLToPath(new URL("examples/stopwatch/" + name, examplesRoot)));
     await dialog.locator("input[type=file]").setInputFiles(stopwatch);
     await click("Проверить расширение");
     await dialog.getByRole("heading", {name:"Инструменты модели"}).waitFor();
@@ -295,10 +294,10 @@ async function checkPlugins(page, output, binary, config) {
 
     // Exercise the real service binaries on the desktop host via a sh launcher.
     async function uploadExample(id) {
-      const source = new URL("../../plugins/examples/" + id + "/", import.meta.url);
+      const source = new URL("examples/" + id + "/", examplesRoot);
       const manifest = JSON.parse(await readFile(new URL("plugin.base.json", source)));
       const executable = path.join(path.dirname(config), id);
-      execFileSync("go", ["build", "-o", executable, "."], {cwd:source});
+      execFileSync("go", ["build", "-o", executable, "github.com/skrashevich/quasar-bridge-plugins/plugins/examples/" + id]);
       const launcher = Buffer.from("#!/bin/sh\nexec '" + executable.replaceAll("'", "'\\''") + "'\n");
       manifest.artifacts = {"linux-sh":{file:"launch.sh", size:launcher.length, sha256:createHash("sha256").update(launcher).digest("hex")}};
       await click("Установить из файлов");
@@ -387,7 +386,7 @@ async function checkPlugins(page, output, binary, config) {
     }
 
     // Exercise the real AirPlay manifest without opening a receiver on the test host.
-    const manifest = JSON.parse(await readFile(new URL("../../plugins/airplay/plugin.base.json", import.meta.url)));
+    const manifest = JSON.parse(await readFile(new URL("airplay/plugin.base.json", examplesRoot)));
     const program = Buffer.from(`#!/bin/sh
 while IFS= read -r input; do
   case "$input" in
@@ -406,7 +405,7 @@ done
     await click("Проверить перед установкой");
     await approve("Установить", true);
     await page.getByRole("link", {name:"AirPlay", exact:true}).click();
-    const player = page.locator("#airplay");
+    const player = page.locator("#service-airplay");
     await player.getByRole("button", {name:"Включить AirPlay"}).click();
     await player.locator('[data-field="connected"]').filter({hasText:/^Подключён$/}).waitFor();
     await player.getByLabel("Громкость, %").fill("40");

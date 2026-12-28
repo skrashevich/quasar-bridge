@@ -40,7 +40,7 @@ func TestGitHubRejectsUnsupportedCoordinates(t *testing.T) {
 }
 
 func TestGitHubReleasePinAndVerification(t *testing.T) {
-	g := NewGitHub()
+	g := NewCatalogGitHub("ci-only")
 	manifest := exampleManifest()
 	release := fmt.Sprintf(`{"id":9,"tag_name":"v1.2.0","assets":[
         {"id":10,"state":"uploaded","name":"plugin.json","size":%d,"digest":"sha256:%x"},
@@ -57,6 +57,9 @@ func TestGitHubReleasePinAndVerification(t *testing.T) {
 			}
 			downloads++
 			return ghResult(200, content)
+		}
+		if r.Header.Get("Authorization") != "Bearer ci-only" {
+			t.Fatal("missing catalog builder credentials")
 		}
 		if r.URL.Host != "api.github.com" || r.URL.Scheme != "https" {
 			t.Fatal("unexpected host")

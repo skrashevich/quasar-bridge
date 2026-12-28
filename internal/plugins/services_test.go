@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
+
 	"context"
 	"encoding/json/v2"
 	"os"
@@ -41,7 +43,7 @@ func serviceEdit(t *testing.T, s *Store, e Edit, pkg Package, body string) *Plan
 
 func serviceFixture(t *testing.T, template, program string, modify func(*Manifest)) Package {
 	t.Helper()
-	data, err := os.ReadFile("../../plugins/" + template)
+	data, err := bundled.Examples.ReadFile(template)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +80,11 @@ echo EOF >>requests
 func TestServicesShareProcessAcrossVoiceToolsAndPanel(t *testing.T) {
 	s := testStore(t)
 	defer s.CloseServices()
-	script, err := os.ReadFile("../../plugins/examples/stopwatch/stopwatch.sh")
+	script, err := bundled.Examples.ReadFile("examples/stopwatch/stopwatch.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile("../../plugins/examples/stopwatch/plugin.json")
+	raw, err := bundled.Examples.ReadFile("examples/stopwatch/plugin.json")
 	if err != nil {
 		t.Fatal(err)
 	}

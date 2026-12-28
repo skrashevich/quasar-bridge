@@ -37,32 +37,21 @@ def build(output=None, tag=None):
         (source / "REBUILD.md").write_text(f"""# Rebuilding Quasar Bridge {version}
 
 Use the Go toolchain version recorded in go.mod. All linked Go dependency
-sources, including LGPL-3.0 go-aac, are in vendor/. You may modify them and
+sources are in vendor/. You may modify them and
 relink a replacement executable. No module download is needed for the build:
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=vendor -trimpath -ldflags '-s -w -X github.com/skrashevich/quasar-bridge/internal/update.Version={version}' -o quasar-bridge-arm64 ./cmd/quasar-bridge
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -mod=vendor -trimpath -ldflags '-s -w -X github.com/skrashevich/quasar-bridge/internal/update.Version={version}' -o quasar-bridge-armv7 ./cmd/quasar-bridge
-GOFLAGS=-mod=vendor python3 scripts/build-airplay-plugin.py{' --tag ' + tag if tag else ''}
 ```
 
 Go's own toolchain and system libraries are available from https://go.dev/dl/.
-The first two commands build Bridge. Stop Bridge before replacing the executable
+The commands build Bridge. Stop Bridge before replacing the executable
 in app/bin/quasar-bridge. For a complete speaker archive use
 python3 scripts/build-speaker-package.py --arch arm64 (or armv7).
 
-The final command separately builds the optional AirPlay plugin for both ABIs.
-To modify its AAC decoder edit vendor/github.com/skrashevich/go-aac/ first.
-The station-airplay tool in vendor/ appends the PCM players to each receiver.
-It extracts the selected, hash-verified module to its private cache on demand.
-The speaker's ALSA library is not bundled. Install the files in dist/airplay
-via the Extensions panel. A replacement installation can use a new version
-tag or follow removal of the old plugin. Pairing state and configuration are
-separate. No signing key is required. See docs/plugins.md.
-
 For a fully offline build set GOPROXY=off GOSUMDB=off GOFLAGS=-mod=vendor and
-use the installed Go toolchain version recorded in go.mod. This also applies
-to the PCM helper builds.
+use the installed Go toolchain version recorded in go.mod.
 
 License texts are in LICENSE, THIRD_PARTY_NOTICES and docs/licenses/;
 dependency-specific notices are retained in vendor/.

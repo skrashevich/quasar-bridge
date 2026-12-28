@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
+
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -141,7 +143,7 @@ func TestBundleService(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			data, err := os.ReadFile("../../plugins/examples/yt-music/plugin.base.json")
+			data, err := bundled.Examples.ReadFile("examples/yt-music/plugin.base.json")
 			if err != nil {
 				t.Fatal(err)
 			}
