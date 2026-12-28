@@ -147,6 +147,9 @@ func (c *configurationControl) Get(ctx context.Context, section string) (any, er
 	}
 	entries := []entry{}
 	for _, setting := range voiceSettings {
+		if strings.HasPrefix(setting.Path, "airplay.") && c.plugins != nil && !c.plugins.legacyReceiver() {
+			continue
+		}
 		if section != "" && setting.Path != section && !strings.HasPrefix(setting.Path, section+".") {
 			continue
 		}
@@ -168,6 +171,9 @@ func (c *configurationControl) Set(ctx context.Context, changes map[string]jsont
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for path := range changes {
+		if strings.HasPrefix(path, "airplay.") && c.plugins != nil && !c.plugins.legacyReceiver() {
+			return nil, errors.New("Настройки AirPlay доступны в самом расширении.")
+		}
 		if !slices.ContainsFunc(voiceSettings, func(s voiceSetting) bool { return s.Path == path }) {
 			return nil, errors.New("unknown or unavailable configuration path")
 		}

@@ -5,7 +5,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"time"
 
 	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
 	"github.com/skrashevich/quasar-bridge/internal/localfile"
@@ -13,8 +15,8 @@ import (
 
 // Migration uses one reviewed package independent of Bridge's own version.
 // Never use a custom catalog, the latest tag or a name-only repository match.
-const receiverTag = "airplay-v1.1.0"
-const receiverManifestSHA = "9d8fc6ca3ba0975f00173897a4eb2e979583bb6da89df9e6b2fdc6a55a7d2f65"
+const receiverTag = "airplay-v1.2.0"
+const receiverManifestSHA = "27165df3f95763436df89acbea205930ba93a162b2ee0eeff3bc12f1390a16d2"
 
 func (s *Store) receiverRelease(ctx context.Context, digest string) (Package, error) {
 	src, err := s.GitHub.ResolveRelease(ctx, pluginsRepository, receiverTag, digest)
@@ -106,4 +108,66 @@ func (m Manifest) serviceRequest(r Request) any {
 		msg["volume_db"] = db
 	}
 	return msg
+}
+
+// ImportReceiverSettings runs only after the upgrade or the approved install
+// has staged the reviewed receiver. An arbitrary plugin with the same ID must
+// never get an old config section or be executed as a migration.
+func (s *Store) ImportReceiverSettings(ctx context.Context, plan *Plan, stage string, legacy any) error {
+	item := plan.Item
+	pkg := item.Package
+	if !plan.Downloads() || !isReceiver(pkg.Manifest) || pkg.Pin.ManifestSHA256 != receiverManifestSHA ||
+		item.Previous != nil && len(item.Previous.Package.Manifest.Settings) > 0 {
+		return nil
+	}
+	if s.state.Generation+1 != plan.next.Generation {
+		return ErrChanged
+	}
+	if s.Catalog.Revoked(pkg.Artifact.SHA256) {
+		return errRevoked
+	}
+	if stage == "" || digestOf(pkg.Raw) != receiverManifestSHA {
+		return errors.New("Не удалось проверить пакет для переноса настроек.")
+	}
+	return s.importSettings(ctx, plan, stage, legacy)
+}
+
+// Invoke the installed program in its own data directory, with the same
+// restricted environment and bounded JSON transport as a service call.
+func (s *Store) importSettings(ctx context.Context, plan *Plan, stage string, legacy any) error {
+	item := plan.Item
+	dir := filepath.Join(s.root, "data", item.Instance)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	proc, err := launch(filepath.Join(stage, "run"), dir, "", item.Package.Target == "linux-sh")
+	if err != nil {
+		return err
+	}
+	resp, err := proc.exchange(ctx, Request{Method: "migrate", Config: legacy})
+	proc.close(err != nil)
+	if err != nil {
+		return err
+	}
+	settings, ok := resp.Status["settings"].(map[string]any)
+	if !ok || resp.Error != "" || resp.Status["state"] != "stopped" {
+		return errors.New("Плагин не смог перенести настройки.")
+	}
+	// Preserve changes the user entered on the installation form.
+	for key, value := range item.Settings {
+		if value != item.Package.Manifest.Settings[key].Default {
+			settings[key] = value
+		}
+	}
+	if err := item.setSettings(settings); err != nil {
+		return err
+	}
+	if err := validateSnapshot(item.Snapshot); err != nil {
+		return err
+	}
+	plan.Item = item
+	plan.next.Installed[plan.next.index(item.Package.Manifest.ID)] = item
+	return nil
 }

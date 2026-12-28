@@ -87,6 +87,9 @@ func (p *pluginPanel) installAirPlay(ctx context.Context, generation uint64, pkg
 	}
 	// Commit rechecks the registry generation, disk contents and revocations.
 	// Recompose against current rules to preserve concurrent edits.
+	if err := p.store.ImportReceiverSettings(ctx, plan, stage, p.c.active.AirPlay); err != nil {
+		return fmt.Errorf("перенос настроек AirPlay: %w", err)
+	}
 	if err := p.store.Commit(plan, stage); err != nil {
 		return err
 	}
@@ -98,4 +101,34 @@ func (p *pluginPanel) installAirPlay(ctx context.Context, generation uint64, pkg
 	}
 	slog.Info("airplay_migrated", "version", pkg.Manifest.Version, "target", pkg.Target)
 	return nil
+}
+
+// Also cover an approved manual installation or an update from a pre-1.2
+// receiver. A new installation without legacy state uses normal defaults.
+func (p *pluginPanel) importLegacySettings(ctx context.Context, plan *plugins.Plan, stage string) error {
+	if !plan.Downloads() || plan.Item.Package.Manifest.ID != "airplay" {
+		return nil
+	}
+	cfg := p.c.active.AirPlay
+	var defaults airPlayConfig
+	defaults.defaults()
+	if cfg == defaults {
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, "identity.json")); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	return p.store.ImportReceiverSettings(ctx, plan, stage, cfg)
+}
+
+// Only the original service and 1.1 used host settings at runtime.
+func (p *pluginPanel) legacyReceiver() bool {
+	for _, i := range p.store.State().Installed {
+		m := i.Package.Manifest
+		if m.ID == "airplay" && m.Service != "" {
+			return m.Service == "airplay" || m.Version == "1.1.0" && len(m.Settings) == 0
+		}
+	}
+	return false
 }

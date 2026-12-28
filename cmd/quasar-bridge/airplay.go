@@ -11,11 +11,39 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	airplay "github.com/skrashevich/quasar-bridge-plugins/airplayrpc"
 )
 
-type airPlayConfig airplay.Config
+// Legacy config reader and HTTP diagnostics only. The service owns its settings.
+type airPlayConfig struct {
+	Disabled        bool     `json:"disabled"`
+	Name            string   `json:"name"`
+	Interface       string   `json:"interface"`
+	ListenAddress   string   `json:"listen_address"`
+	DataDir         string   `json:"data_dir"`
+	Aplay           string   `json:"aplay"`
+	Device          string   `json:"device"`
+	OutputDelayMS   *int     `json:"output_delay_ms"`
+	InitialVolumeDB *float64 `json:"initial_volume_db"`
+}
+
+type airPlayState string
+
+const (
+	airPlayStopped  airPlayState = "stopped"
+	airPlayStarting airPlayState = "starting"
+	airPlayRunning  airPlayState = "running"
+	airPlayStopping airPlayState = "stopping"
+)
+
+type airPlayStatus struct {
+	State     airPlayState `json:"state"`
+	Name      string       `json:"name"`
+	Address   string       `json:"address"`
+	Error     string       `json:"error"`
+	Connected bool         `json:"connected"`
+	Playing   bool         `json:"playing"`
+	VolumeDB  float64      `json:"volume_db"`
+}
 
 func (c *airPlayConfig) defaults() {
 	if c.DataDir == "" {
@@ -55,7 +83,7 @@ type airPlayReceiver interface {
 	Stop(context.Context) error
 	Control(context.Context, string) error
 	SetVolume(context.Context, float64) error
-	Status() airplay.Status
+	Status() airPlayStatus
 }
 
 type airPlayControl struct {
@@ -70,7 +98,7 @@ func newAirPlayControl(app context.Context, cfg airPlayConfig) (*airPlayControl,
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	return &airPlayControl{receiver: &airPlayProcess{config: airplay.Config(cfg)}, app: app}, nil
+	return &airPlayControl{receiver: &airPlayProcess{config: cfg}, app: app}, nil
 }
 
 // Available can change while the panel, voice engine and tools are running.
@@ -104,11 +132,11 @@ func (c *airPlayControl) Control(ctx context.Context, action string) (string, er
 	case "status":
 		state := c.receiver.Status()
 		switch state.State {
-		case airplay.StateRunning:
+		case airPlayRunning:
 			return "AirPlay включён и готов к подключению.", nil
-		case airplay.StateStarting:
+		case airPlayStarting:
 			return "AirPlay запускается.", nil
-		case airplay.StateStopping:
+		case airPlayStopping:
 			return "AirPlay выключается.", nil
 		default:
 			if state.Error != "" {
@@ -138,7 +166,7 @@ func (c *airPlayControl) Active(ctx context.Context) bool {
 		return false
 	}
 	state := c.receiver.Status()
-	return state.State == airplay.StateRunning && state.Connected
+	return state.State == airPlayRunning && state.Connected
 }
 
 func (c *airPlayControl) ControlMedia(ctx context.Context, action string) (string, error) {

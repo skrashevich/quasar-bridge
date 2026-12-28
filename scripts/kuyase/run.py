@@ -83,7 +83,8 @@ def check_airplay_migration(arch, build, out, config):
     package = f"{parent}/offline"
     shell(f"mkdir -p {state} {package}")
     path = out / f"{arch}-legacy.json"
-    path.write_text(json.dumps({**config, "airplay": {"data_dir": state}}))
+    legacy = {"data_dir": state, "name": "Office", "interface": "eth0", "output_delay_ms": 0, "initial_volume_db": -18.25}
+    path.write_text(json.dumps({**config, "airplay": legacy}))
     push(path, f"{parent}/config.json")
     command = f"{GUEST}/quasar-bridge -config {parent}/config.json"
     migrate = f"{command} -migrate-airplay {package}"
@@ -100,6 +101,13 @@ def check_airplay_migration(arch, build, out, config):
     reg = json.loads(shell(f"cat {parent}/plugins/installed.json"))
     if reg["generation"] != 1 or len(reg["installed"]) != 1 or not reg["installed"][0]["enabled"]:
         raise RuntimeError("legacy receiver was not migrated exactly once")
+    item = reg["installed"][0]
+    settings = item["settings"]
+    if (settings["name"], settings["interface"], settings["delay_ms"], settings["volume_db"]) != ("Office", "eth0", "0", "-18.25"):
+        raise RuntimeError("AirPlay did not import legacy settings")
+    paths = json.loads(shell(f"cat {parent}/plugins/data/{item['instance']}/legacy.json"))
+    if paths["data_dir"] != state or "data_dir" in settings or "aplay" in settings:
+        raise RuntimeError("AirPlay did not keep the original private pairing store")
     route = json.loads(shell(f"{command} -route 'включи эйрплей' 2>/dev/null"))
     if route.get("command") != "p.airplay.start" or shell(f"cat {state}/identity.json").strip() != identity.read_text():
         raise RuntimeError("migration lost voice commands or receiver identity")

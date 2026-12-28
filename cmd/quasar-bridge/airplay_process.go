@@ -9,13 +9,12 @@ import (
 	"math"
 	"time"
 
-	rpc "github.com/skrashevich/quasar-bridge-plugins/airplayrpc"
 	"github.com/skrashevich/quasar-bridge/internal/plugins"
 )
 
 type airPlayProcess struct {
 	store  *plugins.Store
-	config rpc.Config
+	config airPlayConfig
 }
 
 func (p *airPlayProcess) available() bool {
@@ -36,8 +35,8 @@ func (p *airPlayProcess) Control(ctx context.Context, action string) error {
 func (p *airPlayProcess) SetVolume(ctx context.Context, db float64) error {
 	return p.call(ctx, "volume", map[string]any{"volume": max(0.0, math.Round((db+30)/0.3))})
 }
-func (p *airPlayProcess) Status() rpc.Status {
-	st := rpc.Status{State: rpc.StateStopped, Name: p.config.Name}
+func (p *airPlayProcess) Status() airPlayStatus {
+	st := airPlayStatus{State: airPlayStopped, Name: p.config.Name}
 	if !p.available() {
 		return st
 	}

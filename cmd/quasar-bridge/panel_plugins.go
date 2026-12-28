@@ -531,6 +531,9 @@ func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall, upload io
 	if time.Now().After(plan.expires) {
 		return errExpiredChallenge
 	}
+	if err := p.importLegacySettings(ctx, plan.Plan, stage); err != nil {
+		return err
+	}
 	if err := p.store.Commit(plan.Plan, stage); err != nil {
 		return err
 	}
@@ -551,5 +554,9 @@ func (p *pluginPanel) apply(ctx context.Context, plan *pendingInstall, upload io
 // Stop the previous executable before its release can be pruned.
 func (p *pluginPanel) syncServices() {
 	cfg := p.c.active
-	p.store.SyncServices(cfg.Routing, map[string]plugins.ServiceOptions{"airplay": {Disabled: cfg.AirPlay.Disabled || cfg.Mode != "hybrid", Config: cfg.AirPlay}})
+	var opts map[string]plugins.ServiceOptions
+	if p.legacyReceiver() {
+		opts = map[string]plugins.ServiceOptions{"airplay": {Disabled: cfg.AirPlay.Disabled || cfg.Mode != "hybrid", Config: cfg.AirPlay}}
+	}
+	p.store.SyncServices(cfg.Routing, opts)
 }

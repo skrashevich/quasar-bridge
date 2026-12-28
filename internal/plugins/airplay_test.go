@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
 )
 
 func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
@@ -25,8 +28,8 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 		switch r.URL.Path {
 		case base:
 			return ghResult(200, fmt.Sprintf(`{"id":%d,"owner":{"id":%d},"full_name":"skrashevich/quasar-bridge-plugins"}`, repo, owner))
-		case base + "/releases/tags/airplay-v1.1.0":
-			return ghResult(200, fmt.Sprintf(`{"id":12,"tag_name":"airplay-v1.1.0","assets":[
+		case base + "/releases/tags/airplay-v1.2.0":
+			return ghResult(200, fmt.Sprintf(`{"id":12,"tag_name":"airplay-v1.2.0","assets":[
     {"id":13,"name":"plugin.json","state":"uploaded","size":%d},
     {"id":14,"name":"receiver","state":"uploaded","size":64}]}`, len(raw)))
 		case base + "/releases/assets/13":
@@ -43,7 +46,7 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 		t.Fatal("accepted a different manifest")
 	}
 	pkg, err := s.receiverRelease(t.Context(), digestOf(raw))
-	if err != nil || pkg.File || pkg.Catalog || pkg.Pin.Tag != "airplay-v1.1.0" {
+	if err != nil || pkg.File || pkg.Catalog || pkg.Pin.Tag != "airplay-v1.2.0" {
 		t.Fatal(err)
 	}
 	if _, err := s.Stage(t.Context(), pkg); err != nil {
@@ -79,5 +82,64 @@ func TestAirPlayMigrationPinsProjectRelease(t *testing.T) {
 	defer f.Close()
 	if _, err := s.StageWithReader(t.Context(), offline, f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestImportSettingsBelongsToReceiver(t *testing.T) {
+	const script = `#!/bin/sh
+read -r input
+case "$input" in *'"method":"migrate"'*) ;; *) exit 2;; esac
+printf '%s\n' '{"status":{"state":"stopped","settings":{"name":"Kitchen","volume_db":"-18.25","delay_ms":"0"}}}'
+`
+	s := testStore(t)
+	pkg := serviceFixture(t, "airplay/plugin.base.json", script, nil)
+	plan, err := s.Plan(bridge.DefaultRoutingConfig(), Edit{Operation: "install", ID: "airplay", Settings: map[string]any{"name": "Office"}}, pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := s.StageWithReader(t.Context(), pkg, strings.NewReader(script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(stage)
+	old := map[string]any{"name": "Kitchen"}
+	// A different upload claiming the airplay ID cannot receive the config.
+	if err = s.ImportReceiverSettings(t.Context(), plan, stage, old); err != nil || plan.Item.Settings["delay_ms"] != "" {
+		t.Fatal("ID-only import", err)
+	}
+	if err = s.importSettings(t.Context(), plan, stage, old); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Commit(plan, stage); err != nil {
+		t.Fatal(err)
+	}
+	reopened := Open(filepath.Join(filepath.Dir(s.root), "config.json"))
+	if reopened.Problem != "" || len(reopened.State().Installed) != 1 {
+		t.Fatal(reopened.Problem)
+	}
+	settings := reopened.State().Installed[0].Settings
+	if settings["name"] != "Office" || settings["volume_db"] != "-18.25" || settings["delay_ms"] != "0" {
+		t.Fatal(settings)
+	}
+}
+
+func TestInvalidImportedSettingsDoNotInstall(t *testing.T) {
+	const script = `#!/bin/sh
+read -r input
+echo '{"status":{"state":"stopped","settings":{"unknown":true}}}'
+`
+	s := testStore(t)
+	pkg := serviceFixture(t, "airplay/plugin.base.json", script, nil)
+	plan, err := s.Plan(bridge.DefaultRoutingConfig(), Edit{Operation: "install", ID: "airplay"}, pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := s.StageWithReader(t.Context(), pkg, strings.NewReader(script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(stage)
+	if err = s.importSettings(t.Context(), plan, stage, map[string]any{}); err == nil || s.State().Generation != 0 {
+		t.Fatal("invalid result accepted")
 	}
 }

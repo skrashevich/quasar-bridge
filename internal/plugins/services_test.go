@@ -157,6 +157,7 @@ func TestServiceReceiverCompatibility(t *testing.T) {
 			pkg := serviceFixture(t, "airplay/plugin.base.json", receiverScript, func(m *Manifest) {
 				if legacy {
 					m.Service = "airplay"
+					m.Settings = nil
 					m.Actions = map[string]Action{}
 					m.Media = false
 					m.Aliases = nil
