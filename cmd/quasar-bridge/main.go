@@ -263,6 +263,7 @@ func main() {
 		engine.Diagnostics = configuration.SetDiagnosticsNetworkAccess
 	}
 	configuration.plugins = newPluginPanel(configuration)
+	configuration.plugins.speakers = subscriptions
 	configuration.plugins.syncServices()
 	engine.Services = configuration.plugins.store
 	engine.Extensions = configuration.plugins.store

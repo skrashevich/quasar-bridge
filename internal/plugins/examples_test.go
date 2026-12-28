@@ -37,16 +37,25 @@ func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 
 // All examples should work without editing the default routing rules.
 func TestGoExampleRoutes(t *testing.T) {
-	for _, path := range []string{"template/go", "examples/shopping-list", "examples/yt-music"} {
+	for _, path := range []string{"template/go", "examples/shopping-list", "examples/yt-music", "examples/soundcloud"} {
 		data, err := os.ReadFile(filepath.Join("../../plugins", path, "plugin.base.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var m Manifest
-		if err := json.Unmarshal(data, &m, json.RejectUnknownMembers(true)); err != nil {
+		// Exercise the same parsing and setting defaults as an installed build.
+		var base map[string]any
+		if err := json.Unmarshal(data, &base); err != nil {
 			t.Fatal(err)
 		}
-		// Planning previews routing without needing cross-compiled binaries.
+		base["artifacts"] = map[string]Artifact{"linux-arm64": {File: "example", Size: 1, SHA256: strings.Repeat("0", 64)}}
+		raw, err := json.Marshal(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := ParseManifest(raw)
+		if err != nil {
+			t.Fatal(path, err)
+		}
 		examplePlan(t, testStore(t), Package{Source: Source{Manifest: m}})
 	}
 }

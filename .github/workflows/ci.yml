@@ -40,7 +40,7 @@ jobs:
       - run: go vet ./...
       - name: Build and validate standalone plugin examples
         run: |
-          for example in sh go counter station-status shopping-list yt-music stopwatch; do
+          for example in sh go counter station-status shopping-list yt-music soundcloud stopwatch; do
             dir="$RUNNER_TEMP/plugin-$example"
             sh plugins/export.sh "$example" "$dir"
             if [ -f "$dir/build.sh" ]; then
@@ -50,6 +50,12 @@ jobs:
             fi
             QUASAR_TEST_PLUGIN_DIR="$dir" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
           done
+      - name: Keep the installable SoundCloud plugin
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-soundcloud
+          path: ${{ runner.temp }}/plugin-soundcloud/dist/*
+          if-no-files-found: error
       - name: Build two independent plugins from one repository
         run: |
           dir="$RUNNER_TEMP/plugin-collection"

@@ -293,14 +293,42 @@ async function checkPlugins(page, output, binary, config) {
     await click("Удалить с данными");
     await approve("Удалить с данными", false);
 
-    // Run the actual controller against a local player fixture. The tiny sh
-    // launcher lets the desktop test use its host architecture on macOS too.
-    const ytDir = new URL("../../plugins/examples/yt-music/", import.meta.url);
-    const yt = JSON.parse(await readFile(new URL("plugin.base.json", ytDir)));
-    const executable = path.join(path.dirname(config), "yt-music");
-    execFileSync("go", ["build", "-o", executable, "."], {cwd:ytDir});
-    const launcher = Buffer.from("#!/bin/sh\nexec '" + executable.replaceAll("'", "'\\''") + "'\n");
-    yt.artifacts = {"linux-sh":{file:"yt.sh", size:launcher.length, sha256:createHash("sha256").update(launcher).digest("hex")}};
+    // Exercise the real service binaries on the desktop host via a sh launcher.
+    async function uploadExample(id) {
+      const source = new URL("../../plugins/examples/" + id + "/", import.meta.url);
+      const manifest = JSON.parse(await readFile(new URL("plugin.base.json", source)));
+      const executable = path.join(path.dirname(config), id);
+      execFileSync("go", ["build", "-o", executable, "."], {cwd:source});
+      const launcher = Buffer.from("#!/bin/sh\nexec '" + executable.replaceAll("'", "'\\''") + "'\n");
+      manifest.artifacts = {"linux-sh":{file:"launch.sh", size:launcher.length, sha256:createHash("sha256").update(launcher).digest("hex")}};
+      await click("Установить из файлов");
+      await dialog.locator("input[type=file]").setInputFiles([
+        {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(manifest))},
+        {name:"launch.sh", mimeType:"text/plain", buffer:launcher}
+      ]);
+      await click("Проверить расширение");
+    }
+
+    await uploadExample("soundcloud");
+    const tokenField = dialog.getByLabel("Токен личной веб-сессии SoundCloud", {exact:true});
+    assert.equal(await tokenField.getAttribute("type"), "password");
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    await page.getByRole("link", {name:"SoundCloud", exact:true}).click();
+    const sc = page.locator("#service-soundcloud");
+    await sc.locator('[data-field="account"]').filter({hasText:"Публичный доступ"}).waitFor();
+    assert.equal(await sc.getByRole("button", {name:"Пауза", exact:true}).isDisabled(), true);
+    await page.screenshot({path:path.join(output,"web-panel-soundcloud.png"), animations:"disabled"});
+    // Offline: neither operation may contact a real service without a speaker/account.
+    await sc.getByLabel("Трек, исполнитель, плейлист или ссылка").fill("Джаз");
+    await sc.getByRole("button", {name:"Включить", exact:true}).click();
+    await sc.getByText(/нужна одна подключённая колонка/).waitFor();
+    await sc.getByRole("button", {name:"Мои плейлисты", exact:true}).click();
+    await sc.getByText(/укажите действующий токен/).waitFor();
+    await page.getByRole("link", {name:"Расширения", exact:true}).click();
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
     const commands = [];
     const state = {status:"stopped", index:0, queue:[]};
     const ytm = createServer(async (req, res) => {
@@ -318,12 +346,7 @@ async function checkPlugins(page, output, binary, config) {
     });
     try {
       const port = await listen(ytm);
-      await click("Установить из файлов");
-      await dialog.locator("input[type=file]").setInputFiles([
-        {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(yt))},
-        {name:"yt.sh", mimeType:"text/plain", buffer:launcher}
-      ]);
-      await click("Проверить расширение");
+      await uploadExample("yt-music");
       assert.equal(await dialog.getByLabel("Запускать вместе с Bridge").isChecked(), true);
       await dialog.getByLabel("Порт локальной панели ytm-alice").fill(String(port));
       await dialog.getByLabel(/Передавать контекст/).check();

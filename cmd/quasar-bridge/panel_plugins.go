@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/plugins"
 )
 
@@ -21,6 +22,7 @@ const pluginPrefix = "/diagnostics/api/plugins"
 const pluginTTL = 10 * time.Minute
 
 type pluginPanel struct {
+	speakers *bridge.SubscriptionMonitor
 	c        *configurationControl
 	store    *plugins.Store
 	secret   []byte
@@ -143,7 +145,11 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 		if !readDiagnosticJSON(w, r, &req) {
 			return
 		}
-		res, err := p.store.PanelCall(r.Context(), req.ID, req.Key, req.Control, req.Arguments)
+		ctx := r.Context()
+		if req.Control != nil && p.speakers != nil {
+			ctx = p.speakers.WithPlayer(ctx)
+		}
+		res, err := p.store.PanelCall(ctx, req.ID, req.Key, req.Control, req.Arguments)
 		if err != nil {
 			writeDiagnosticError(w, http.StatusConflict, err.Error())
 			return

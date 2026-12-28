@@ -544,7 +544,7 @@ const plugins = (() => {
       if (m.panel) editor.append(note("Раздел панели — " + m.panel.title));
     }
     if (m.media) editor.append(note("Активный плеер сможет принимать общие команды вроде «пауза» и «дальше»."));
-    if (m.playback) editor.append(note("Расширение может запускать аудио по ссылке на колонке во время ответа."));
+    if (m.playback) editor.append(note(m.media ? "Расширение может управлять воспроизведением на колонке голосом и из панели, а также продолжать очередь по завершении трека." : "Расширение может запускать аудио по ссылке на колонке во время ответа."));
     const option = (label, checked) => {
       const input = element("input");
       input.type = "checkbox";

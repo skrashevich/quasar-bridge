@@ -6,12 +6,37 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"unicode"
 
 	"uuid"
 )
 
+// Output is local to one native connection. Only the current track can
+// receive lifecycle events. No plugin receives the native stream identity.
+type Output struct {
+	Done    <-chan struct{}
+	Current atomic.Pointer[Track]
+}
+type Track struct {
+	Plugin, ID, Token string
+}
+type outputKey struct{}
+
+func WithOutput(ctx context.Context, o *Output) context.Context {
+	return context.WithValue(ctx, outputKey{}, o)
+}
+func CurrentOutput(ctx context.Context) *Output {
+	o, _ := ctx.Value(outputKey{}).(*Output)
+	return o
+}
+
 type Request struct {
+	Track       *Track `json:"-"`
+	DurationMS  int64  `json:"duration_ms,omitzero"`
+	Subtitle    string `json:"subtitle,omitempty"`
+	ArtworkURL  string `json:"artwork_url,omitempty"`
+	Provider    string `json:"provider,omitempty"`
 	Live        bool   `json:"live,omitzero"`
 	AfterSpeech bool   `json:"after_speech,omitzero"`
 	Sound       string `json:"sound,omitempty"`

@@ -121,6 +121,7 @@ type Native struct {
 
 func NewNative(ctx context.Context, up, down Sender, resolver Resolver) *Native {
 	ctx, cancel := context.WithCancel(ctx)
+	ctx = sound.WithOutput(ctx, &sound.Output{Done: ctx.Done()})
 	var extensions ExtensionHost
 	if engine, ok := resolver.(*Engine); ok {
 		extensions = engine.Extensions
@@ -177,6 +178,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		req = e.GetVoiceInput()
 	case "SpeechInput":
 		req = e.GetSpeechInput()
+	}
+	if req != nil {
+		if event, owned := decodeTrackEvent(req.GetRequest().GetEvent()); owned {
+			return n.trackEvent(req, e.GetHeader().GetMessageId(), event)
+		}
 	}
 	if req != nil && f.Kind() == "TextInput" && strings.TrimSpace(req.GetRequest().GetEvent().GetText()) == "" {
 		return n.up(ctx, k, data)

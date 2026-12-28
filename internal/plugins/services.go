@@ -37,6 +37,9 @@ type service struct {
 	events             chan Request
 	started            bool
 	mediaState         string // serialized by lock
+	output             *sound.Output
+	track              *sound.Track
+	paused             bool
 	activity           atomic.Uint64
 	item               Installation
 	key                string
@@ -119,6 +122,7 @@ func shutdownServices(items map[string]*service) {
 func (r *service) shutdown() {
 	r.lock <- struct{}{}
 	defer func() { <-r.lock }()
+	r.clearTrack()
 	if r.child != nil {
 		r.child.close(false)
 		r.child = nil
@@ -147,7 +151,7 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 	if !ok {
 		action, ok = r.extensionMethod(req)
 	}
-	if r.item.Context && req.Context == nil && req.Method != "start" && req.Method != "status" && req.Method != "stop" {
+	if req.callback == nil && r.item.Context && req.Context == nil && req.Method != "start" && req.Method != "status" && req.Method != "stop" {
 		req.Context = bridge.ContextForPlugin(ctx)
 	}
 	if !ok || !action.accepts(req.Args) {
@@ -169,11 +173,15 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 	if r.child != nil {
 		select {
 		case <-r.child.done:
+			r.clearTrack()
 			r.child.close(false)
 			r.child = nil
 			r.failure = "Служба завершилась."
 		default:
 		}
+	}
+	if req.callback != nil && (r.child == nil || r.paused || req.callback != r.track || r.output != sound.CurrentOutput(ctx) || r.output.Current.Load() != req.callback) {
+		return Response{}, errUnavailable
 	}
 	if m.Media && (req.Method == "media" || req.Method == "volume") {
 		if r.child == nil {
@@ -208,8 +216,19 @@ func (r *service) call(ctx context.Context, req Request) (Response, error) {
 }
 func (r *service) send(ctx context.Context, req Request) (Response, error) {
 	m := r.item.Package.Manifest
+	if m.Playback && m.Media && req.Method != "start" && req.Method != "stop" {
+		req.Player = r.player(ctx)
+		// A service with one queue cannot control or take focus on a second speaker.
+		if out := sound.CurrentOutput(ctx); out != nil && r.output != nil && r.output != out {
+			return Response{}, errUnavailable
+		}
+		if req.Event == "stopped" && sound.CurrentPlayback(ctx).PlayerState != "Stopped" {
+			req.Player.OffsetMS = nil
+		}
+	}
 	res, err := r.child.exchange(ctx, m.serviceRequest(req))
 	if err != nil {
+		r.clearTrack()
 		r.child.close(true)
 		r.child = nil
 		r.failure = "Служба не ответила или вернула неверные данные."
@@ -230,20 +249,22 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 		err = errors.New("Служба не запустилась.")
 	}
 	if req.Method == "stop" || req.Method == "start" && err != nil || res.Status["state"] == "stopped" {
+		r.clearTrack()
 		r.child.close(false)
 		r.child = nil
 		if err != nil {
 			r.failure = err.Error()
 		}
 	}
-	if err == nil && res.Playback != nil {
+	if res.Playback != nil {
 		p := res.Playback
-		if !m.Playback || req.Method == "start" || req.Method == "status" || req.Method == "stop" || m.Actions[req.Method].Effect != "write" ||
-			!sound.ValidURL(p.URL) || !validText(p.Title, 256) || (p.Start != "" && p.Start != "immediate" && p.Start != "after_speech") {
-			return Response{}, errAction
-		}
-		err = sound.Play(ctx, sound.Request{URL: p.URL, Title: p.Title, Live: p.Live, AfterSpeech: p.Start == "after_speech"})
 		res.Playback = nil // playback URLs can contain credentials
+		if err == nil {
+			err = r.play(ctx, req, *p)
+		}
+	}
+	if req.callback != nil && req.Event != "started" && req.callback == r.track {
+		r.clearTrack()
 	}
 	if err == nil {
 		if m.Media && (req.Method == "status" || req.Method == "stop" || res.Status["connected"] != nil) {
@@ -282,6 +303,9 @@ func (s *Store) PanelCall(ctx context.Context, id, key string, control *int, arg
 	r := s.service(id)
 	if r == nil || r.key != key {
 		return Response{}, errUnavailable
+	}
+	if !r.item.Package.Manifest.Media {
+		ctx = sound.WithPlayer(ctx, nil)
 	}
 	panel := r.item.Package.Manifest.Panel
 	if panel == nil {

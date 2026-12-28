@@ -13,6 +13,7 @@
 | Вход в ChatGPT по адресу колонки и выбор модели подписки | `web-panel-chatgpt-login.png`, `web-panel-chatgpt-model.png` |
 | Встроенный каталог и план установки расширения | `web-panel-plugin-catalog.png`, `web-panel-plugin-plan.png` |
 | YouTube Music с очередью тестового плеера | `web-panel-yt-music.png` |
+| SoundCloud в публичном режиме без подключённой колонки | `web-panel-soundcloud.png` |
 | Чат с ответом на уточняющий вопрос | `web-panel-chat.png` |
 | История на компьютере и телефоне | `web-panel-history.png`, `web-panel-history-mobile.png` |
 

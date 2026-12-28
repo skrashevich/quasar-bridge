@@ -90,6 +90,8 @@ func (s *Store) Notify(ctx context.Context, event string) {
 // arbitrary tools, phrases or panel controls.
 func (r *service) extensionMethod(req Request) (Action, bool) {
 	switch req.Method {
+	case "playback.event":
+		return Action{TimeoutMS: 45000}, req.callback != nil && r.item.Package.Manifest.Media && r.item.Package.Manifest.Playback
 	case "bridge.event":
 		return Action{TimeoutMS: 2000}, slices.Contains(r.item.Events, req.Event)
 	case "memory.recall", "memory.remember":

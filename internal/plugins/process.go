@@ -12,11 +12,14 @@ import (
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/sound"
 )
 
 // Services share one private, sequential JSON stream across requests. A
 // timeout invalidates that stream, so late replies cannot satisfy a new call.
 type Request struct {
+	callback *sound.Track
+	Player   *Player               `json:"player,omitempty"`
 	Context  *bridge.PluginContext `json:"context,omitempty"`
 	Event    string                `json:"event,omitempty"`
 	Messages []llm.Message         `json:"messages,omitempty"`
@@ -27,11 +30,21 @@ type Request struct {
 	Args     map[string]any        `json:"args,omitempty"`
 	Text     string                `json:"text,omitempty"`
 }
+type Player struct {
+	Available bool   `json:"available"`
+	Replaced  bool   `json:"replaced,omitzero"`
+	OffsetMS  *int64 `json:"offset_ms,omitzero"`
+}
 type Playback struct {
-	URL   string `json:"url"`
-	Title string `json:"title,omitempty"`
-	Live  bool   `json:"live,omitzero"`
-	Start string `json:"start,omitempty"`
+	Command    string `json:"command,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitzero"`
+	OffsetMS   int64  `json:"offset_ms,omitzero"`
+	Subtitle   string `json:"subtitle,omitempty"`
+	ArtworkURL string `json:"artwork_url,omitempty"`
+	URL        string `json:"url"`
+	Title      string `json:"title,omitempty"`
+	Live       bool   `json:"live,omitzero"`
+	Start      string `json:"start,omitempty"`
 }
 type Response struct {
 	Playback   *Playback      `json:"playback,omitempty"`
