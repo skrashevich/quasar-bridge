@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -66,6 +68,9 @@ type Response struct {
 	Error          string                 `json:"error,omitempty"`
 }
 type child struct {
+	platform           net.Conn
+	serving            bool
+	closing            atomic.Bool
 	cmd                *exec.Cmd
 	read, write, audio *os.File
 	replies            *bufio.Reader
@@ -73,10 +78,10 @@ type child struct {
 }
 
 func launch(path, dir, settings string, shell bool) (*child, error) {
-	return launchWithRoot(path, dir, settings, shell, "", nil, false)
+	return launchWithRoot(path, dir, settings, shell, "", nil, false, false)
 }
 
-func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func(), stt bool) (*child, error) {
+func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func(), stt, adapter bool) (*child, error) {
 	in, send, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -117,7 +122,21 @@ func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup
 		cmd.ExtraFiles = []*os.File{stream}
 		cmd.Env = append(cmd.Env, "QUASAR_PLUGIN_STT_FD=3")
 	}
+	var conn net.Conn
+	if adapter {
+		var peer *os.File
+		conn, peer, err = platformSocket(cmd)
+		if err != nil {
+			read.Close()
+			send.Close()
+			return nil, err
+		}
+		defer peer.Close()
+	}
 	if err := cmd.Start(); err != nil {
+		if conn != nil {
+			conn.Close()
+		}
 		if audio != nil {
 			audio.Close()
 		}
@@ -125,9 +144,12 @@ func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup
 		send.Close()
 		return nil, err
 	}
-	c := &child{cmd: cmd, audio: audio, write: send, read: read, replies: bufio.NewReaderSize(read, 64<<10), done: make(chan struct{})}
+	c := &child{cmd: cmd, platform: conn, audio: audio, write: send, read: read, replies: bufio.NewReaderSize(read, 64<<10), done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
+		if conn != nil {
+			conn.Close()
+		}
 		if c.audio != nil {
 			c.audio.Close()
 		}
@@ -142,6 +164,10 @@ func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup
 	return c, nil
 }
 func (c *child) closePipes() {
+	c.closing.Store(true)
+	if c.platform != nil {
+		c.platform.Close()
+	}
 	c.write.Close()
 	c.read.Close()
 	if c.audio != nil {

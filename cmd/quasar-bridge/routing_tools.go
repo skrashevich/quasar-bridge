@@ -203,8 +203,8 @@ func (c *configurationControl) configureRouting(ctx context.Context, options ass
 	if options.ClassifierEnabled == nil && options.DefaultRoute == nil && options.ClassifierCommands == nil && settings == nil {
 		return nil, errors.New("at least one routing option is required")
 	}
-	if options.DefaultRoute != nil && !slices.Contains([]string{"llm", "yandex", "home"}, *options.DefaultRoute) {
-		return nil, errors.New("default_route must be llm, yandex or home")
+	if options.DefaultRoute != nil && !slices.Contains([]string{"llm", "yandex", "native", "home"}, *options.DefaultRoute) {
+		return nil, errors.New("default_route must be llm, yandex, native or home")
 	}
 	cfg, raw, err := c.routingForEdit(ctx, options.ExpectedRevision)
 	if err != nil {

@@ -23,6 +23,8 @@ type ServiceOptions struct {
 	Config   any // Optional compatibility settings from the host, never its entire config.
 }
 type servicePool struct {
+	engine      *bridge.Engine
+	listen      bool
 	players     []*service
 	background  bool
 	subscribers atomic.Pointer[[]*service]
@@ -33,6 +35,8 @@ type servicePool struct {
 	closed      bool
 }
 type service struct {
+	ready              atomic.Pointer[atomic.Int32]
+	manualStop         bool
 	store              *Store
 	events             chan Request
 	started            bool
@@ -71,7 +75,7 @@ func (s *Store) SyncServices(base bridge.RoutingConfig, opts map[string]ServiceO
 	next := map[string]*service{}
 	for _, i := range s.state.Installed {
 		m := i.Package.Manifest
-		if m.Service == "" || !i.Enabled || opts[m.ID].Disabled || s.ProblemFor(base, i) != "" {
+		if m.Platform != nil && (i.Platform == nil || p.engine == nil) || m.Service == "" || !i.Enabled || opts[m.ID].Disabled || s.ProblemFor(base, i) != "" {
 			continue
 		}
 		key := snapshotKey(i)
@@ -198,6 +202,9 @@ func (r *service) callLocked(ctx context.Context, req Request) (Response, error)
 	if r.lifetime.Err() != nil || ctx.Err() != nil {
 		return Response{}, errUnavailable
 	}
+	if m.Platform != nil && (req.Method == "stop" || req.Method == "start") {
+		r.manualStop = req.Method == "stop"
+	}
 	if r.child != nil {
 		select {
 		case <-r.child.done:
@@ -300,6 +307,9 @@ func (r *service) send(ctx context.Context, req Request) (Response, error) {
 	}
 	if req.Method == "start" && res.Status["state"] != "running" && err == nil {
 		err = errors.New("Служба не запустилась.")
+	}
+	if req.Method == "start" && err == nil {
+		r.servePlatform(r.child)
 	}
 	if req.Method == "stop" || req.Method == "start" && err != nil || res.Status["state"] == "stopped" {
 		r.clearTrack()
@@ -404,14 +414,23 @@ func (s *Store) PanelCall(ctx context.Context, id, key string, control *int, arg
 }
 func (i Installation) ServiceKey() string { return snapshotKey(i) }
 
-func (s *Store) Definitions() []llm.Tool {
+// PlatformTools shares the ordinary plugin registry but excludes media
+// actions until the adapter can own a player. Check both discovery and calls.
+type PlatformTools struct{ Store *Store }
+
+func (p PlatformTools) Definitions() []llm.Tool { return p.Store.definitions(false) }
+func (p PlatformTools) Call(ctx context.Context, name, raw string) (any, error) {
+	return p.Store.callTool(ctx, name, raw, false)
+}
+func (s *Store) Definitions() []llm.Tool { return s.definitions(true) }
+func (s *Store) definitions(player bool) []llm.Tool {
 	p := &s.services
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var result []llm.Tool
 	for _, id := range slices.Sorted(maps.Keys(p.current)) {
 		i := p.current[id].item
-		if s.Catalog.Revoked(i.Package.Artifact.SHA256) {
+		if !player && (i.Package.Manifest.Media || i.Package.Manifest.Playback) || s.Catalog.Revoked(i.Package.Artifact.SHA256) {
 			continue
 		}
 		for _, key := range slices.Sorted(maps.Keys(i.Package.Manifest.Actions)) {
@@ -431,13 +450,16 @@ func (s *Store) Definitions() []llm.Tool {
 	return result
 }
 func (s *Store) Call(ctx context.Context, name, raw string) (any, error) {
+	return s.callTool(ctx, name, raw, true)
+}
+func (s *Store) callTool(ctx context.Context, name, raw string, player bool) (any, error) {
 	suffix, ok := strings.CutPrefix(name, "p_")
 	id, key, found := strings.Cut(suffix, "_")
 	if !ok || !found || len(raw) > 16000 {
 		return nil, errAction
 	}
 	r := s.service(id)
-	if r == nil || r.item.Package.Manifest.Actions[key].Tool == "" || slices.Contains(r.item.DisabledTools, key) {
+	if r == nil || !player && (r.item.Package.Manifest.Media || r.item.Package.Manifest.Playback) || r.item.Package.Manifest.Actions[key].Tool == "" || slices.Contains(r.item.DisabledTools, key) {
 		return nil, errUnavailable
 	}
 	var args map[string]any

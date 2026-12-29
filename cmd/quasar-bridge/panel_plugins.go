@@ -113,11 +113,15 @@ func stationWakeWords(path string) map[string]bool {
 }
 
 func (p *pluginPanel) inventory(token string) any {
-	words := stationWakeWords("/data/wakeword/settings.json")
 	p.c.mu.Lock()
 	defer p.c.mu.Unlock()
+	var words map[string]bool
+	if p.c.active.aliceEnabled() {
+		words = stationWakeWords("/data/wakeword/settings.json")
+	}
 	type entry struct {
 		plugins.Installation
+		PlatformDevices int32  `json:"platform_devices,omitzero"`
 		Problem         string `json:"problem,omitempty"`
 		ServiceKey      string `json:"service_key,omitempty"`
 		MigratedRelease bool   `json:"migrated_release,omitempty"`
@@ -128,11 +132,14 @@ func (p *pluginPanel) inventory(token string) any {
 		e := entry{Installation: i.Public(), MigratedRelease: i.Package.Pin.MigratedRelease(), Problem: p.store.ProblemFor(p.c.active.Routing, i)}
 		if i.Package.Manifest.Service != "" && p.store.ServiceAvailable(i.Package.Manifest.ID) {
 			e.ServiceKey = i.ServiceKey()
+			if i.Package.Manifest.Platform != nil {
+				e.PlatformDevices = p.store.PlatformDevices(i.Package.Manifest.ID)
+			}
 		}
 		list = append(list, e)
 	}
 	voice, _ := p.store.VoicePolicy()
-	return map[string]any{"voice": voice, "wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
+	return map[string]any{"alice_enabled": p.c.active.aliceEnabled(), "voice": voice, "wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
 }
 func (p *pluginPanel) catalog() any {
 	c := p.store.Catalog

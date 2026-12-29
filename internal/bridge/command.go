@@ -34,6 +34,7 @@ type RoutingCommand struct {
 // PluginRun is created only by the installation registry. Its callback
 // rejects stale decisions and serializes access to the plugin data directory.
 type PluginRun struct {
+	NeedsPlayer                  bool
 	Dialogue                     dialogue.ActionMode
 	Offline                      bool
 	Context                      bool

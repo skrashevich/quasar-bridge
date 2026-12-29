@@ -1,0 +1,27 @@
+{
+  "schema": 1, "protocol": 1, "data_version": 1,
+  "id": "as09a", "version": "0.1.0", "license": "Apache-2.0",
+  "name": "Xiaomi AS09A · стенд",
+  "summary": "Локальный адаптер голосового HTTP API Маруси. Экспериментальный профиль Xiaomi Mi Smart Speaker.",
+  "install_instructions": "Требуются плагины STT с языком ru и TTS с Ogg/Opus. Используйте локальное имя speaker и отдельный тестовый токен от 24 символов. Слушает только 127.0.0.1. Совместимость с заводской прошивкой не проверена.",
+  "service": "stdio", "autostart": true,
+  "platform": {
+    "api_versions": [1], "mode": "backend-emulator", "device_models": ["as09a"], "max_devices": 1,
+    "capabilities": ["input.pcm", "output.pcm", "output.pull", "output.stop"]
+  },
+  "uses": {"storage": false, "network": ["127.0.0.1"]},
+  "settings": {
+    "token": {"type": "secret", "label": "Отдельный тестовый токен"},
+    "port": {"type": "integer", "label": "Локальный порт", "default": 18090}
+  },
+  "actions": {
+    "start": {"title": "Запустить адаптер", "example": "Начать", "effect": "write"},
+    "status": {"title": "Состояние адаптера", "example": "Состояние", "effect": "read"},
+    "stop": {"title": "Остановить адаптер", "example": "Остановить", "effect": "write"}
+  },
+  "panel": {
+    "title": "Xiaomi AS09A",
+    "fields": [{"key": "state", "label": "Служба"}],
+    "controls": [{"action": "start", "label": "Запустить"}, {"action": "stop", "label": "Остановить"}]
+  }
+}

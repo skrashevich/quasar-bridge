@@ -29,7 +29,18 @@ type diagnosticsConfig struct {
 	Port          int  `json:"port"`
 }
 
+type platformConfig struct {
+	Alice struct {
+		Enabled *bool `json:"enabled,omitzero"`
+	} `json:"alice,omitzero"`
+}
+
+func (c config) aliceEnabled() bool {
+	return c.Platforms.Alice.Enabled == nil || *c.Platforms.Alice.Enabled
+}
+
 type config struct {
+	Platforms           platformConfig       `json:"platforms,omitzero"`
 	AirPlay             airPlayConfig        `json:"airplay"`
 	Diagnostics         diagnosticsConfig    `json:"diagnostics"`
 	DialogueContext     dialogue.Config      `json:"dialogue_context"`
@@ -77,6 +88,22 @@ func readConfigForCommand(path string, modelOptional bool) (config, error) {
 
 func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	cfg := config{Diagnostics: diagnosticsConfig{Port: 2704}, DialogueContext: dialogue.DefaultConfig(), Routing: bridge.DefaultRoutingConfig(), ConversationLog: journal.DefaultConfig(), AssistantTools: assistant.DefaultConfig(), LocalProgress: progressConfig{AfterMS: 2000, IntervalMS: 4000}, LLMAPI: "chat_completions", LLMMaxOutputTokens: 4096, ListenAfterReply: true, LLMStripPrefixes: bridge.DefaultStripPrefixes(), LLMTTSMarkup: true}
+	// Pick defaults before overlaying the user's routes. Never rewrite explicit
+	// Alice rules into permission to send commands to another vendor.
+	var profile struct {
+		Platforms platformConfig `json:"platforms"`
+	}
+	if json.Unmarshal(raw, &profile) == nil && profile.Platforms.Alice.Enabled != nil && !*profile.Platforms.Alice.Enabled {
+		cfg.Mode = "hybrid"
+		cfg.AirPlay.Disabled = true
+		cfg.Routing.DefaultRoute = "llm"
+		cfg.Routing.Classifier.OnError = "llm"
+		for n, r := range cfg.Routing.Rules {
+			if r.Route == "yandex" {
+				cfg.Routing.Rules[n].Route = "native"
+			}
+		}
+	}
 	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil {
 		return cfg, errors.New("invalid configuration JSON")
 	}
@@ -127,7 +154,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.Listen == "" {
 		cfg.Listen = "localhost:8443"
 	}
-	if cfg.Upstream == "" {
+	if cfg.aliceEnabled() && cfg.Upstream == "" {
 		cfg.Upstream = "wss://uniproxy.alice.yandex.net/uni.ws"
 	}
 	if cfg.Mode == "" {
@@ -201,7 +228,10 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.Mode != "observe" && cfg.Mode != "hybrid" {
 		return cfg, errors.New("mode must be observe or hybrid")
 	}
-	if !validEndpoint(cfg.Upstream, "ws", "wss") {
+	if !cfg.aliceEnabled() && cfg.Mode != "hybrid" {
+		return cfg, errors.New("platforms.alice.enabled=false requires hybrid mode")
+	}
+	if cfg.aliceEnabled() && !validEndpoint(cfg.Upstream, "ws", "wss") {
 		return cfg, errors.New("invalid upstream URL")
 	}
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {

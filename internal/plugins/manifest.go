@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
+	platform "github.com/skrashevich/quasar-bridge/pkg/platform/v1"
 )
 
 const (
@@ -23,6 +24,7 @@ const (
 )
 
 type Manifest struct {
+	Platform            *platform.Spec      `json:"platform,omitzero"`
 	Autostart           bool                `json:"autostart,omitzero"`
 	Context             bool                `json:"context,omitzero"`
 	Events              []string            `json:"events,omitempty"`

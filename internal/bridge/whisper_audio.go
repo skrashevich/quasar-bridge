@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -10,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	opus "github.com/skrashevich/go-opus"
+	platformaudio "github.com/skrashevich/quasar-bridge/pkg/platform/audio"
 )
 
 // Experimental acoustic heuristic calibrated on this speaker. No audio is
@@ -57,9 +56,9 @@ func (n *Native) startWhisper(p *nativeRequest, audio []byte, timing speechTimin
 			return
 		}
 		start := time.Now()
-		var decoder inputOpus
-		decoder.pageDone = timing.pageDone
-		pcm, err := decoder.feed(audio, true, 16000*10)
+		var decoder platformaudio.Decoder
+		decoder.PageDone = timing.pageDone
+		pcm, err := decoder.Feed(audio, true, 16000*10)
 		if err != nil {
 			slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", len(audio), "reason", err.Error())
 			return
@@ -79,104 +78,8 @@ func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
 	if len(b) > 192*1024 {
 		return nil, errors.New("audio limit")
 	}
-	var decoder inputOpus
-	return decoder.feed(b, true, 16000*10)
-}
-
-// One decoder per utterance. WebSocket frames may split a page or packet.
-type inputOpus struct {
-	d               opus.Decoder
-	pending, packet []byte
-	headers         int
-	scratch         [1920]float32
-	pageDone        func(int, int) // Optional byte/sample offsets for one-shot timing.
-}
-
-func (o *inputOpus) feed(chunk []byte, final bool, limit int) (pcm []float32, err error) {
-	b := append(o.pending, chunk...)
-	for len(b) >= 27 {
-		if string(b[:4]) != "OggS" || b[4] != 0 {
-			return nil, errors.New("invalid ogg")
-		}
-		count := int(b[26])
-		if len(b) < 27+count {
-			break
-		}
-		size := 27 + count
-		for _, v := range b[27 : 27+count] {
-			size += int(v)
-		}
-		if len(b) < size {
-			break
-		}
-		page := b[:size]
-		b = b[size:]
-		if oggChecksum(page) != binary.LittleEndian.Uint32(page[22:26]) {
-			return nil, errors.New("ogg checksum")
-		}
-		pos := 27 + count
-		for _, v := range page[27 : 27+count] {
-			o.packet = append(o.packet, page[pos:pos+int(v)]...)
-			pos += int(v)
-			if len(o.packet) > 65536 {
-				return nil, errors.New("packet limit")
-			}
-			if v == 255 {
-				continue
-			}
-			if bytes.HasPrefix(o.packet, []byte("OpusHead")) {
-				if len(o.packet) < 19 || o.packet[9] != 1 || o.packet[18] != 0 {
-					return nil, errors.New("unsupported audio")
-				}
-				// Station pre-roll may begin a new logical Opus stream. Its
-				// headers are metadata, not compressed sound packets.
-				o.d, err = opus.NewDecoderWithOutput(16000, 1)
-				if err != nil {
-					return nil, err
-				}
-				o.headers = 0
-			} else if bytes.HasPrefix(o.packet, []byte("OpusTags")) {
-				if o.headers == 0 {
-					return nil, errors.New("tags before head")
-				}
-				if o.headers > 1 {
-					o.packet = nil
-					continue
-				}
-			} else {
-				if o.headers < 2 {
-					return nil, errors.New("missing audio headers")
-				}
-				count, err := o.d.DecodeToFloat32(o.packet, o.scratch[:])
-				if err != nil {
-					return nil, err
-				}
-				if count < 0 || count > len(o.scratch) {
-					return nil, errors.New("sample limit")
-				}
-				if len(pcm)+count > limit {
-					return pcm, nil
-				}
-				pcm = append(pcm, o.scratch[:count]...)
-			}
-			o.headers++
-			o.packet = nil
-		}
-		if o.pageDone != nil {
-			o.pageDone(len(chunk)-len(b), len(pcm))
-		}
-	}
-	o.pending = b
-	if !final {
-		return pcm, nil
-	}
-	if len(b) != 0 || len(o.packet) != 0 {
-		return nil, errors.New("truncated ogg stream")
-	}
-	if o.headers < 3 {
-		return nil, errors.New("no audio")
-	}
-	return pcm, nil
+	var decoder platformaudio.Decoder
+	return decoder.Feed(b, true, 16000*10)
 }
 
 type whisperMetrics struct {

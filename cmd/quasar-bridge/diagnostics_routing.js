@@ -468,8 +468,8 @@ async function changeRouting(endpoint, body) {
 
 function setupRouting() {
   setupCommandEditor();
-  routeOptions(byId("default-route"), ["yandex", "llm", "home"]);
-  routeOptions(byId("rule-route"), ["yandex", "llm", "home", "command"]);
+  routeOptions(byId("default-route"), ["yandex", "native", "llm", "home"]);
+  routeOptions(byId("rule-route"), ["yandex", "native", "llm", "home", "command"]);
   byId("rule-route").addEventListener("change", showCommandField);
   for (const [key, title] of ruleFields) {
     const label = element("label", "", title);

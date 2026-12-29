@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
+	platformaudio "github.com/skrashevich/quasar-bridge/pkg/platform/audio"
 	common "github.com/skrashevich/quasar-go-genproto/proto/alice/megamind/protos/common"
 	request "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_request"
 	asr "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/asr_result"
@@ -33,7 +34,7 @@ type localSpeech struct {
 	preRoll        []float32
 	waitUntil      time.Time
 	skipped        int
-	decoder        inputOpus
+	decoder        platformaudio.Decoder
 	pcm            chan []byte
 	cancel         context.CancelFunc
 	bytes, samples int
@@ -51,7 +52,7 @@ func (s *localSpeech) end() {
 		close(s.pcm)
 		s.closed = true
 	}
-	s.decoder = inputOpus{}
+	s.decoder = platformaudio.Decoder{}
 	s.preRoll = nil
 }
 
@@ -77,7 +78,7 @@ func (s *localSpeech) decode(chunk []byte, eof bool) bool {
 		return false
 	}
 	remaining := maxSamples - s.samples - len(s.preRoll)
-	samples, err := s.decoder.feed(chunk, eof, remaining+1)
+	samples, err := s.decoder.Feed(chunk, eof, remaining+1)
 	if err != nil || len(samples) > remaining {
 		s.problem = "decode"
 		if err != nil {

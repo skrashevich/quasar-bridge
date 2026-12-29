@@ -119,6 +119,9 @@ func subset(values, allowed []string) bool {
 }
 
 func (m *Manifest) validateService() error {
+	if err := m.validatePlatform(); err != nil {
+		return err
+	}
 	if m.Service != "stdio" && (m.Autostart || m.Playback || m.Events != nil || m.Providers != nil) {
 		return errors.New("background features require a stdio service")
 	}

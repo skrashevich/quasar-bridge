@@ -30,7 +30,7 @@ const enumSettings = {
   mode: [["hybrid", "Гибридный"], ["observe", "Наблюдение"]],
   llm_api: [["chat_completions", "Chat Completions"], ["responses", "Responses"], ["chatgpt", "ChatGPT"]],
   llm_reasoning_effort: [["", "По умолчанию"], ["auto", "Автоматически (n-граммы)"], ["none", "Без рассуждения"], ["minimal", "Минимальное"], ["low", "Низкое"], ["medium", "Среднее"], ["high", "Высокое"], ["xhigh", "Очень высокое"], ["max", "Максимальное"]],
-  "routing.default_route": [["classify", "Классификатор"], ["yandex", "Алиса"], ["llm", "Модель"], ["home", "Умный дом"]],
+  "routing.default_route": [["classify", "Классификатор"], ["native", "Штатный помощник"], ["yandex", "Алиса"], ["llm", "Модель"], ["home", "Умный дом"]],
   "routing.classifier.on_error": [["yandex", "Алиса"], ["llm", "Модель"], ["home", "Умный дом"]]
 };
 const sourceNames = { classifier_builtin: "Локальные n-граммы", classifier_plugin: "Плагин классификации", classifier_fallback: "Резервный маршрут", home_disabled: "Home Assistant отключён", rule: "Совпало правило", default: "Маршрут по умолчанию", classifier: "Классификатор", classifier_cache: "Кеш классификатора", classifier_error: "Ошибка классификатора; выбран резервный маршрут", service_media: "Команда активного медиасервиса", mode: "Режим Bridge", pending: "Нужен классификатор", builtin: "Встроенная команда", bridge_configuration: "Команда управления Bridge", bridge_diagnostics: "Управление веб-интерфейсом", recovery: "Команда восстановления Bridge", music: "Команда воспроизведения музыки", playback: "Управление воспроизведением" };
@@ -48,7 +48,7 @@ function message(id, text = "", error = false) {
 }
 function routeName(route, command) {
   if (route === "command") return command ? "Вызов команды · " + command : "Вызов команды";
-  return ({ yandex: "Алиса", llm: "Модель", home: "Умный дом", music: "Музыка", playback: "Управление воспроизведением", service_media: "Медиасервис", diagnostics: "Веб-интерфейс", classify: "Классификатор", proxy: "Прокси", observe: "Наблюдение" })[route] || route || "Не определён";
+  return ({ native: "Штатный помощник", yandex: "Алиса", llm: "Модель", home: "Умный дом", music: "Музыка", playback: "Управление воспроизведением", service_media: "Медиасервис", diagnostics: "Веб-интерфейс", classify: "Классификатор", proxy: "Прокси", observe: "Наблюдение" })[route] || route || "Не определён";
 }
 function timeText(value) {
   const date = new Date(value);

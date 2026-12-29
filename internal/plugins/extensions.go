@@ -48,6 +48,10 @@ func (s *Store) backgroundLocked() {
 }
 
 func (r *service) runBackground() {
+	if r.item.Platform != nil {
+		r.supervisePlatform()
+		return
+	}
 	if r.item.Autostart {
 		_, _ = r.call(r.lifetime, Request{Method: "start"})
 	}

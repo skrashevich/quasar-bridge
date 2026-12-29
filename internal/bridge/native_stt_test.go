@@ -247,7 +247,7 @@ func TestSpotterEndDropsPrerollKeepsOpusState(t *testing.T) {
 	if handled, err := n.voiceControl(t.Context(), f); !handled || err != nil {
 		t.Fatal("missed boundary")
 	}
-	if s.decoder.headers < 3 || len(s.preRoll) != 0 || s.skipped == 0 {
+	if s.decoder.Packets() < 3 || len(s.preRoll) != 0 || s.skipped == 0 {
 		t.Fatal("invalid decoder state")
 	}
 	s.push(audio, true)

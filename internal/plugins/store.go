@@ -53,6 +53,7 @@ type Binding struct {
 	ClassifierHint string         `json:"classifier_hint"`
 }
 type Grants struct {
+	Platform          *PlatformGrant                 `json:"platform,omitzero"`
 	DialogueOverrides map[string]dialogue.ActionMode `json:"dialogue_overrides,omitempty"`
 	AppendActions     []string                       `json:"append_actions,omitempty"`
 	Autostart         bool                           `json:"autostart,omitzero"`

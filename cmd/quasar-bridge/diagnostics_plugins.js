@@ -154,6 +154,7 @@ const plugins = (() => {
       byId(id).classList.toggle("primary", active);
     }
     byId("plugin-refresh").textContent = installedTab ? "Обновить список" : "Обновить каталог";
+    byId("plugin-voice").hidden = inventory?.alice_enabled === false;
     byId("plugin-voice").disabled = !inventory?.voice;
     if (!inventory) return;
     byId("plugin-status").textContent = [
@@ -711,6 +712,10 @@ const plugins = (() => {
       const bindings = Array.from(rules.children).flatMap(row => row.readBinding());
       const dialogue = Array.from(rules.children, row => row.readDialogue());
       review(operation, m.id, reopen, {source_id: sourceID, autostart: !!grants.autostart?.checked,
+        ...(grants.platform?.checked ? {platform: {
+          endpoints: grants.endpoints.value.split(/\s+/).filter(Boolean),
+          microphone: !!grants.microphone?.checked, native: !!grants.native?.checked
+        }} : {}),
         dialogue_overrides: Object.fromEntries(dialogue.filter(d => d.mode).map(d => [d.id, d.mode])),
         append_actions: dialogue.filter(d => d.append).map(d => d.id),
         context: !!grants.context?.checked, events: selected("events"), providers: selected("providers"), settings: Object.fromEntries(values), bindings, disabled_tools: [...tools].filter(([, input]) => !input.checked).map(([id]) => id)});
@@ -736,6 +741,22 @@ const plugins = (() => {
       return input;
     };
     if (m.autostart) grants.autostart = option("Запускать вместе с Bridge", previous ? previous.autostart : true);
+    if (m.platform) {
+      const spec = m.platform;
+      editor.append(element("h3", "", "Адаптер колонки"),
+        note(spec.device_models.join(", ") + " · " + spec.mode + " · " + spec.capabilities.join(", ")));
+      if (operation === "configure") {
+        grants.platform = option("Принимать запросы от этой колонки и выполнять команды", previous?.platform);
+        grants.endpoints = element("textarea");
+        grants.endpoints.value = (previous?.platform?.endpoints || []).join("\n");
+        editor.append(field("Имена из инструкции адаптера, до " + spec.max_devices + ". Каждое с новой строки", grants.endpoints),
+          note("Используйте локальные имена. Не вводите серийные номера или токены."));
+        if (spec.capabilities.includes("input.pcm")) grants.microphone = option("Принимать звук с микрофона для распознавания", previous?.platform?.microphone);
+        if (spec.capabilities.includes("native.forward")) grants.native = option("Передавать команды штатному помощнику этой колонки", previous?.platform?.native);
+      } else {
+        editor.append(note("После установки, обновления или отката откройте настройки и разрешите подключение колонки. До привязки адаптер не запустится."));
+      }
+    }
     if (m.context) grants.context = option("Передавать контекст запроса — источник, идентификаторы, обращение и начало фразы", previous?.context);
     if (m.events?.length) {
       editor.append(element("h3", "", "События без текста запросов"));
@@ -744,7 +765,7 @@ const plugins = (() => {
     if (m.providers?.length) {
       editor.append(element("h3", "", "Участие в диалоге"), note("Для каждой роли можно включить одно расширение. Разрешайте доступ только доверенным разработчикам."));
       for (const id of m.providers) grants.providers.push([id, option(providerLabels[id], previous?.providers?.includes(id))]);
-      if (m.stt) editor.append(note("Языки распознавания — " + m.stt.languages.join(", ") + ". После установки проверьте запись и выберите режим в разделе «Распознавание речи»."));
+      if (m.stt) editor.append(note("Языки распознавания — " + m.stt.languages.join(", ") + (inventory.alice_enabled === false ? ". После установки проверьте запись в настройках плагина." : ". После установки проверьте запись и выберите режим в разделе «Распознавание речи».")));
     }
     if (operation === "update") {
       const old = previous.source.manifest;
@@ -766,6 +787,11 @@ const plugins = (() => {
           clearSecrets.set(id, clear);
         }
       }
+    }
+    if (m.platform) {
+      editor.append(actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
+      reopen();
+      return;
     }
     editor.append(element("h3", "", "Действия и фразы"),
       note("Сначала проверяются действия со словом активации. При совпадении обычных фраз важен порядок действий. " + (inventory.classifier_enabled
@@ -824,7 +850,12 @@ const plugins = (() => {
         element("div", "small plugin-value", details.join(" · ")));
       info.append(row);
     }
-    if (!item.bindings?.length) info.append(note("Голосовые фразы не выбраны."));
+    if (m.platform) {
+      const g = item.platform;
+      info.append(note(g ? "Привязаны устройства — " + g.endpoints.join(", ") +
+        (g.microphone ? ". Разрешён микрофон" : "") + (g.native ? ". Разрешён штатный помощник" : "") : "Нужно разрешить подключение в настройках."));
+      if (item.service_key) info.append(note("Зарегистрировано устройств — " + (item.platform_devices || 0)));
+    } else if (!item.bindings?.length) info.append(note("Голосовые фразы не выбраны."));
     if (m.media) {
       for (const id of ["media", "volume"]) {
         if (m.actions[id] && !item.bindings?.some(b => b.action === id)) {
@@ -982,6 +1013,12 @@ const plugins = (() => {
       const trust = element("input");
       trust.type = "checkbox";
       const web = plan.confirmation === "web";
+      if (!web && inventory.alice_enabled === false) {
+        info.append(note("Для этой операции панель требует голосовой код Алисы. В текущем профиле используйте локальную команду quasar-bridge -plugin-edit с остановленным Bridge."),
+          button("Назад", returnToEditor, "quiet"));
+        show(operations[operation] + " · " + source.manifest.name, info);
+        return;
+      }
       const accept = form(() => {
         const request = {plan_id: plan.plan_id, trust: trust.checked};
         if (web) run("Применяем изменения…", () => submit("apply", request, plan));

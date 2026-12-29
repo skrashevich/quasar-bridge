@@ -74,6 +74,9 @@ func (s Snapshot) dialogueMode(id string) dialogue.ActionMode {
 
 func validateSnapshot(s Snapshot) error {
 	m := s.Package.Manifest
+	if err := s.validatePlatformGrant(); err != nil {
+		return err
+	}
 	if s.Autostart && !m.Autostart || s.Context && !m.Context || !subset(s.Events, m.Events) || !subset(s.Providers, m.Providers) {
 		return errors.New("Запрошенные возможности отсутствуют в манифесте.")
 	}
@@ -186,14 +189,15 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 	}
 	for _, i := range reg.Installed {
 		p := i.Package
-		if !i.Enabled || p.Manifest.Service != "" && s.disabled(p.Manifest.ID) || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
+		if !i.Enabled || p.Manifest.Platform != nil || p.Manifest.Service != "" && s.disabled(p.Manifest.ID) || p.Manifest.ID != replacing && s.ProblemFor(base, i) != "" {
 			continue
 		}
 		exe := filepath.Join(s.release(p), "run")
 		key := snapshotKey(i)
 		run := bridge.PluginRun{
-			Offline: len(p.Manifest.Uses.Network) == 0,
-			Context: i.Context, Secrets: i.secretValues(),
+			NeedsPlayer: p.Manifest.Playback || p.Manifest.Media,
+			Offline:     len(p.Manifest.Uses.Network) == 0,
+			Context:     i.Context, Secrets: i.secretValues(),
 			Directory: filepath.Join(s.root, "data", i.Instance),
 			Settings:  s.configPath(i), Version: p.Manifest.Version,
 			Acquire: func(ctx context.Context) (context.Context, context.CancelFunc, error) {
@@ -303,6 +307,7 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 			return nil, errors.New("Новая версия использует несовместимый формат данных.")
 		}
 		previous := i.Snapshot
+		previous.Platform = nil // rollback must not restore an old binding
 		i.Previous = &previous
 		i.Package = pkg
 	case "configure":
@@ -317,6 +322,7 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 			return nil, errors.New("Нет предыдущей версии.")
 		}
 		prev := *i.Previous
+		prev.Platform = nil
 		if (prev.Package.Manifest.Service == "") != (i.Package.Manifest.Service == "") || prev.Package.Manifest.ID != e.ID || prev.Package.Manifest.DataVersion != i.Package.Manifest.DataVersion {
 			return nil, errors.New("Предыдущая версия несовместима.")
 		}
@@ -345,6 +351,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 	if p.Downloads() || e.Operation == "configure" {
 		if err := i.setSettings(e.Settings); err != nil {
 			return nil, err
+		}
+		if p.Downloads() && e.Platform != nil {
+			return nil, errors.New("Сначала установите адаптер, затем отдельно разрешите подключение устройств.")
 		}
 		i.Grants = e.Grants
 		i.Bindings = e.Bindings
@@ -379,6 +388,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 		p.next.AirPlayManaged = true
 	}
 	p.Item = i
+	if i.Platform != nil && i.Enabled && !p.Removes() {
+		p.Warnings = append(p.Warnings, "Адаптер сможет отправлять запросы от привязанных устройств, запускать команды, обращаться к модели и управлять умным домом.")
+	}
 	if !p.Removes() && i.Enabled && i.Package.Manifest.Service != "" {
 		// Leave room for the host tools in providers limited to 128 functions.
 		count := 0

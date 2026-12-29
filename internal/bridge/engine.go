@@ -43,6 +43,7 @@ type MediaAction struct {
 }
 
 type Engine struct {
+	PlatformOnly  bool // no Alice transport is available to handle native routes
 	Extensions    ExtensionHost
 	Configuration bool
 	Recovery      func(context.Context, string) (string, error)
@@ -53,14 +54,15 @@ type Engine struct {
 	}
 	LLM Completer
 	// Classifier pins the selected backend and its cache identity for one decision.
-	Classifier    func(ClassifierSettings) (Completer, string)
-	Assistant     Completer
-	Home          HomeHandler
-	Playback      PlaybackController
-	Music         MusicStarter
-	Dialogue      *dialogue.Store
-	AutoReasoning bool
-	TTSMarkup     bool
+	Classifier        func(ClassifierSettings) (Completer, string)
+	Assistant         Completer
+	PlatformAssistant Completer // Toolset without Station controls or host administration.
+	Home              HomeHandler
+	Playback          PlaybackController
+	Music             MusicStarter
+	Dialogue          *dialogue.Store
+	AutoReasoning     bool
+	TTSMarkup         bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
@@ -87,6 +89,9 @@ func (e *Engine) Prepare(ctx context.Context) context.Context {
 }
 
 func (e *Engine) Resolve(ctx context.Context, text string) (Resolution, error) {
+	if e.PlatformOnly {
+		return e.ResolvePlatform(ctx, text, false)
+	}
 	return e.ResolveDecision(ctx, text, e.Decide(ctx, text))
 }
 func (e *Engine) ResolveDecision(ctx context.Context, text string, decision RouteDecision) (Resolution, error) {
@@ -344,6 +349,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	ctx, snapshot, ticket := e.dialogue().Start(ctx)
 	p := e.policy()
 	defer func() {
+		if decision.Route == "native" && !e.PlatformOnly {
+			decision.Route = "yandex"
+		}
 		// Choose the cloud path before Native can start local progress/TTS.
 		if decision.Route == "home" && e.Home == nil {
 			decision.Route = "yandex"

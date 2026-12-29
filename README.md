@@ -91,6 +91,8 @@ Quasar Bridge учит Яндекс Станцию отвечать с помо�
 
 [Сервисные плагины](https://github.com/skrashevich/quasar-bridge-plugins/tree/main/plugins/services.md) могут оставаться запущенными между запросами, добавлять свои голосовые команды, инструменты модели и разделы веб-панели. В **Расширения → Установленные → Управление → Настройки** для каждого действия можно выбрать [фразу, слово активации или их сочетание](docs/plugins.md#слова-активации). Доступ модели настраивается отдельно. Минимальный пример — [секундомер](https://github.com/skrashevich/quasar-bridge-plugins/tree/main/plugins/examples/stopwatch).
 
+[Колонки других производителей](docs/platform-plugins.md) могут запускать тот же Bridge с плагином платформы. Для Linux есть профиль без Алисы и экспериментальный пример голосового API Xiaomi AS09A.
+
 [Установка и обновление](docs/plugins.md) · [Первый плагин на sh или Go](https://github.com/skrashevich/quasar-bridge-plugins/blob/main/plugins/README.md) · [Несколько плагинов в одном репозитории](https://github.com/skrashevich/quasar-bridge-plugins/tree/main/plugins/template/collection/README.md) · [Справочник по протоколу](https://github.com/skrashevich/quasar-bridge-plugins/tree/main/plugins/protocol.md) · [Каталог сообщества](https://github.com/skrashevich/quasar-bridge-plugins/tree/main/plugins/catalog/README.md)
 
 ### Вход в ChatGPT и выбор модели

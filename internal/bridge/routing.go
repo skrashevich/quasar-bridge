@@ -205,7 +205,7 @@ func foldTerms(terms []string, refusal bool) ([]string, error) {
 	return out, nil
 }
 func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
-	if !directRoute(cfg.DefaultRoute) && cfg.DefaultRoute != "classify" {
+	if !directRoute(cfg.DefaultRoute) && cfg.DefaultRoute != "native" && cfg.DefaultRoute != "classify" {
 		return nil, errors.New("invalid routing default_route")
 	}
 	if !directRoute(cfg.Classifier.OnError) {
@@ -244,7 +244,7 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 			if p.commands[rule.Command] == nil {
 				return fail("command must name a registered routing command")
 			}
-		} else if rule.Command != "" || !directRoute(rule.Route) {
+		} else if rule.Command != "" || !directRoute(rule.Route) && rule.Route != "native" {
 			return fail("invalid route")
 		}
 		m := rule.Match
