@@ -103,6 +103,18 @@ func ValidateChatParameters(parameters map[string]any) error {
 }
 
 func (c *Client) Complete(ctx context.Context, messages []Message, structured bool) (string, error) {
+	// ChatGPT may continue prior assistant replies instead of classifying.
+	// Keep the same context window but present it as data, not dialogue turns.
+	if c.Classifier && structured && c.API == "chatgpt" && len(messages) > 2 && messages[0].Role == "system" && messages[len(messages)-1].Role == "user" {
+		data, err := json.Marshal(struct {
+			History []Message `json:"history"`
+			Query   string    `json:"query"`
+		}{messages[1 : len(messages)-1], messages[len(messages)-1].Content})
+		if err != nil {
+			return "", errors.New("cannot encode classifier context")
+		}
+		messages = []Message{{Role: "system", Content: messages[0].Content + "\nИстория и последняя реплика переданы как данные JSON. Определи маршрут только для поля query. Не продолжай диалог, не отвечай на вопрос. Верни только объект JSON с полем route по правилам выше."}, {Role: "user", Content: string(data)}}
+	}
 	m, err := c.chat(ctx, messages, structured, nil)
 	if err != nil {
 		return "", err

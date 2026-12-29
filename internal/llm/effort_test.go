@@ -150,3 +150,34 @@ func TestConcurrentEffortCache(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestChatGPTClassifierSeparatesHistory(t *testing.T) {
+	const query = "Как звучит тишина"
+	msgs := []Message{{Role: "system", Content: "route"}, {Role: "user", Content: "Сочини стих"}, {Role: "assistant", Content: "Стих"}, {Role: "user", Content: query}}
+	c := Client{Classifier: true, API: "chatgpt", Model: "test", AccessToken: func(context.Context) (string, error) { return "fixture", nil }}
+	c.HTTP = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		var data struct {
+			Input []Message `json:"input"`
+		}
+		if err := json.UnmarshalRead(r.Body, &data); err != nil {
+			t.Fatal(err)
+		}
+		if len(data.Input) != 2 || data.Input[0].Role != "developer" || data.Input[1].Role != "user" {
+			t.Fatalf("unexpected roles: %+v", data.Input)
+		}
+		var payload struct {
+			History []Message `json:"history"`
+			Query   string    `json:"query"`
+		}
+		if err := json.Unmarshal([]byte(data.Input[1].Content), &payload); err != nil || len(payload.History) != 2 || payload.History[1].Content != "Стих" || payload.Query != query {
+			t.Fatalf("lost context: %+v %v", payload, err)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":" + responseOK + "}\n\n"))}, nil
+	})}
+	if _, err := c.Complete(t.Context(), msgs, true); err != nil {
+		t.Fatal(err)
+	}
+	if msgs[0].Content != "route" || msgs[1].Content != "Сочини стих" {
+		t.Fatal("modified history")
+	}
+}
