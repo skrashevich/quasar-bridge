@@ -34,7 +34,10 @@ func TestChatGPTConfiguredClientUsesAccountInsteadOfAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newLLMClient(cfg, "unrelated-paid-api-key")
+	c, err := newLLMClient(cfg, "unrelated-paid-api-key")
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.HTTP = &http.Client{Transport: chatGPTTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer subscription-fixture" {
 			t.Fatal("subscription request used the wrong endpoint or credential")

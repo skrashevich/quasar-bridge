@@ -13,19 +13,24 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
 
-func newLLMClient(cfg config, apiKey string) *llm.Client {
+func newLLMClient(cfg config, apiKey string) (*llm.Client, error) {
+	hc, err := llm.NewHTTPClient(cfg.LLMProxy, cfg.LLMProxyHosts)
+	if err != nil {
+		return nil, err
+	}
 	c := &llm.Client{
 		BaseURL: cfg.LLMBaseURL, Model: cfg.LLMModel, APIKey: apiKey,
 		API: cfg.LLMAPI, ReasoningEffort: cfg.LLMReasoningEffort,
 		MaxOutputTokens: cfg.LLMMaxOutputTokens, HostedTools: cfg.LLMHostedTools,
 		ChatParameters: cfg.LLMChatParameters,
+		HTTP:           hc,
 	}
 	if cfg.LLMAPI == "chatgpt" {
 		store := &chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}
 		c.AccessToken = store.Token
 		c.APIKey = ""
 	}
-	return c
+	return c, nil
 }
 
 func runChatGPTAuth(ctx context.Context, action, path, address string, out io.Writer) error {

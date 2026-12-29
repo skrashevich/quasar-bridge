@@ -10,6 +10,8 @@
   "tls_key": "certs/server.key",
   "allowed_ips": [],
   "llm_base_url": "https://llm.example.invalid/v1",
+  "llm_proxy": "",
+  "llm_proxy_hosts": [],
   "llm_model": "your-model",
   "llm_system_prompt": "",
   "llm_api": "chat_completions",
