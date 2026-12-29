@@ -107,7 +107,7 @@ func rejectedOptimization(resp *http.Response) error {
 	if e.Param == "prompt_cache_key" || strings.Contains(msg, "prompt_cache_key") {
 		return errCacheUnsupported
 	}
-	if e.Param == "reasoning.effort" || e.Param == "reasoning" || strings.Contains(msg, "reasoning.effort") {
+	if e.Param == "reasoning.effort" || e.Param == "reasoning_effort" || e.Param == "reasoning" || strings.Contains(msg, "reasoning.effort") || strings.Contains(msg, "reasoning_effort") {
 		return errEffortUnsupported
 	}
 	return nil

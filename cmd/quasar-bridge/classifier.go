@@ -1,7 +1,6 @@
 package main
 
 import (
-	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -34,15 +33,10 @@ func classifierClient(primary *llm.Client) func(bridge.ClassifierSettings) (brid
 			}
 			client.SubscriptionModel = nil
 		}
+		client.Efforts = primary.Efforts
+		client.Classifier = true
 		if s.ReasoningEffort != "" {
-			if client.API == "" || client.API == "chat_completions" {
-				params := map[string]any{}
-				maps.Copy(params, client.ChatParameters)
-				params["reasoning_effort"] = s.ReasoningEffort
-				client.ChatParameters = params
-			} else {
-				client.ReasoningEffort = s.ReasoningEffort
-			}
+			client.ReasoningEffort = s.ReasoningEffort
 		}
 		return &client, client.Model
 	}

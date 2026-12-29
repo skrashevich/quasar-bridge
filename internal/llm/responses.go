@@ -69,11 +69,8 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 		"model": model, "input": input, "stream": streamResponses,
 		"store": false, "max_output_tokens": budget,
 	}
-	effort := c.ReasoningEffort
-	auto := !structured && effort == "" && ctx.Value(simpleRequestKey{}) == true
-	if auto {
-		effort = "none"
-	}
+	auto := (!structured && c.ReasoningEffort == "" && ctx.Value(simpleRequestKey{}) == true) || (c.Classifier && c.ReasoningEffort == "auto")
+	effort, source := c.chooseEffort(model, c.ReasoningEffort, auto)
 	if effort != "none" && len(tools) > 0 {
 		request["include"] = []string{"reasoning.encrypted_content"}
 	}
@@ -148,20 +145,16 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 		request["prompt_cache_key"] = key
 	}
 	for {
-		if tag, ok := ctx.Value(traceTagKey{}).(string); ok {
-			selected := "default"
-			if r, ok := request["reasoning"].(map[string]string); ok {
-				selected = r["effort"]
-			}
-			slog.Info("llm_generation", "request", tag, "effort", selected, "auto_simple", auto, "cache_key", request["prompt_cache_key"] != nil)
-		}
+		logEffort(ctx, model, effort, source, c.Classifier, auto, request["prompt_cache_key"] != nil)
 		data, err := c.post(ctx, "/responses", request)
 		switch {
 		case cache && errors.Is(err, errCacheUnsupported):
 			cache = false
 			delete(request, "prompt_cache_key")
 			slog.Info("llm_optional_parameter_rejected", "param", "prompt_cache_key")
-		case auto && errors.Is(err, errEffortUnsupported):
+		case (auto || c.Classifier) && effort != "" && errors.Is(err, errEffortUnsupported):
+			c.recordEffort(model, effort, -1)
+			effort, source = "", "rejected"
 			auto = false
 			delete(request, "reasoning")
 			if len(tools) > 0 {
@@ -253,4 +246,15 @@ func parseResponse(data []byte) (Message, error) {
 		return Message{}, errors.New("LLM returned no answer")
 	}
 	return message, nil
+}
+
+func logEffort(ctx context.Context, model, effort, source string, classifier, auto, cache bool) {
+	tag, _ := ctx.Value(traceTagKey{}).(string)
+	if tag == "" && !classifier {
+		return
+	}
+	if effort == "" {
+		effort = "default"
+	}
+	slog.Info("llm_generation", "request", tag, "model", model, "classifier", classifier, "effort", effort, "effort_source", source, "auto_simple", auto && !classifier, "cache_key", cache)
 }

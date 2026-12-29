@@ -57,6 +57,8 @@ type Client struct {
 	APIKey            string
 	API               string
 	ReasoningEffort   string
+	Efforts           *EffortCache
+	Classifier        bool
 	MaxOutputTokens   int
 	HostedTools       []string
 	SearchContextSize string
@@ -184,7 +186,21 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 		request["tool_choice"] = "auto"
 		request["parallel_tool_calls"] = false
 	}
+	if c.Classifier && c.ReasoningEffort != "" {
+		effort, source := c.chooseEffort(c.Model, c.ReasoningEffort, c.ReasoningEffort == "auto")
+		if effort != "" {
+			request["reasoning_effort"] = effort
+		} else {
+			delete(request, "reasoning_effort")
+		}
+		logEffort(ctx, c.Model, effort, source, true, c.ReasoningEffort == "auto", false)
+	}
 	data, err := c.post(ctx, "/chat/completions", request)
+	if effort, _ := request["reasoning_effort"].(string); c.Classifier && effort != "" && errors.Is(err, errEffortUnsupported) {
+		c.recordEffort(c.Model, effort, -1)
+		delete(request, "reasoning_effort")
+		data, err = c.post(ctx, "/chat/completions", request)
+	}
 	if err != nil {
 		return Message{}, err
 	}
@@ -327,7 +343,7 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if path == "/responses" && (c.PromptCache || ctx.Value(simpleRequestKey{}) == true) {
+		if ctx.Value(probeKey{}) == true || c.Classifier || (path == "/responses" && (c.PromptCache || ctx.Value(simpleRequestKey{}) == true)) {
 			if rejected := rejectedOptimization(resp); rejected != nil {
 				return nil, rejected
 			}

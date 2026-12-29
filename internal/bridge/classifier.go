@@ -85,7 +85,7 @@ func (c ClassifierSettings) validate() error {
 		return errors.New("invalid classifier provider")
 	}
 	switch c.ReasoningEffort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	case "", "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max":
 	default:
 		return errors.New("invalid classifier reasoning_effort")
 	}

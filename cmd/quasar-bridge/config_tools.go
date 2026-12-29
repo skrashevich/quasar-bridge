@@ -35,7 +35,7 @@ var voiceSettings = []voiceSetting{
 	{"diagnostics.network_access", "Логическое: разрешить доступ к веб-панели диагностики по сети. По умолчанию false: доступ только через localhost. Применяется reload без перезапуска.", "", false},
 	{"llm_model", "Модель LLM; непустая строка в hybrid. Наличие модели на сервере отдельно не проверяется.", "QUASAR_LLM_MODEL", true},
 	{"llm_api", "API: chat_completions, responses или chatgpt. Зависимые параметры меняй одним вызовом.", "QUASAR_LLM_API", true},
-	{"llm_reasoning_effort", "Для responses и chatgpt. В режиме auto локальные n-граммы отключают рассуждения для простых реплик, для остальных действует выбор модели. Доступны также пустая строка, none, minimal, low, medium, high, xhigh, max.", "QUASAR_LLM_REASONING_EFFORT", true},
+	{"llm_reasoning_effort", "Для responses и chatgpt. В режиме auto для простых реплик выбирается быстрый поддерживаемый режим, для остальных действует выбор модели. Доступны также пустая строка, none, minimal, low, medium, high, xhigh, max.", "QUASAR_LLM_REASONING_EFFORT", true},
 	{"llm_max_output_tokens", "Лимит выходных токенов: положительное целое число.", "", true},
 	{"llm_hosted_tools", "Массив серверных инструментов: web_search, code_interpreter для responses; для chatgpt только web_search; [] отключает.", "", true},
 	{"llm_chat_parameters", "Объект параметров chat_completions: temperature, max_tokens, max_completion_tokens, response_format, chat_template_kwargs, reasoning_effort. {} очищает.", "QUASAR_LLM_CHAT_PARAMETERS", true},

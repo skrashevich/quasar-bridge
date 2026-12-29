@@ -108,7 +108,7 @@
             <p class="muted small">Сервер получит запрос и выбранную историю. Ключ основной модели не передаётся. Отдельный ключ задаётся на устройстве.</p>
           </div>
           <div class="rule-grid">
-            <label>Режим рассуждения<select id="classifier-effort"><option value="">По умолчанию</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+            <label>Режим рассуждения<select id="classifier-effort"><option value="">По умолчанию</option><option value="auto">Автоматически по модели</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
             <label>Тайм-аут, мс<input id="classifier-timeout" type="number" min="1" max="60000" required></label>
             <label>Сообщений из истории<input id="classifier-context" type="number" min="0" max="100" placeholder="Вся доступная история"></label>
           </div>

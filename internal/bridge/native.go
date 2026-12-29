@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
 	"github.com/skrashevich/quasar-bridge/internal/sound"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
@@ -784,7 +785,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			}
 		} else if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
-				decision := routed.Decide(p.ctx, text)
+				decision := routed.Decide(llm.WithTraceTag(p.ctx, requestTag(p.id)), text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "attempts", decision.Attempts)
 				stop := func() {}
 				if p.speech == nil && decision.Route != "yandex" && n.ProgressAfter > 0 {

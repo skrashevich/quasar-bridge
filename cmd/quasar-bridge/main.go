@@ -44,6 +44,7 @@ func main() {
 	migrate := flag.String("migrate-airplay", "", "installer: preserve previously used AirPlay from the matching release or a local package directory")
 	validate := flag.Bool("check-config", false, "validate configuration without contacting backends")
 	listModels := flag.Bool("list-models", false, "list available LLM models as ID and quoted label (tab-separated); no model selection required")
+	probeEffort := flag.Bool("probe-reasoning", false, "compare reasoning modes with synthetic requests, save per-model timing profiles and exit")
 	probeCompat := flag.Bool("probe-llm-compat", false, "probe Chat Completions parameter compatibility and print a JSON override object without changing configuration")
 	chatGPTAuth := flag.String("chatgpt-auth", "", "manage ChatGPT subscription: login, status, logout or models")
 	chatGPTListen := flag.String("chatgpt-login-listen", "127.0.0.1:1455", "loopback address for ChatGPT browser sign-in (use SSH forwarding on a speaker)")
@@ -99,6 +100,9 @@ func main() {
 	if *listModels {
 		diagnostics++
 	}
+	if *probeEffort {
+		diagnostics++
+	}
 	if *probeCompat {
 		diagnostics++
 	}
@@ -132,6 +136,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *probeEffort {
+		if err := compareReasoning(ctx, cfg, effortPath(*path)); err != nil {
+			slog.Error("reasoning_comparison_failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *probeCompat {
 		ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 		defer cancel()
@@ -220,6 +231,7 @@ func main() {
 	}}
 	logs := new(journal.Writer)
 	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
+	lc.Efforts = llm.LoadEffortCache(effortPath(*path))
 	engine := &bridge.Engine{AutoReasoning: cfg.LLMReasoningEffort == "auto", LLM: lc, Classifier: classifierClient(lc), SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	// Recovery is a direct command path, independent of assistant tool settings
 	// and of the availability of either the classifier or the dialogue model.
@@ -397,6 +409,13 @@ func main() {
 		}
 
 		proxy.Voice = configuration.plugins.store.VoicePolicy
+		if voice, _ := proxy.Voice(); !voice.Offline() && cfg.LLMAPI == "chatgpt" && (cfg.LLMReasoningEffort == "auto" || cfg.Routing.Classifier.ReasoningEffort == "auto") {
+			go func() {
+				if _, err := lc.Models(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("reasoning_catalog_unavailable")
+				}
+			}()
+		}
 		var warmConnection func(context.Context)
 		if cfg.LLMConnectionWarmup && cfg.LLMAPI == "chatgpt" {
 			warmConnection = chatGPTWarmup(lc.HTTP)
