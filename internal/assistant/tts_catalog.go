@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"unicode"
+
+	"github.com/skrashevich/quasar-bridge/internal/ttsvoice"
 )
 
 type ttsCatalogEntry struct {
@@ -12,16 +14,14 @@ type ttsCatalogEntry struct {
 	Name string `json:"name"`
 }
 
-// Each voice returned distinct, decodable Opus on repeated UniProxy
-// TtsGenerate requests using <speaker voice="..."> with ru-RU.
-var ttsVoiceCatalog = []ttsCatalogEntry{
-	{ID: "alyss", Name: "Алисс"},
-	{ID: "jane", Name: "Джейн"},
-	{ID: "ermil", Name: "Ермил"},
-	{ID: "zahar", Name: "Захар"},
-	{ID: "kostya", Name: "Костя"},
-	{ID: "oksana", Name: "Оксана"},
-	{ID: "omazh", Name: "Омаж"},
+var ttsVoiceCatalog = voiceCatalogEntries()
+
+func voiceCatalogEntries() []ttsCatalogEntry {
+	entries := make([]ttsCatalogEntry, 0, len(ttsvoice.Catalog))
+	for _, v := range ttsvoice.Catalog {
+		entries = append(entries, ttsCatalogEntry{ID: v.ID, Name: v.Name})
+	}
+	return entries
 }
 
 func searchTTSCatalog(args string) ([]ttsCatalogEntry, error) {
