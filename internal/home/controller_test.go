@@ -430,3 +430,39 @@ func TestHomeAnswerNamesDevicesWithoutEntityIDs(t *testing.T) {
 		})
 	}
 }
+
+// User story: "включи телевизор" must work as well as "выключи телевизор".
+// The allowlist had media_player.turn_off but not media_player.turn_on, so the
+// home controller rejected a valid power-on plan with "home service not allowed".
+func TestHomeAllowsTurningOnMediaPlayer(t *testing.T) {
+	state := "off"
+	actions := 0
+	c := Controller{Domains: []string{"media_player"}, Tools: toolFunc(func(_ context.Context, name string, args map[string]any) (jsontext.Value, error) {
+		switch name {
+		case "ha_get_skill_guide":
+			return json.Marshal(map[string]any{"success": true})
+		case "ha_search":
+			return json.Marshal(map[string]any{"entities": []Entity{{ID: "media_player.tv", Name: "Телевизор", State: state, Area: "Гостиная"}}, "has_more": false})
+		case "ha_get_entity_exposure":
+			return json.Marshal(map[string]any{"success": true, "exposed_to": map[string]any{"conversation": true}})
+		case "ha_call_service":
+			actions++
+			if args["domain"] != "media_player" || args["service"] != "turn_on" || args["entity_id"] != "media_player.tv" {
+				t.Fatalf("wrong service target: %+v", args)
+			}
+			state = "on"
+			return json.Marshal(map[string]any{"success": true})
+		case "ha_get_state":
+			return json.Marshal(map[string]any{"data": map[string]any{"entity_id": "media_player.tv", "state": state}})
+		default:
+			t.Fatalf("unexpected tool %q", name)
+			return nil, nil
+		}
+	}), Planner: plannerFunc(func(_ context.Context, _ []llm.Message, _ bool) (string, error) {
+		return `{"answer":"Включаю телевизор","actions":[{"domain":"media_player","service":"turn_on","entity_id":"media_player.tv","data":{}}]}`, nil
+	})}
+	answer, err := c.Handle(t.Context(), "Включи телевизор")
+	if err != nil || actions != 1 || state != "on" {
+		t.Fatalf("answer=%q err=%v actions=%d state=%q", answer, err, actions, state)
+	}
+}
