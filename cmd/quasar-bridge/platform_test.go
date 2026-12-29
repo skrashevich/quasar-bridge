@@ -58,7 +58,7 @@ func TestLocalPluginUsedByBothPlatforms(t *testing.T) {
 	if err = applyPluginFile(t.Context(), path, cfg, filepath.Join(dir, "install.json")); err != nil {
 		t.Fatal(err)
 	}
-	store := plugins.Open(path)
+	store := plugins.OpenForEcosystem(path,cfg.ecosystem())
 	defer store.CloseServices()
 	engine := &bridge.Engine{Extensions: store}
 	if err := engine.SetRouting(store.Compose(cfg.Routing)); err != nil {
@@ -73,5 +73,19 @@ func TestLocalPluginUsedByBothPlatforms(t *testing.T) {
 	b, err := engine.ResolvePlatform(ctx, text, false)
 	if err != nil || a.Answer != b.Answer || b.Route != "command" {
 		t.Fatal(b, err)
+	}
+}
+
+func TestPluginEcosystemProfile(t *testing.T) {
+	original, err := parseConfig([]byte("{}"), false)
+	if err != nil || original.ecosystem() != "yandex" || !original.aliceEnabled() {
+		t.Fatal("default Station profile", err)
+	}
+	cfg, err := parseConfig([]byte(`{"platforms":{"ecosystem":"demo"},"llm_model":"test","llm_base_url":"http://localhost:8080"}`), false)
+	if err != nil || cfg.aliceEnabled() || cfg.ecosystem() != "demo" || cfg.Mode != "hybrid" {
+		t.Fatal("external profile", err)
+	}
+	if _, err := parseConfig([]byte(`{"platforms":{"ecosystem":"../demo"},"llm_model":"test","llm_base_url":"http://localhost:8080"}`), false); err == nil {
+		t.Fatal("invalid ecosystem accepted")
 	}
 }

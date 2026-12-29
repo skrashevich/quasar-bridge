@@ -57,7 +57,7 @@ type pluginJob struct {
 }
 
 func newPluginPanel(c *configurationControl) *pluginPanel {
-	p := &pluginPanel{c: c, store: plugins.Open(c.path), secret: []byte(rand.Text()), fetch: make(chan struct{}, 2), sessions: map[string]*pluginSession{}}
+	p := &pluginPanel{c: c, store: plugins.OpenForEcosystem(c.path, c.active.ecosystem()), secret: []byte(rand.Text()), fetch: make(chan struct{}, 2), sessions: map[string]*pluginSession{}}
 	if p.store.Problem != "" {
 		slog.Warn("plugins_registry_unavailable", "error", p.store.Problem)
 	}
@@ -139,7 +139,7 @@ func (p *pluginPanel) inventory(token string) any {
 		list = append(list, e)
 	}
 	voice, _ := p.store.VoicePolicy()
-	return map[string]any{"alice_enabled": p.c.active.aliceEnabled(), "voice": voice, "wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
+	return map[string]any{"ecosystem": p.c.active.ecosystem(), "alice_enabled": p.c.active.aliceEnabled(), "voice": voice, "wake_words": words, "csrf_token": token, "generation": reg.Generation, "installed": list, "routing_revision": p.c.engine.RoutingStatus().Revision, "classifier_enabled": p.c.active.Routing.ClassifierEnabled(), "device": plugins.CurrentDevice(), "free_bytes": p.store.FreeBytes(), "uid": os.Geteuid(), "problem": p.store.Problem}
 }
 func (p *pluginPanel) catalog() any {
 	c := p.store.Catalog
@@ -319,6 +319,9 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pkg.Source, err = p.store.GitHub.Resolve(ctx, choices[0].URL, false)
+		}
+		if err == nil {
+			err = p.store.CheckCompatibility(pkg.Manifest)
 		}
 		if err != nil {
 			writeDiagnosticResult(w, nil, err)

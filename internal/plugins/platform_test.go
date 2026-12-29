@@ -2,7 +2,7 @@ package plugins
 
 import (
 	"encoding/json/v2"
-	"os"
+	v1 "github.com/skrashevich/quasar-bridge/pkg/platform/v1"
 	"slices"
 	"testing"
 
@@ -11,17 +11,17 @@ import (
 
 func adapterFixture(t *testing.T, version string) (Manifest, Package) {
 	t.Helper()
-	data, err := os.ReadFile("../../plugins/examples/as09a/plugin.base.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m Manifest
-	if err = json.Unmarshal(data, &m); err != nil {
-		t.Fatal(err)
-	}
-	m.Version = version
+	m := Manifest{ID: "test-speaker", Name: "Test speaker", Summary: "Platform fixture", License: "MIT", Version: version,
+		Schema: 1, Protocol: 1, DataVersion: 1, Service: "stdio", Autostart: true, Uses: Uses{Network: []string{}},
+		Ecosystems: []string{"demo"},
+		Platform:   &v1.Spec{Versions: []int{1}, Mode: "replacement", Models: []string{"sample"}, MaxDevices: 1, Capabilities: []string{"input.pcm", "output.pcm", "output.stop"}},
+		Actions: map[string]Action{
+			"start":  {Title: "Start", Example: "start", Effect: "write"},
+			"stop":   {Title: "Stop", Example: "stop", Effect: "write"},
+			"status": {Title: "Status", Example: "status", Effect: "read"},
+		}}
 	m.Artifacts = map[string]Artifact{"linux-sh": {File: "run.sh", Size: int64(len(receiverScript)), SHA256: digestOf([]byte(receiverScript))}}
-	data, err = json.Marshal(m)
+	data, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +34,10 @@ func adapterFixture(t *testing.T, version string) (Manifest, Package) {
 
 func TestPlatformManifestRestrictions(t *testing.T) {
 	for name, change := range map[string]func(*Manifest){
+		"missing ecosystem":         func(m *Manifest) { m.Ecosystems = nil },
+		"empty ecosystem list":      func(m *Manifest) { m.Ecosystems = []string{} },
+		"duplicate ecosystem":       func(m *Manifest) { m.Ecosystems = []string{"demo", "demo"} },
+		"invalid ecosystem":         func(m *Manifest) { m.Ecosystems = []string{"not valid"} },
 		"unsupported version":       func(m *Manifest) { m.Platform.Versions = []int{2} },
 		"invalid mode":              func(m *Manifest) { m.Platform.Mode = "cloud" },
 		"no stop":                   func(m *Manifest) { m.Platform.Capabilities = []string{"input.pcm", "output.pcm"} },
@@ -58,7 +62,7 @@ func TestPlatformManifestRestrictions(t *testing.T) {
 
 func TestPlatformRequiresNewGrantAfterUpgrade(t *testing.T) {
 	m, pkg := adapterFixture(t, "1.0.0")
-	s := testStore(t)
+	s := OpenForEcosystem(t.TempDir()+"/config.json", "demo")
 	defer s.CloseServices()
 	cfg := bridge.DefaultRoutingConfig()
 	g := &PlatformGrant{Endpoints: []string{"speaker"}, Microphone: true}
@@ -98,4 +102,25 @@ func TestPlatformRequiresNewGrantAfterUpgrade(t *testing.T) {
 	if s.ServiceAvailable(m.ID) || s.State().Installed[0].Platform != nil {
 		t.Fatal("grant persisted on rollback")
 	}
+}
+
+func TestPlatformCompatibilityAcrossProfiles(t *testing.T) {
+	m, pkg := adapterFixture(t, "1.0.0")
+	path := t.TempDir() + "/config.json"
+	s := Open(path)
+	edit := Edit{ID: m.ID, Operation: "install"}
+	if _, err := s.Plan(bridge.DefaultRoutingConfig(), edit, pkg); err == nil {
+		t.Fatal("unrelated adapter accepted on a Station")
+	}
+	demo := OpenForEcosystem(path, "demo")
+	serviceEdit(t, demo, edit, pkg, receiverScript)
+	serviceEdit(t, demo, Edit{ID: m.ID, Operation: "configure", Grants: Grants{Platform: &PlatformGrant{Endpoints: []string{"speaker"}, Microphone: true}}}, Package{}, "")
+	other := Open(path)
+	other.SetPlatformEngine(&bridge.Engine{}, false)
+	other.SyncServices(bridge.DefaultRoutingConfig(), nil)
+	defer other.CloseServices()
+	if len(other.State().Installed) != 1 || other.ServiceAvailable(m.ID) || other.ServicePath(m.ID) != "" {
+		t.Fatal("profile change hid installation or allowed incompatible execution")
+	}
+	serviceEdit(t, other, Edit{ID: m.ID, Operation: "remove"}, Package{}, "")
 }

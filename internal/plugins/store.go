@@ -106,10 +106,12 @@ type invocation struct {
 	digest string
 }
 
-func Open(configPath string) *Store {
+func Open(configPath string) *Store { return OpenForEcosystem(configPath, Yandex) }
+
+func OpenForEcosystem(configPath, ecosystem string) *Store {
 	dir, err := filepath.Abs(filepath.Dir(configPath))
 	s := &Store{root: filepath.Join(dir, "plugins"), GitHub: NewGitHub(), state: Registry{Schema: 1}, broken: map[string]string{}, running: map[string]invocation{}}
-	s.Catalog = NewCatalog(s.root, s.GitHub)
+	s.Catalog = newCatalog(s.root, s.GitHub, ecosystem)
 	if err != nil {
 		s.Problem = "Не удалось определить каталог состояния."
 	} else if err := s.load(); err != nil {
@@ -298,6 +300,9 @@ func (s *Store) Stage(ctx context.Context, p Package) (string, error) {
 }
 
 func (s *Store) StageWithReader(ctx context.Context, p Package, upload io.Reader) (string, error) {
+	if err := s.CheckCompatibility(p.Manifest); err != nil {
+		return "", err
+	}
 	if p.File != (upload != nil) || p.File && p.Catalog {
 		return "", errors.New("Неверный источник файла расширения.")
 	}
@@ -424,7 +429,7 @@ func (s *Store) activate() {
 	defer s.gate.Unlock()
 	s.allowed = map[string]string{}
 	for _, i := range s.state.Installed {
-		if i.Enabled && s.broken[i.Package.Manifest.ID] == "" && !s.Catalog.Revoked(i.Package.Artifact.SHA256) {
+		if i.Enabled && s.CheckCompatibility(i.Package.Manifest) == nil && s.broken[i.Package.Manifest.ID] == "" && !s.Catalog.Revoked(i.Package.Artifact.SHA256) {
 			s.allowed[i.Instance] = snapshotKey(i)
 		}
 	}

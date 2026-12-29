@@ -20,7 +20,9 @@ import (
 )
 
 const (
-	DefaultCatalogURL   = "https://raw.githubusercontent.com/" + pluginsRepository + "/plugin-catalog/catalog.json"
+	catalogBase         = "https://raw.githubusercontent.com/" + pluginsRepository + "/plugin-catalog/"
+	DefaultCatalogURL   = catalogBase + "catalog-platforms.json"
+	legacyCatalogURL    = catalogBase + "catalog.json"
 	pluginsRepository   = "skrashevich/quasar-bridge-plugins"
 	pluginsRepositoryID = 1514731663
 	pluginsOwnerID      = 15078499
@@ -35,6 +37,7 @@ type catalogSource interface {
 
 // Catalog serves immutable snapshots. Network calls never hold mu.
 type Catalog struct {
+	ecosystem string
 	bundled   map[string]string // plugin ID to embedded directory, immutable after init
 	github    catalogSource
 	client    *http.Client
@@ -92,11 +95,14 @@ func copyBundled(dir string, a Artifact, w io.Writer) error {
 }
 
 func NewCatalog(root string, gh *GitHub) *Catalog {
+	return newCatalog(root, gh, Yandex)
+}
+func newCatalog(root string, gh *GitHub, ecosystem string) *Catalog {
 	address, configured := os.LookupEnv("QUASAR_PLUGIN_CATALOG_URL")
-	if !configured || address == "https://raw.githubusercontent.com/skrashevich/quasar-bridge/plugin-catalog/catalog.json" {
+	if !configured || address == legacyCatalogURL || address == "https://raw.githubusercontent.com/skrashevich/quasar-bridge/plugin-catalog/catalog.json" {
 		address = DefaultCatalogURL
 	}
-	c := &Catalog{github: gh, url: address}
+	c := &Catalog{github: gh, url: address, ecosystem: ecosystem}
 	c.initErr = c.init(root)
 	return c
 }
@@ -127,6 +133,12 @@ func (c *Catalog) init(root string) error {
 	c.client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	c.path = filepath.Join(root, "catalog-url-"+digestOf([]byte(c.url))+".json")
 	raw, _, err := localfile.Read(c.path, localfile.NoFollow, MaxCatalogBytes)
+	// Carry forward sequence and revocations when first upgrading. Never put
+	// extended cards into the cache read by older, strict JSON parsers.
+	if errors.Is(err, os.ErrNotExist) && c.IsDefault() {
+		previous := filepath.Join(root, "catalog-url-"+digestOf([]byte(legacyCatalogURL))+".json")
+		raw, _, err = localfile.Read(previous, localfile.NoFollow, MaxCatalogBytes)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -153,8 +165,11 @@ func (c *Catalog) publish(idx CatalogIndex) {
 // Keep bundled scripts available offline. An official newer release replaces
 // the card, never the installed package or the bundled approval policy.
 func (c *Catalog) cards() []Card {
-	cards := slices.Clone(c.offline)
+	cards := slices.DeleteFunc(slices.Clone(c.offline), func(card Card) bool { return !c.supports(card.Ecosystems) })
 	for _, entry := range c.index.Entries {
+		if !c.supports(entry.Ecosystems) {
+			continue
+		}
 		if _, exists := c.bundled[entry.ID]; !exists {
 			cards = append(cards, entry)
 			continue
@@ -162,7 +177,7 @@ func (c *Catalog) cards() []Card {
 		if !officialSource(entry.Repository, entry.RepositoryID, entry.OwnerID) || !time.Now().Before(c.index.Expires) {
 			continue
 		}
-		for i, local := range c.offline {
+		for i, local := range cards {
 			if entry.ID == local.ID && newer(entry.Version, local.Version) {
 				cards[i] = entry
 			}
@@ -192,6 +207,7 @@ func (c *Catalog) List() []Card {
 	entries := c.cards()
 	for i := range entries {
 		entries[i].Targets = slices.Clone(entries[i].Targets)
+		entries[i].Ecosystems = slices.Clone(entries[i].Ecosystems)
 	}
 	return entries
 }
@@ -233,7 +249,11 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 	if c.initErr != nil || c.url == "" {
 		return c.initErr
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	return c.refresh(ctx, c.url)
+}
+
+func (c *Catalog) refresh(ctx context.Context, address string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return err
 	}
@@ -242,6 +262,11 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 		return errors.New("catalog download failed")
 	}
 	defer resp.Body.Close()
+	// During rollout the official publisher may still serve only the old
+	// index. Custom registries and other HTTP failures never change origin.
+	if resp.StatusCode == http.StatusNotFound && address == DefaultCatalogURL {
+		return c.refresh(ctx, legacyCatalogURL)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("catalog HTTP %d", resp.StatusCode)
 	}
@@ -350,7 +375,7 @@ func (c *Catalog) Check(s Source) error {
 }
 
 func (c *Catalog) Download(ctx context.Context, s Source, w io.Writer) error {
-return c.download(ctx,s,w,"")
+	return c.download(ctx, s, w, "")
 }
 
 func (c *Catalog) download(ctx context.Context, s Source, w io.Writer, dest string) error {

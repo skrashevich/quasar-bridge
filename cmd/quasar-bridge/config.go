@@ -16,6 +16,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/plugins"
 )
 
 type progressConfig struct {
@@ -30,13 +31,27 @@ type diagnosticsConfig struct {
 }
 
 type platformConfig struct {
-	Alice struct {
+	Ecosystem string `json:"ecosystem,omitempty"`
+	Alice     struct {
 		Enabled *bool `json:"enabled,omitzero"`
 	} `json:"alice,omitzero"`
 }
 
 func (c config) aliceEnabled() bool {
-	return c.Platforms.Alice.Enabled == nil || *c.Platforms.Alice.Enabled
+	if c.Platforms.Alice.Enabled != nil {
+		return *c.Platforms.Alice.Enabled
+	}
+	return c.ecosystem() == plugins.Yandex
+}
+
+func (c config) ecosystem() string {
+	if c.Platforms.Ecosystem != "" {
+		return c.Platforms.Ecosystem
+	}
+	if c.Platforms.Alice.Enabled != nil && !*c.Platforms.Alice.Enabled {
+		return ""
+	}
+	return plugins.Yandex
 }
 
 type config struct {
@@ -93,7 +108,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	var profile struct {
 		Platforms platformConfig `json:"platforms"`
 	}
-	if json.Unmarshal(raw, &profile) == nil && profile.Platforms.Alice.Enabled != nil && !*profile.Platforms.Alice.Enabled {
+	if json.Unmarshal(raw, &profile) == nil && !(config{Platforms: profile.Platforms}).aliceEnabled() {
 		cfg.Mode = "hybrid"
 		cfg.AirPlay.Disabled = true
 		cfg.Routing.DefaultRoute = "llm"
@@ -106,6 +121,9 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	}
 	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil {
 		return cfg, errors.New("invalid configuration JSON")
+	}
+	if cfg.Platforms.Ecosystem != "" && !plugins.ValidEcosystem(cfg.Platforms.Ecosystem) {
+		return cfg, errors.New("invalid platforms.ecosystem")
 	}
 	if len(cfg.Routing.Commands) == 0 {
 		cfg.Routing.Commands = nil

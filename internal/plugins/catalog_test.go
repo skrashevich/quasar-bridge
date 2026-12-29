@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -263,7 +264,7 @@ func TestCatalogStrictJSON(t *testing.T) {
 
 func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
 	const key = "QUASAR_PLUGIN_CATALOG_URL"
-	const wantURL = "https://raw.githubusercontent.com/skrashevich/quasar-bridge-plugins/plugin-catalog/catalog.json"
+	const wantURL = "https://raw.githubusercontent.com/skrashevich/quasar-bridge-plugins/plugin-catalog/catalog-platforms.json"
 	t.Setenv(key, "https://raw.githubusercontent.com/skrashevich/quasar-bridge/plugin-catalog/catalog.json")
 	if old := NewCatalog(t.TempDir(), nil); old.url != wantURL || !old.IsDefault() {
 		t.Fatalf("old catalog URL resolved to %q", old.url)
@@ -364,5 +365,98 @@ func TestDefaultCatalogOfflineAndUpdates(t *testing.T) {
 	offline := NewCatalog(root, nil)
 	if offline.RefreshDue() || offline.url != "" || len(offline.List()) != 3 {
 		t.Fatal("explicit offline configuration ignored")
+	}
+}
+
+func TestCatalogEcosystems(t *testing.T) {
+	_, pkg := adapterFixture(t, "1.0.0")
+	src := pkg.Source
+	src.Pin = Pin{Repository: "org/plugin", RepositoryID: 1, OwnerID: 2, ReleaseID: 3, Tag: "v1.0.0", ManifestSHA256: digestOf(src.Raw)}
+	card := CardFor(src)
+	if !card.Matches(src) || len(card.Ecosystems) != 1 || card.Ecosystems[0] != "demo" {
+		t.Fatal("missing ecosystem in card")
+	}
+	changed := card
+	changed.Ecosystems = nil
+	if changed.Matches(src) {
+		t.Fatal("catalog may not suppress manifest restrictions")
+	}
+	changed.Ecosystems = []string{"demo", "demo"}
+	index := CatalogIndex{Schema: 1, Sequence: 1, Expires: time.Now().Add(time.Hour), Entries: []Card{changed}, Revocations: []Revocation{}}
+	if index.Validate() == nil {
+		t.Fatal("accepted duplicate ecosystem")
+	}
+	shared := card
+	shared.ID, shared.Tag, shared.ReleaseID, shared.Ecosystems = "generic", "generic-v1.0.0", 4, nil
+	multi := card
+	multi.ID, multi.Tag, multi.ReleaseID, multi.Ecosystems = "multi", "multi-v1.0.0", 5, []string{"demo", "yandex"}
+	index.Entries = []Card{card, shared, multi}
+	if err := index.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		count      int
+		canResolve bool
+	}{
+		{Yandex, 2, false}, {"demo", 3, true}, {"other", 1, false}, {"", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Catalog{ecosystem: tc.name, index: index}
+			cards := c.List()
+			if len(cards) != tc.count {
+				t.Fatal(cards)
+			}
+			if tc.canResolve {
+				c.github = &catalogFixture{src}
+				cards[0].Ecosystems[0] = "changed"
+			}
+			// No GitHub client on incompatible hosts. Resolve must stop before fetching.
+			_, err := c.Resolve(t.Context(), card.ID)
+			if (err == nil) != tc.canResolve {
+				t.Fatalf("resolve %v", err)
+			}
+			if (c.Check(src) == nil) != tc.canResolve {
+				t.Fatal("catalog check bypassed")
+			}
+		})
+	}
+}
+
+func TestDefaultCatalogLegacyRollout(t *testing.T) {
+	t.Setenv("QUASAR_PLUGIN_CATALOG_URL", legacyCatalogURL)
+	root := t.TempDir()
+	c := NewCatalog(root, nil)
+	idx := CatalogIndex{Schema: 1, Sequence: 10, Expires: time.Now().Add(time.Hour), Entries: []Card{}, Revocations: []Revocation{{SHA256: strings.Repeat("a", 64), Reason: "old"}}}
+	raw, _ := json.Marshal(idx)
+	if err := os.WriteFile(filepath.Join(root, "catalog-url-"+digestOf([]byte(legacyCatalogURL))+".json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c = NewCatalog(root, nil)
+	if !c.Revoked(idx.Revocations[0].SHA256) {
+		t.Fatal("lost old revocations")
+	}
+	idx.Sequence++
+	c.client.Transport = pluginTransport(func(r *http.Request) *http.Response {
+		switch r.URL.String() {
+		case DefaultCatalogURL:
+			return ghResult(404, "")
+		case legacyCatalogURL:
+			data, _ := json.Marshal(idx)
+			return ghResult(200, string(data))
+		}
+		t.Fatal(r.URL)
+		return nil
+	})
+	if err := c.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c.index.Sequence != 11 {
+		t.Fatal(c.index.Sequence)
+	}
+	idx.Sequence++
+	idx.Revocations = []Revocation{}
+	if c.Refresh(t.Context()) == nil {
+		t.Fatal("fallback removed revocation")
 	}
 }

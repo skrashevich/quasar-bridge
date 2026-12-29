@@ -19,7 +19,7 @@ func applyPluginFile(ctx context.Context, path string, cfg config, filename stri
 	if err != nil || json.Unmarshal(data, &edit, json.RejectUnknownMembers(true)) != nil || edit.ID == "" {
 		return errors.New("invalid local plugin edit")
 	}
-	store := plugins.Open(path)
+	store := plugins.OpenForEcosystem(path, cfg.ecosystem())
 	edit.Generation = store.State().Generation
 	var pkg plugins.Package
 	if edit.Operation == "install" || edit.Operation == "update" {

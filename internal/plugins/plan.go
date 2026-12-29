@@ -142,6 +142,9 @@ func conflict(base bridge.RoutingConfig, item Installation) error {
 }
 
 func (s *Store) ProblemFor(base bridge.RoutingConfig, i Installation) string {
+	if err := s.CheckCompatibility(i.Package.Manifest); err != nil {
+		return err.Error()
+	}
 	if reason := s.broken[i.Package.Manifest.ID]; reason != "" {
 		return reason
 	}
@@ -158,7 +161,7 @@ func (s *Store) ProblemFor(base bridge.RoutingConfig, i Installation) string {
 func (s *Store) ServicePath(name string) string {
 	for _, i := range s.state.Installed {
 		pkg := i.Package
-		if i.Enabled && pkg.Manifest.Service != "" && pkg.Manifest.ID == name && s.broken[pkg.Manifest.ID] == "" && !s.Catalog.Revoked(pkg.Artifact.SHA256) {
+		if i.Enabled && s.CheckCompatibility(pkg.Manifest) == nil && pkg.Manifest.Service != "" && pkg.Manifest.ID == name && s.broken[pkg.Manifest.ID] == "" && !s.Catalog.Revoked(pkg.Artifact.SHA256) {
 			return filepath.Join(s.release(pkg), "run")
 		}
 	}
@@ -368,6 +371,9 @@ func (s *Store) Plan(base bridge.RoutingConfig, e Edit, pkg Package) (*Plan, err
 	replace := ""
 	if !p.Removes() {
 		if e.Operation != "disable" {
+			if err := s.CheckCompatibility(i.Package.Manifest); err != nil {
+				return nil, err
+			}
 			if err := conflict(base, i); err != nil {
 				return nil, err
 			}

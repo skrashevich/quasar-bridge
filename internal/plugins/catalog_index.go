@@ -13,6 +13,7 @@ import (
 // A Card pins one reviewed release. ManifestSHA256 covers every artifact
 // digest. Per-machine asset IDs are captured separately when resolving it.
 type Card struct {
+	Ecosystems     []string `json:"ecosystems,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Summary        string   `json:"summary"`
@@ -31,7 +32,7 @@ type Card struct {
 func CardFor(s Source) Card {
 	p, m := s.Pin, s.Manifest
 	return Card{
-		ID: m.ID, Name: m.Name, Summary: m.Summary, Version: m.Version,
+		Ecosystems: slices.Clone(m.Ecosystems), ID: m.ID, Name: m.Name, Summary: m.Summary, Version: m.Version,
 		Repository: p.Repository, RepositoryID: p.RepositoryID, OwnerID: p.OwnerID,
 		ReleaseID: p.ReleaseID, Tag: p.Tag, ManifestSHA256: p.ManifestSHA256,
 		Targets: slices.Sorted(maps.Keys(m.Artifacts)),
@@ -40,7 +41,7 @@ func CardFor(s Source) Card {
 
 func (card Card) Matches(s Source) bool {
 	expected := CardFor(s)
-	return card.ID == expected.ID && card.Name == expected.Name && card.Summary == expected.Summary &&
+	return slices.Equal(card.Ecosystems, expected.Ecosystems) && card.ID == expected.ID && card.Name == expected.Name && card.Summary == expected.Summary &&
 		card.Version == expected.Version && card.Repository == expected.Repository && card.RepositoryID == expected.RepositoryID &&
 		card.OwnerID == expected.OwnerID && card.ReleaseID == expected.ReleaseID && card.Tag == expected.Tag &&
 		card.ManifestSHA256 == expected.ManifestSHA256 && slices.Equal(card.Targets, expected.Targets) &&
@@ -91,7 +92,7 @@ func (idx CatalogIndex) Validate() error {
 			names[name] != 0 && names[name] != c.RepositoryID || releases[c.ReleaseID] || streams[key] {
 			return fmt.Errorf("inconsistent repository or duplicate release for %q", c.ID)
 		}
-		if !pluginIDRE.MatchString(c.ID) || ids[c.ID] || len(c.Version) > 32 || !versionRE.MatchString(c.Version) ||
+		if !validEcosystems(c.Ecosystems) || !pluginIDRE.MatchString(c.ID) || ids[c.ID] || len(c.Version) > 32 || !versionRE.MatchString(c.Version) ||
 			!label(c.Name, 80) || !label(c.Summary, 240) || !ValidRepository(c.Repository) ||
 			strings.HasPrefix(strings.ToLower(c.Repository), "builtin/") || c.RepositoryID <= 0 ||
 			c.OwnerID <= 0 || c.ReleaseID <= 0 || !matchesTag(c.Tag, c.ID, c.Version) || !ValidSHA256(c.ManifestSHA256) || revoked[c.ManifestSHA256] ||

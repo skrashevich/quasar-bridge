@@ -158,7 +158,7 @@ const plugins = (() => {
     byId("plugin-voice").disabled = !inventory?.voice;
     if (!inventory) return;
     byId("plugin-status").textContent = [
-      !installedTab && catalog?.status, inventory.free_bytes >= 0 && "Свободно на устройстве " + bytes(inventory.free_bytes),
+      !installedTab && catalog?.status, inventory.ecosystem && "Экосистема — " + inventory.ecosystem, inventory.free_bytes >= 0 && "Свободно на устройстве " + bytes(inventory.free_bytes),
       installedTab && installed.length > 1 && "При совпадении фраз первым сработает расширение выше в списке."
     ].filter(Boolean).join(" · ");
     const query = byId("plugin-search").value.trim().toLocaleLowerCase("ru-RU");
@@ -168,7 +168,7 @@ const plugins = (() => {
       const repo = installedTab ? item.source.pin.repository : item.repository;
       const current = installed.find(p => p.source.manifest.id === m.id);
       const example = installedTab && item.bindings?.find(b => b.prefixes?.length)?.prefixes[0];
-      if (![m.name, m.id, repo, m.summary, example].join(" ").toLocaleLowerCase("ru-RU").includes(query)) return;
+      if (![m.name, m.id, repo, m.summary, m.ecosystems, example].join(" ").toLocaleLowerCase("ru-RU").includes(query)) return;
       const card = element("article", "surface plugin-card");
       const badge = current ? (current.problem ? "Недоступно" : current.enabled ? "Включено" : "Выключено") : isBuiltin(item) ? "В комплекте" : "Каталог";
       const title = group("", element("h3", "plugin-value", m.name), note(repo));
@@ -186,6 +186,7 @@ const plugins = (() => {
       if (example) card.append(element("p", "plugin-sample", "«" + example + "…»"));
       if (installedTab && item.problem) card.append(element("p", "small error-text", item.problem));
       const info = installedTab ? [m.version, item.source.target, bytes(item.source.artifact.size)] : [m.version, ...(item.targets || [])].filter(Boolean);
+      if (m.ecosystems?.length) info.push(m.ecosystems.join(", "));
       if (installedTab && installed.length > 1) info.unshift("№ " + (index + 1));
       card.append(group("plugin-row", note(info.join(" · ")), current
         ? button("Управление", () => manage(current))

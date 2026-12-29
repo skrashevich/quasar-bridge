@@ -24,6 +24,7 @@ const (
 )
 
 type Manifest struct {
+	Ecosystems          []string            `json:"ecosystems,omitempty"`
 	Platform            *platform.Spec      `json:"platform,omitzero"`
 	Autostart           bool                `json:"autostart,omitzero"`
 	Context             bool                `json:"context,omitzero"`
@@ -181,6 +182,9 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m, json.RejectUnknownMembers(true)); err != nil {
 		return Manifest{}, errors.New("invalid or unknown field in plugin.json")
+	}
+	if !validEcosystems(m.Ecosystems) || m.Platform != nil && len(m.Ecosystems) == 0 {
+		return Manifest{}, errors.New("expected distinct ecosystem IDs, required for platform adapters")
 	}
 	if m.Schema != 1 || m.Protocol != 1 || m.DataVersion < 1 || m.DataVersion > 65535 {
 		return Manifest{}, errors.New("unsupported plugin schema, protocol or data_version")
