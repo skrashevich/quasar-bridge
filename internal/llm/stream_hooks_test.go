@@ -45,7 +45,7 @@ func TestStreamWebSearchStartAndTelemetry(t *testing.T) {
 			``,
 			`data: {"type":"response.output_text.done","text":"Курс 90 рублей."}`,
 			``,
-			`data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1420,"input_tokens_details":{"cached_tokens":1024}},"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Курс 90 рублей."}]}]}}`,
+			`data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1420,"input_tokens_details":{"cached_tokens":1024,"cache_write_tokens":128}},"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Курс 90 рублей."}]}]}}`,
 			``,
 		}, "\n")
 	})
@@ -72,7 +72,7 @@ func TestStreamWebSearchStartAndTelemetry(t *testing.T) {
 	if wsStarts.Load() != 1 {
 		t.Fatalf("web search start fired %d times, want 1", wsStarts.Load())
 	}
-	if gotTelemetryCalls != 1 || gotTelemetry.InputTokens != 1420 || gotTelemetry.CachedTokens != 1024 || gotTelemetry.WebSearchCalls != 2 || gotTelemetry.WebSearchMS < 0 {
+	if gotTelemetryCalls != 1 || gotTelemetry.InputTokens != 1420 || !gotTelemetry.CacheReported || !gotTelemetry.CacheWriteReported || gotTelemetry.CacheWriteTokens != 128 || gotTelemetry.CachedTokens != 1024 || gotTelemetry.WebSearchCalls != 2 || gotTelemetry.WebSearchMS < 0 {
 		t.Fatalf("unexpected telemetry: calls=%d %+v", gotTelemetryCalls, gotTelemetry)
 	}
 }
@@ -193,5 +193,22 @@ func TestClientTransientHTTP2ErrorsRetryImmediately(t *testing.T) {
 				t.Fatalf("retry was not immediate: %v", time.Since(start))
 			}
 		})
+	}
+}
+
+func TestCacheCountersAbsentVsZero(t *testing.T) {
+	for _, tc := range []struct {
+		details  string
+		reported bool
+	}{
+		{"{}", false}, {`{"cached_tokens":null,"cache_write_tokens":null}`, false},
+		{`{"cached_tokens":0,"cache_write_tokens":0}`, true},
+	} {
+		var got ResponseTelemetry
+		body := `data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2048,"input_tokens_details":` + tc.details + `},"output":[]}}` + "\n\n"
+		_, err := readResponseStreamWithHooks(strings.NewReader(body), streamHooks{onTelemetry: func(m ResponseTelemetry) { got = m }})
+		if err != nil || got.InputTokens != 2048 || got.CacheReported != tc.reported || got.CacheWriteReported != tc.reported || got.CachedTokens != 0 || got.CacheWriteTokens != 0 {
+			t.Fatalf("details %s: %+v %v", tc.details, got, err)
+		}
 	}
 }

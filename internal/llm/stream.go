@@ -18,10 +18,13 @@ const maxStreamBytes = 2 << 20
 // ResponseTelemetry captures per-turn token, prompt-cache, and hosted web_search
 // telemetry extracted from OpenAI Responses SSE frames.
 type ResponseTelemetry struct {
-	InputTokens    int
-	CachedTokens   int
-	WebSearchCalls int
-	WebSearchMS    int64
+	InputTokens        int
+	CachedTokens       int
+	CacheReported      bool
+	CacheWriteTokens   int
+	CacheWriteReported bool
+	WebSearchCalls     int
+	WebSearchMS        int64
 }
 
 type textDeltaKey struct{}
@@ -358,7 +361,8 @@ func readResponseStreamWithHooks(body io.Reader, hooks streamHooks) ([]byte, err
 					Usage struct {
 						InputTokens        int `json:"input_tokens"`
 						InputTokensDetails struct {
-							CachedTokens int `json:"cached_tokens"`
+							CachedTokens     *int `json:"cached_tokens"`
+							CacheWriteTokens *int `json:"cache_write_tokens"`
 						} `json:"input_tokens_details"`
 					} `json:"usage"`
 					Output []struct {
@@ -387,12 +391,21 @@ func readResponseStreamWithHooks(body io.Reader, hooks streamHooks) ([]byte, err
 				} else if elapsed == 0 && !wsFirstStart.IsZero() {
 					elapsed = time.Since(wsFirstStart)
 				}
-				hooks.onTelemetry(ResponseTelemetry{
-					InputTokens:    meta.Usage.InputTokens,
-					CachedTokens:   meta.Usage.InputTokensDetails.CachedTokens,
-					WebSearchCalls: calls,
-					WebSearchMS:    elapsed.Milliseconds(),
-				})
+				details := meta.Usage.InputTokensDetails
+				m := ResponseTelemetry{
+					InputTokens:        meta.Usage.InputTokens,
+					CacheReported:      details.CachedTokens != nil,
+					CacheWriteReported: details.CacheWriteTokens != nil,
+					WebSearchCalls:     calls,
+					WebSearchMS:        elapsed.Milliseconds(),
+				}
+				if details.CachedTokens != nil {
+					m.CachedTokens = *details.CachedTokens
+				}
+				if details.CacheWriteTokens != nil {
+					m.CacheWriteTokens = *details.CacheWriteTokens
+				}
+				hooks.onTelemetry(m)
 			}
 			if len(items) > 0 {
 				var response map[string]jsontext.Value

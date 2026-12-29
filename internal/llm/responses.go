@@ -138,7 +138,7 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 		request["parallel_tool_calls"] = false
 	}
 	if cache {
-		key, err := promptKey(model, messages, definitions)
+		key, err := promptKey(ctx, model, messages, definitions)
 		if err != nil {
 			return Message{}, err
 		}

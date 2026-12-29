@@ -6,12 +6,15 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,7 +58,7 @@ func WithSimpleRequest(ctx context.Context) context.Context {
 
 // The key identifies only the reusable prefix. Never hash transcripts,
 // conversation history, credentials, tool outputs, timestamps or speaker IDs.
-func promptKey(model string, messages []Message, definitions []any) (string, error) {
+func promptKey(ctx context.Context, model string, messages []Message, definitions []any) (string, error) {
 	var instructions []string
 	for _, m := range messages {
 		if m.Role != "system" && m.Role != "developer" {
@@ -67,9 +70,21 @@ func promptKey(model string, messages []Message, definitions []any) (string, err
 	if err != nil {
 		return "", errors.New("cannot encode prompt cache prefix")
 	}
+	if tag, _ := ctx.Value(traceTagKey{}).(string); tag != "" {
+		// Labels only compare within this process. Don't expose a portable
+		// digest of private system instructions or any user/history data.
+		var parts []jsontext.Value
+		if json.Unmarshal(data, &parts) == nil && len(parts) == 3 {
+			slog.Info("llm_prompt_prefix", "request", tag, "model", model,
+				"instructions_id", strconv.FormatUint(maphash.Bytes(prefixSeed, parts[1]), 16), "instructions_bytes", len(parts[1]),
+				"tools_id", strconv.FormatUint(maphash.Bytes(prefixSeed, parts[2]), 16), "tools_bytes", len(parts[2]))
+		}
+	}
 	sum := sha256.Sum256(data)
 	return "qb-v1-" + hex.EncodeToString(sum[:16]), nil
 }
+
+var prefixSeed = maphash.MakeSeed()
 
 var errCacheUnsupported = errors.New("prompt cache key unsupported")
 var errEffortUnsupported = errors.New("reasoning effort unsupported")

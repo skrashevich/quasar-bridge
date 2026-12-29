@@ -114,7 +114,7 @@ func (n *Native) speechContext(p *nativeRequest, stopProgress func()) (context.C
 		send(true)
 	})
 	ctx = llm.WithResponseTelemetry(ctx, func(m llm.ResponseTelemetry) {
-		slog.Info("native_stream_usage", "request", requestTag(p.id), "input_tokens", m.InputTokens, "cached_tokens", m.CachedTokens)
+		slog.Info("native_stream_usage", "request", requestTag(p.id), "input_tokens", m.InputTokens, "cached_tokens", m.CachedTokens, "cache_reported", m.CacheReported, "cache_write_tokens", m.CacheWriteTokens, "cache_write_reported", m.CacheWriteReported)
 	})
 	return ctx, func() {
 		mu.Lock()

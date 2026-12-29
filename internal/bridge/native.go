@@ -56,6 +56,7 @@ type nativeRequest struct {
 	private, afterSpeech            bool
 	listening                       bool
 	audioInput                      []byte
+	inputTiming                     speechTiming
 	audioInputDone                  bool
 	inputWhisper                    bool
 	whisperDone                     chan struct{} // closed after publishing inputWhisper, nil when disabled
@@ -709,6 +710,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			slog.Info("native_asr_aggregate", "request", requestTag(p.id), "end_of_utt", asr.GetEndOfUtt(), "aggregate_present", true, "aggregate_final", aggregate.GetIsFinal(), "aggregate_index", aggregate.GetIndex(), "aggregate_text_bytes", len(aggregate.GetRecognizedText()))
 		}
 		if asr.GetEndOfUtt() {
+			p.inputTiming.final = time.Now()
 			n.finishListening(p)
 			p.final = true
 			slog.Info("native_asr_final", "request", requestTag(p.id), "hypotheses", len(asr.GetRecognition()), "code", asr.GetResponseCode().String(), "aggregate_present", aggregate != nil, "aggregate_final", aggregate.GetIsFinal(), "aggregate_index", aggregate.GetIndex(), "aggregate_text_bytes", len(aggregate.GetRecognizedText()))
@@ -757,14 +759,15 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		return
 	}
 	p.started = true
-	audioInput := p.audioInput
+	audioInput, timing := p.audioInput, p.inputTiming
+	p.inputTiming = speechTiming{}
 	p.audioInput = nil
 	p.audioInputDone = true
 	text := p.text
 	n.mu.Unlock()
 	n.wg.Go(func() {
 		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
-			n.startWhisper(p, audioInput)
+			n.startWhisper(p, audioInput, timing)
 		}
 		audioInput = nil
 		if n.DecisionDelay > 0 {

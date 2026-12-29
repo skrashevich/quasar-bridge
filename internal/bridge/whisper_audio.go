@@ -19,12 +19,14 @@ func (n *Native) collectWhisperAudio(data []byte) {
 	if os.Getenv("QUASAR_AUTO_WHISPER") != "1" || len(data) < 4 {
 		return
 	}
+	received := time.Now()
 	stream := int64(binary.BigEndian.Uint32(data[:4]))
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, p := range n.requests {
 		if p.canceled || p.ctx.Err() != nil {
 			p.audioInput = nil
+			p.inputTiming = speechTiming{}
 			p.audioInputDone = true
 			continue
 		}
@@ -33,17 +35,21 @@ func (n *Native) collectWhisperAudio(data []byte) {
 		}
 		if len(p.audioInput)+len(data)-4 > 192*1024 {
 			p.audioInput = nil
+			p.inputTiming = speechTiming{}
 			p.audioInputDone = true
 			return
 		}
 		p.audioInput = append(p.audioInput, data[4:]...)
+		if len(data) > 4 && len(p.inputTiming.chunks) < 1024 {
+			p.inputTiming.chunks = append(p.inputTiming.chunks, speechChunk{end: len(p.audioInput), at: received})
+		}
 		return
 	}
 }
 
 // Start before handing the request to any resolver. The audio buffer has
 // been detached under n.mu. No other goroutine appends to it after this point.
-func (n *Native) startWhisper(p *nativeRequest, audio []byte) {
+func (n *Native) startWhisper(p *nativeRequest, audio []byte, timing speechTiming) {
 	p.whisperDone = make(chan struct{})
 	n.wg.Go(func() {
 		defer close(p.whisperDone)
@@ -51,7 +57,9 @@ func (n *Native) startWhisper(p *nativeRequest, audio []byte) {
 			return
 		}
 		start := time.Now()
-		pcm, err := decodeWhisperOpus(audio)
+		var decoder inputOpus
+		decoder.pageDone = timing.pageDone
+		pcm, err := decoder.feed(audio, true, 16000*10)
 		if err != nil {
 			slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", len(audio), "reason", err.Error())
 			return
@@ -59,6 +67,7 @@ func (n *Native) startWhisper(p *nativeRequest, audio []byte) {
 		if p.ctx.Err() != nil {
 			return
 		}
+		timing.report(requestTag(p.id), pcm, len(audio))
 		m := acousticWhisper(pcm)
 		p.inputWhisper = m.Whisper
 		slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced, "elapsed_ms", time.Since(start).Milliseconds())
@@ -80,6 +89,7 @@ type inputOpus struct {
 	pending, packet []byte
 	headers         int
 	scratch         [1920]float32
+	pageDone        func(int, int) // Optional byte/sample offsets for one-shot timing.
 }
 
 func (o *inputOpus) feed(chunk []byte, final bool, limit int) (pcm []float32, err error) {
@@ -151,6 +161,9 @@ func (o *inputOpus) feed(chunk []byte, final bool, limit int) (pcm []float32, er
 			}
 			o.headers++
 			o.packet = nil
+		}
+		if o.pageDone != nil {
+			o.pageDone(len(chunk)-len(b), len(pcm))
 		}
 	}
 	o.pending = b
