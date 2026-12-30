@@ -218,9 +218,13 @@ func treeDigest(dir string) (string, error) {
 
 func (r *service) launch() (*child, error) {
 	p := r.item.Package
+	var media *service
+	if p.Manifest.Media && !p.Manifest.Playback && !r.store.UsesStationPlayer() {
+		media = r
+	}
 	a := p.Artifact
 	if a.Format == "" {
-		return launchWithRoot(r.exe, r.dir, r.settings, p.Target == "linux-sh", "", nil, slices.Contains(r.item.Providers, "stt"), r.item.Platform != nil)
+		return launchWithRoot(r.exe, r.dir, r.settings, p.Target == "linux-sh", "", nil, slices.Contains(r.item.Providers, "stt"), r.item.Platform != nil, media)
 	}
 	// Download and rollback space is no longer needed at launch.
 	if err := a.checkRuntime(CurrentDevice()); err != nil {
@@ -243,7 +247,7 @@ func (r *service) launch() (*child, error) {
 		return nil, invalidBundle
 	}
 	arch, _, _ := strings.Cut(p.Target, "@")
-	c, err := launchWithRoot(filepath.Join(dir, a.Entrypoint), r.dir, r.settings, arch == "linux-sh", dir, cleanup, slices.Contains(r.item.Providers, "stt"), r.item.Platform != nil)
+	c, err := launchWithRoot(filepath.Join(dir, a.Entrypoint), r.dir, r.settings, arch == "linux-sh", dir, cleanup, slices.Contains(r.item.Providers, "stt"), r.item.Platform != nil, media)
 	if err != nil {
 		cleanup()
 		return nil, err

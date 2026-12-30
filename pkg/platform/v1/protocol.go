@@ -54,6 +54,7 @@ type Error struct {
 }
 
 type Params struct {
+	Media        *Media   `json:"media,omitzero"`
 	Versions     []int    `json:"versions,omitempty"`
 	Adapter      string   `json:"adapter,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`

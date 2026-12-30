@@ -65,7 +65,7 @@ func (r *service) servePlatform(c *child) {
 	p := &r.store.services
 	cfg := platform.Config{Plugin: m.ID, Instance: r.item.Instance, Spec: *m.Platform,
 		Endpoints: g.Endpoints, Microphone: g.Microphone, Native: g.Native, Listen: p.listen,
-		Engine: p.engine, Ready: new(atomic.Int32)}
+		Players: &p.outputs, Engine: p.engine, Ready: new(atomic.Int32)}
 	r.ready.Store(cfg.Ready)
 	go func() {
 		platform.Serve(r.lifetime, c.platform, cfg)
@@ -117,4 +117,14 @@ func (r *service) supervisePlatform() {
 		case <-time.After(time.Second << attempts):
 		}
 	}
+}
+
+func (s *Store) UsesStationPlayer() bool {
+	return s.Catalog.ecosystem == Yandex || s.Catalog.ecosystem == ""
+}
+func (s *Store) WithPlatformPlayer(ctx context.Context) context.Context {
+	if p := s.services.outputs.Single(); p != nil {
+		return p.WithContext(ctx)
+	}
+	return ctx
 }

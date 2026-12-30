@@ -91,8 +91,8 @@ func openGrantedPeer(t *testing.T, e *bridge.Engine, native, microphone bool) *p
 			t.Error("shutdown blocked")
 		}
 	})
-	m := p.ask("hello", v1.Params{Adapter: "test", Versions: []int{1}, Capabilities: caps})
-	if m.Result == nil || slices.Contains(m.Result.Capabilities, "input.pcm") != microphone || slices.Contains(m.Result.Capabilities, "native.forward") != native {
+	m := p.ask("hello", v1.Params{Adapter: "test", Versions: []int{1}, Capabilities: append(slices.Clone(caps), "route.commit")})
+	if m.Result == nil || slices.Contains(m.Result.Capabilities, "input.pcm") != microphone || slices.Contains(m.Result.Capabilities, "native.forward") != native || slices.Contains(m.Result.Capabilities, "route.commit") != native {
 		t.Fatal("grants not respected")
 	}
 	return p
@@ -295,5 +295,83 @@ func TestStalledWriterCannotBlockShutdown(t *testing.T) {
 	case <-p.done:
 	case <-time.After(time.Second):
 		t.Fatal("writer blocked session")
+	}
+}
+
+func TestProposedInput(t *testing.T) {
+	for _, scenario := range []string{"commit", "refuse", "cancel", "mute", "timeout", "native", "ungranted"} {
+		t.Run(scenario, func(t *testing.T) {
+			var calls atomic.Int32
+			e := textEngine(t, func(context.Context, []llm.Message) (string, error) { calls.Add(1); return "done", nil })
+			if scenario == "native" {
+				cfg := bridge.DefaultRoutingConfig()
+				cfg.DefaultRoute = "native"
+				if err := e.SetRouting(cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := openPeer(t, e, scenario != "ungranted")
+			id := p.register("one")
+			begin := p.ask("input.begin", v1.Params{DeviceID: id, Source: "text"})
+			in := v1.Params{DeviceID: id, TurnID: begin.Result.TurnID, Text: "поздоровайся со мной"}
+			p.write(v1.Event("input.propose", in))
+			if scenario == "ungranted" {
+				if p.read("turn.finished").Params.Reason != "unsupported" || calls.Load() != 0 {
+					t.Fatal("proposal without capability")
+				}
+				return
+			}
+			method := "route.local"
+			if scenario == "native" {
+				method = "native.forward"
+			}
+			request := p.read(method)
+			if request.Params.TurnID != in.TurnID || request.Params.DeviceID != id || request.Params.Text != in.Text || calls.Load() != 0 {
+				t.Fatal("invalid routing or premature action")
+			}
+			// A second event, stale RPC response or ping cannot commit a turn.
+			p.write(v1.Event("input.final", in))
+			p.write(v1.Event("input.propose", in))
+			p.write(v1.Response("h:stale", v1.Result{Accepted: true}))
+			if !p.ask("ping", v1.Params{}).Result.Accepted || calls.Load() != 0 {
+				t.Fatal("dispatch before consent")
+			}
+			ack := v1.Response(request.ID, v1.Result{Accepted: true})
+			var reason string
+			switch scenario {
+			case "commit":
+				p.write(ack)
+				p.write(ack)
+				if p.read("output.speak").Params.Text != "done" || calls.Load() != 1 {
+					t.Fatal("did not commit once")
+				}
+				return
+			case "native":
+				p.write(ack)
+				in.Status = "handled"
+				p.write(v1.Event("native.result", in))
+				reason = "handled"
+			case "refuse":
+				p.write(v1.Response(request.ID, v1.Result{}))
+				reason = "rejected"
+			case "cancel":
+				p.write(v1.Event("input.cancel", in))
+				reason = "cancelled"
+			case "mute":
+				in.Muted = new(true)
+				p.write(v1.Event("device.mute", in))
+				reason = "muted"
+			case "timeout":
+				reason = "rpc_timeout"
+			}
+			if got := p.read("turn.finished").Params.Reason; got != reason {
+				t.Fatalf("finish %s, want %s", got, reason)
+			}
+			p.write(ack)
+			p.ask("ping", v1.Params{})
+			if calls.Load() != 0 {
+				t.Fatal("local action after refusal or native")
+			}
+		})
 	}
 }

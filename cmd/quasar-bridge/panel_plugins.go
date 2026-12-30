@@ -225,7 +225,9 @@ func (p *pluginPanel) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx := r.Context()
-		if req.Control != nil && p.speakers != nil {
+		if req.Control != nil && !p.store.UsesStationPlayer() {
+			ctx = p.store.WithPlatformPlayer(ctx)
+		} else if req.Control != nil && p.speakers != nil {
 			ctx = p.speakers.WithPlayer(ctx)
 		}
 		res, err := p.store.PanelCall(ctx, req.ID, req.Key, req.Control, req.Arguments)

@@ -29,6 +29,7 @@ type turn struct {
 	deadline                   time.Time
 	final, follow              bool
 	audio                      chan []byte
+	commit                     chan struct{}
 	input, outputStream        uint64
 	seq, outSeq                uint32
 	inCredit, outCredit, total int
@@ -59,6 +60,9 @@ func (s *session) begin(d *device, p v1.Params, recognizer bridge.Recognizer) *t
 	wake := ""
 	if p.WakeID != "" {
 		wake = s.Plugin + "/" + p.WakeID
+	}
+	if d.player != nil {
+		ctx = d.player.WithContext(ctx)
 	}
 	t.ctx = s.Engine.PlatformTurn(ctx, d.id, t.id, wake, p.Source)
 	d.current = t
@@ -157,8 +161,20 @@ func (s *session) resolve(t *turn, text string) {
 	}
 	t.deadline = time.Now().Add(90 * time.Second)
 	s.state(t, "thinking")
+	var confirm func() error
+	if ready := t.commit; ready != nil {
+		confirm = func() error {
+			s.post(completion{t: t, kind: "local", text: text})
+			select {
+			case <-ready:
+				return t.ctx.Err()
+			case <-t.ctx.Done():
+				return t.ctx.Err()
+			}
+		}
+	}
 	go func() {
-		r, err := s.Engine.ResolvePlatform(t.ctx, text, t.device.has("native.forward"))
+		r, err := s.Engine.ResolvePlatformWithCommit(t.ctx, text, t.device.has("native.forward"), confirm)
 		if err != nil || t.ctx.Err() != nil {
 			s.post(completion{t: t, kind: "resolve_failed"})
 			return
@@ -213,6 +229,11 @@ func (s *session) completed(r completion) {
 		}
 		t.final = true
 		s.resolve(t, r.text)
+	case "local":
+		t.phase = "committing"
+		p := t.params()
+		p.Text = r.text
+		s.rpc(t, "route.local", p)
 	case "native":
 		t.phase = "forwarding"
 		p := t.params()
@@ -247,6 +268,10 @@ func (s *session) response(m v1.Message) {
 		return
 	}
 	delete(s.pending, m.ID)
+	if q.command != nil {
+		s.completeCommand(q.command, m.Result != nil && m.Result.Accepted)
+		return
+	}
 	t := q.turn
 	if t == nil || t.device.current != t || t.ctx.Err() != nil {
 		return
@@ -256,6 +281,12 @@ func (s *session) response(m v1.Message) {
 		return
 	}
 	switch q.method {
+	case "route.local":
+		if t.phase == "committing" && t.commit != nil {
+			t.phase = "thinking"
+			close(t.commit)
+			t.commit = nil
+		}
 	case "native.forward":
 		t.phase = "native"
 	case "dialogue.listen":

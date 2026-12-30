@@ -56,6 +56,12 @@ func (r *service) player(ctx context.Context) *Player {
 		// Do not let a plugin seek past audio the speaker has yet to start.
 		p.OffsetMS = new(r.progress.offset)
 	}
+	if p.Available && !p.Replaced && r.output == out && r.paused && out.CanResume && state.StreamID == r.track.ID && state.PlayerState == "Paused" {
+		p.CanResume = true
+		if state.OffsetKnown {
+			p.OffsetMS = new(state.OffsetMS)
+		}
+	}
 	if p.Replaced {
 		r.clearTrack()
 		p.OffsetMS = nil
@@ -73,16 +79,20 @@ func (r *service) play(ctx context.Context, req Request, p Playback) error {
 		return errUnavailable
 	}
 	if p.Command != "" {
-		if !m.Media || (p.Command != "pause" && p.Command != "stop") || p != (Playback{Command: p.Command}) ||
+		resume := p.Command == "resume" && req.Player != nil && req.Player.CanResume
+		if !m.Media || (!resume && p.Command != "pause" && p.Command != "stop") || p != (Playback{Command: p.Command}) ||
 			r.track == nil || req.Player == nil || !req.Player.Available || req.callback != nil || r.output.Current.Load() != r.track {
 			return errAction
 		}
-		if err := sound.Play(ctx, sound.Request{Command: p.Command}); err != nil {
+		if err := sound.Play(ctx, sound.Request{Command: p.Command, Track: r.track}); err != nil {
 			return err
 		}
 		r.playbackError = ""
 		if p.Command == "stop" {
 			r.clearTrack()
+		} else if resume {
+			r.paused = false
+			r.progress.confirm(time.Now(), req.Player.OffsetMS)
 		} else {
 			r.progress.offset = r.progress.position(time.Now())
 			if req.Player.OffsetMS != nil {

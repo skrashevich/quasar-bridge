@@ -67,6 +67,13 @@ func mcpAlias(server, name string) string {
 // Connections belong to one LLM answer, isolating speakers and guaranteeing
 // cleanup on cancellation. Discovery failures do not disable the built-in tools.
 func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
+	if scoped, ok := t.Plugins.(interface {
+		DefinitionsFor(context.Context) []llm.Tool
+	}); ok {
+		clone := *t
+		clone.Plugins = &scopedPluginTools{Toolset: t.Plugins, defs: scoped.DefinitionsFor(ctx)}
+		t = &clone
+	}
 	if len(t.Config.MCPServers) == 0 {
 		return t, func() {}
 	}
@@ -325,3 +332,10 @@ func CheckMCP(ctx context.Context, configs []MCPServerConfig) ([]MCPStatus, erro
 	}
 	return statuses, nil
 }
+
+type scopedPluginTools struct {
+	Toolset
+	defs []llm.Tool
+}
+
+func (t *scopedPluginTools) Definitions() []llm.Tool { return t.defs }

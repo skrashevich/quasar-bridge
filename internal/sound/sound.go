@@ -15,8 +15,9 @@ import (
 // Output is local to one native connection. Only the current track can
 // receive lifecycle events. No plugin receives the native stream identity.
 type Output struct {
-	Done    <-chan struct{}
-	Current atomic.Pointer[Track]
+	CanResume bool
+	Done      <-chan struct{}
+	Current   atomic.Pointer[Track]
 }
 type Track struct {
 	Plugin, ID, Token string

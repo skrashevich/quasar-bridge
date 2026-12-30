@@ -32,7 +32,7 @@ func (m Manifest) validatePlatform() error {
 		}
 	}
 	has := func(c string) bool { return slices.Contains(p.Capabilities, c) }
-	if !subset(p.Capabilities, []string{"input.text", "input.pcm", "input.barge_in", "output.stop", "output.text", "output.pcm", "output.pull", "native.forward", "dialogue.listen", "device.state"}) ||
+	if !subset(p.Capabilities, []string{"input.text", "input.pcm", "input.barge_in", "output.stop", "output.text", "output.pcm", "output.pull", "native.forward", "dialogue.listen", "device.state", "player"}) ||
 		!has("input.text") && !has("input.pcm") || !has("output.text") && !has("output.pcm") ||
 		(has("output.pcm") || has("input.barge_in")) && !has("output.stop") ||
 		has("native.forward") && p.Mode != "native-proxy" {

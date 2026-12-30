@@ -41,6 +41,7 @@ type Request struct {
 	Text       string                `json:"text,omitempty"`
 }
 type Player struct {
+	CanResume bool   `json:"can_resume,omitzero"`
 	Available bool   `json:"available"`
 	Replaced  bool   `json:"replaced,omitzero"`
 	OffsetMS  *int64 `json:"offset_ms,omitzero"`
@@ -78,10 +79,10 @@ type child struct {
 }
 
 func launch(path, dir, settings string, shell bool) (*child, error) {
-	return launchWithRoot(path, dir, settings, shell, "", nil, false, false)
+	return launchWithRoot(path, dir, settings, shell, "", nil, false, false, nil)
 }
 
-func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func(), stt, adapter bool) (*child, error) {
+func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup func(), stt, adapter bool, media *service) (*child, error) {
 	in, send, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -132,6 +133,26 @@ func launchWithRoot(path, dir, settings string, shell bool, root string, cleanup
 			return nil, err
 		}
 		defer peer.Close()
+	}
+	if media != nil {
+		closePlayer, err := media.startOutput(cmd)
+		if err != nil {
+			read.Close()
+			send.Close()
+			return nil, err
+		}
+		defer func() {
+			if cmd.Process == nil {
+				closePlayer()
+			}
+		}()
+		release := cleanup
+		cleanup = func() {
+			closePlayer()
+			if release != nil {
+				release()
+			}
+		}
 	}
 	if err := cmd.Start(); err != nil {
 		if conn != nil {

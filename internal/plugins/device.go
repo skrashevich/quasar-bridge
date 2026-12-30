@@ -53,6 +53,9 @@ func CurrentDevice() Device {
 	if d.Model == "yandex-station-gen2" {
 		d.Model = "yandexstation_2"
 	}
+	if label, err := os.ReadFile("/data/fwlabel"); err == nil && strings.HasPrefix(strings.TrimSpace(string(label)), "AS09A_") {
+		d.Model = "as09a"
+	}
 	if model := os.Getenv("QUASAR_DEVICE_MODEL"); model != "" {
 		d.Model = model
 	}

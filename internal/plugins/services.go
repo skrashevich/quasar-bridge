@@ -14,6 +14,7 @@ import (
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/platform"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
 	"github.com/skrashevich/quasar-bridge/internal/sound"
 )
@@ -23,6 +24,7 @@ type ServiceOptions struct {
 	Config   any // Optional compatibility settings from the host, never its entire config.
 }
 type servicePool struct {
+	outputs     platform.Players
 	engine      *bridge.Engine
 	listen      bool
 	players     []*service
@@ -414,13 +416,15 @@ func (s *Store) PanelCall(ctx context.Context, id, key string, control *int, arg
 }
 func (i Installation) ServiceKey() string { return snapshotKey(i) }
 
-// PlatformTools shares the ordinary plugin registry but excludes media
-// actions until the adapter can own a player. Check both discovery and calls.
+// PlatformTools only exposes media for a negotiated player
 type PlatformTools struct{ Store *Store }
 
 func (p PlatformTools) Definitions() []llm.Tool { return p.Store.definitions(false) }
+func (p PlatformTools) DefinitionsFor(ctx context.Context) []llm.Tool {
+	return p.Store.definitions(sound.HasPlayer(ctx))
+}
 func (p PlatformTools) Call(ctx context.Context, name, raw string) (any, error) {
-	return p.Store.callTool(ctx, name, raw, false)
+	return p.Store.callTool(ctx, name, raw, sound.HasPlayer(ctx))
 }
 func (s *Store) Definitions() []llm.Tool { return s.definitions(true) }
 func (s *Store) definitions(player bool) []llm.Tool {

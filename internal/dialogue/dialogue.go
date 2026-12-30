@@ -257,6 +257,16 @@ func (s *Store) FinishAction(ctx context.Context, ticket Ticket, mode ActionMode
 // TakeHomeQuestion consumes the last clarification when this speaker supplies
 // text. Preparing an audio stream (which may end in silence) does not consume it.
 func (s *Store) TakeHomeQuestion(ctx context.Context, ticket Ticket) bool {
+	return s.homeQuestion(ctx, ticket, true)
+}
+
+// HasHomeQuestion lets a tentative platform turn classify a follow-up
+// without consuming the clarification if the device declines the turn.
+func (s *Store) HasHomeQuestion(ctx context.Context, ticket Ticket) bool {
+	return s.homeQuestion(ctx, ticket, false)
+}
+
+func (s *Store) homeQuestion(ctx context.Context, ticket Ticket, consume bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.current(ctx, ticket) {
@@ -268,7 +278,9 @@ func (s *Store) TakeHomeQuestion(ctx context.Context, ticket Ticket) bool {
 	}
 	last := &turns[len(turns)-1]
 	open := s.now().Before(last.homeQuestionUntil)
-	last.homeQuestionUntil = time.Time{}
+	if consume {
+		last.homeQuestionUntil = time.Time{}
+	}
 	return open
 }
 

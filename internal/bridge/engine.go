@@ -345,7 +345,11 @@ func (e *Engine) DecideWithWakeWord(ctx context.Context, text, word string) Rout
 	return e.Decide(ctx, text)
 }
 
-func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecision) {
+func (e *Engine) Decide(ctx context.Context, text string) RouteDecision {
+	return e.decide(ctx, text, false)
+}
+
+func (e *Engine) decide(ctx context.Context, text string, tentative bool) (decision RouteDecision) {
 	ctx, snapshot, ticket := e.dialogue().Start(ctx)
 	p := e.policy()
 	defer func() {
@@ -403,7 +407,11 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		}
 		return d
 	}
-	awaitingHomeReply := snapshot.Route == "home" && e.dialogue().TakeHomeQuestion(ctx, ticket)
+	question := e.dialogue().TakeHomeQuestion
+	if tentative {
+		question = e.dialogue().HasHomeQuestion
+	}
+	awaitingHomeReply := snapshot.Route == "home" && question(ctx, ticket)
 	if len(snapshot.Messages) > 0 && (awaitingHomeReply || dialogue.IsFollowup(text)) {
 		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
 	}

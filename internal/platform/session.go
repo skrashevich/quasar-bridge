@@ -20,6 +20,7 @@ import (
 )
 
 type Config struct {
+	Players                    *Players
 	Plugin, Instance           string
 	Spec                       v1.Spec
 	Endpoints                  []string
@@ -33,11 +34,13 @@ type packet struct {
 	ctx   context.Context
 }
 type pending struct {
-	method string
-	turn   *turn
-	until  time.Time
+	command *playerCommand
+	method  string
+	turn    *turn
+	until   time.Time
 }
 type session struct {
+	commands chan *playerCommand
 	Config
 	ctx                                        context.Context
 	cancel                                     context.CancelFunc
@@ -52,6 +55,7 @@ type session struct {
 }
 
 type device struct {
+	player       *Player
 	id, language string
 	muted        bool
 	caps         []string
@@ -62,10 +66,13 @@ func (d *device) has(cap string) bool { return slices.Contains(d.caps, cap) }
 
 func Serve(ctx context.Context, c net.Conn, cfg Config) {
 	ctx, cancel := context.WithCancel(ctx)
-	s := &session{Config: cfg, ctx: ctx, cancel: cancel, out: make(chan packet, 32), results: make(chan completion, 16),
+	s := &session{Config: cfg, commands: make(chan *playerCommand), ctx: ctx, cancel: cancel, out: make(chan packet, 32), results: make(chan completion, 16),
 		devices: map[string]*device{}, pending: map[string]pending{}, generation: rand.Text(), nextPing: time.Now().Add(10 * time.Second)}
 	defer func() {
 		cancel()
+		for _, d := range s.devices {
+			s.removePlayer(d)
+		}
 		c.Close()
 		cfg.Ready.Store(0)
 	}()
@@ -142,6 +149,8 @@ func Serve(ctx context.Context, c net.Conn, cfg Config) {
 				}
 				s.event(f.Message)
 			}
+		case cmd := <-s.commands:
+			s.startCommand(cmd)
 		case r := <-s.results:
 			if r.t.device.current == r.t && r.t.ctx.Err() == nil {
 				s.completed(r)
@@ -155,6 +164,11 @@ func Serve(ctx context.Context, c net.Conn, cfg Config) {
 					continue
 				}
 				delete(s.pending, id)
+				if p.command != nil {
+					s.completeCommand(p.command, false)
+					s.cancel()
+					return
+				}
 				if p.method == "ping" {
 					return
 				}
@@ -183,8 +197,9 @@ func (s *session) enqueue(ctx context.Context, f v1.Frame) {
 		s.cancel()
 	}
 }
-func (s *session) send(m v1.Message) { s.enqueue(s.ctx, v1.Frame{Message: m}) }
-func (s *session) rpc(t *turn, method string, p v1.Params) {
+func (s *session) send(m v1.Message)                       { s.enqueue(s.ctx, v1.Frame{Message: m}) }
+func (s *session) rpc(t *turn, method string, p v1.Params) { s.sendRPC(t, method, p, nil) }
+func (s *session) sendRPC(t *turn, method string, p v1.Params, cmd *playerCommand) {
 	if len(s.pending) >= 32 {
 		s.cancel()
 		return
@@ -195,7 +210,7 @@ func (s *session) rpc(t *turn, method string, p v1.Params) {
 	if method == "ping" {
 		timeout = 20 * time.Second
 	}
-	s.pending[id] = pending{method, t, time.Now().Add(timeout)}
+	s.pending[id] = pending{method: method, turn: t, until: time.Now().Add(timeout), command: cmd}
 	ctx := s.ctx
 	if t != nil {
 		ctx = t.ctx
@@ -214,6 +229,10 @@ func negotiate(offered, allowed []string) []string {
 		}
 	}
 	has := func(c string) bool { return slices.Contains(caps, c) }
+	// route.commit is a wire extension, not an additional grant.
+	if has("route.commit") && (!has("input.text") || !has("native.forward")) {
+		caps = slices.DeleteFunc(caps, func(c string) bool { return c == "route.commit" })
+	}
 	if !has("input.text") && !has("input.pcm") || !has("output.text") && !has("output.pcm") ||
 		(has("input.barge_in") || has("output.pcm")) && !has("output.stop") {
 		return nil
@@ -235,6 +254,9 @@ func (s *session) request(m v1.Message) v1.Message {
 		allowed := slices.DeleteFunc(slices.Clone(s.Spec.Capabilities), func(c string) bool {
 			return c == "input.pcm" && !s.Microphone || c == "native.forward" && !s.Native || c == "dialogue.listen" && !s.Listen
 		})
+		if s.Spec.Mode == "native-proxy" && s.Native {
+			allowed = append(allowed, "route.commit")
+		}
 		s.caps = negotiate(p.Capabilities, allowed)
 		if s.caps == nil {
 			return fail("unsupported")
@@ -264,6 +286,7 @@ func (s *session) request(m v1.Message) v1.Message {
 			return fail("busy")
 		}
 		s.devices[id] = &device{id: id, language: p.Language, muted: p.Muted != nil && *p.Muted, caps: caps}
+		s.addPlayer(s.devices[id])
 		s.Ready.Store(int32(len(s.devices)))
 		return v1.Response(m.ID, v1.Result{DeviceID: id, Capabilities: caps})
 	case "input.begin":
@@ -322,7 +345,11 @@ func (s *session) event(m v1.Message) {
 		return
 	}
 	switch m.Method {
+	case "player.event":
+		s.playerEvent(d, p)
+		return
 	case "device.unregister":
+		s.removePlayer(d)
 		s.stop(d.current, "disconnected")
 		delete(s.devices, d.id)
 		s.Ready.Store(int32(len(s.devices)))
@@ -343,9 +370,16 @@ func (s *session) event(m v1.Message) {
 	switch m.Method {
 	case "input.cancel":
 		s.stop(t, "cancelled")
-	case "input.final":
+	case "input.propose", "input.final":
 		if t.input != 0 || t.final {
 			return
+		}
+		if m.Method == "input.propose" {
+			if !d.has("route.commit") {
+				s.stop(t, "unsupported")
+				return
+			}
+			t.commit = make(chan struct{})
 		}
 		t.final = true
 		s.resolve(t, p.Text)
