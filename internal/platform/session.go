@@ -221,7 +221,7 @@ func (s *session) sendRPC(t *turn, method string, p v1.Params, cmd *playerComman
 var language = regexp.MustCompile(`^[a-z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}$`)
 var wakeID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,32}$`)
 
-func negotiate(offered, allowed []string) []string {
+func (s *session) negotiate(offered, allowed []string) []string {
 	var caps []string
 	for _, c := range offered {
 		if slices.Contains(allowed, c) && !slices.Contains(caps, c) {
@@ -229,6 +229,13 @@ func negotiate(offered, allowed []string) []string {
 		}
 	}
 	has := func(c string) bool { return slices.Contains(caps, c) }
+	// Pre-player v1 hosts reject new manifest capabilities. A pull-capable
+	// PCM sink may offer playback on the wire. A device may only narrow
+	// the session, so recheck its negotiated outputs at registration.
+	if has("player") && !slices.Contains(s.Spec.Capabilities, "player") &&
+		(!has("output.pcm") || !has("output.pull") || !has("output.stop")) {
+		caps = slices.DeleteFunc(caps, func(c string) bool { return c == "player" })
+	}
 	// route.commit is a wire extension, not an additional grant.
 	if has("route.commit") && (!has("input.text") || !has("native.forward")) {
 		caps = slices.DeleteFunc(caps, func(c string) bool { return c == "route.commit" })
@@ -257,7 +264,10 @@ func (s *session) request(m v1.Message) v1.Message {
 		if s.Spec.Mode == "native-proxy" && s.Native {
 			allowed = append(allowed, "route.commit")
 		}
-		s.caps = negotiate(p.Capabilities, allowed)
+		if s.Players != nil && !slices.Contains(allowed, "player") {
+			allowed = append(allowed, "player")
+		}
+		s.caps = s.negotiate(p.Capabilities, allowed)
 		if s.caps == nil {
 			return fail("unsupported")
 		}
@@ -273,7 +283,7 @@ func (s *session) request(m v1.Message) v1.Message {
 		}
 		caps := s.caps
 		if p.Capabilities != nil {
-			caps = negotiate(p.Capabilities, s.caps)
+			caps = s.negotiate(p.Capabilities, s.caps)
 		}
 		if p.MuteUnknown {
 			caps = slices.DeleteFunc(slices.Clone(caps), func(c string) bool { return c == "dialogue.listen" })

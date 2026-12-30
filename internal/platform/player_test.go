@@ -138,3 +138,45 @@ func TestPlayerOutsideTurn(t *testing.T) {
 		t.Fatal("hung RPC")
 	}
 }
+
+func TestOptionalPlayerOnV1PullOutput(t *testing.T) {
+	// A v1 manifest readable by pre-player hosts can offer player at hello.
+	// Both the declared output capabilities and the individual device constrain it.
+	output := []string{"input.text", "output.pcm", "output.pull", "output.stop"}
+	extended := append(slices.Clone(output), "player")
+	for _, tc := range []struct {
+		name                        string
+		manifest, hello, device     []string
+		sessionPlayer, devicePlayer bool
+	}{
+		{"legacy adapter", output, output, nil, false, false},
+		{"optional", output, extended, nil, true, true},
+		{"not declared pull", []string{"input.text", "output.pcm", "output.stop"}, extended, nil, false, false},
+		{"not offered pull", output, []string{"input.text", "output.pcm", "output.stop", "player"}, nil, false, false},
+		{"not pcm", []string{"input.text", "output.text", "output.pull", "output.stop"}, []string{"input.text", "output.text", "output.pull", "output.stop", "player"}, nil, false, false},
+		{"device opted out", output, extended, output, true, false},
+		{"device without pull", output, extended, []string{"input.text", "output.pcm", "output.stop", "player"}, true, false},
+		{"cannot add at registration", output, output, extended, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, conn := net.Pipe()
+			p := &peer{T: t, Conn: conn}
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			t.Cleanup(func() { conn.Close() })
+			players := &Players{}
+			cfg := Config{
+				Plugin: "test", Spec: v1.Spec{Models: []string{"demo"}, Capabilities: tc.manifest, MaxDevices: 1},
+				Endpoints: []string{"one"}, Engine: &bridge.Engine{}, Ready: &p.ready, Players: players,
+			}
+			go Serve(t.Context(), host, cfg)
+			hello := p.ask("hello", v1.Params{Adapter: "test", Versions: []int{1}, Capabilities: tc.hello})
+			if hello.Result == nil || slices.Contains(hello.Result.Capabilities, "player") != tc.sessionPlayer {
+				t.Fatalf("hello: %+v", hello)
+			}
+			reg := p.ask("device.register", v1.Params{Model: "demo", Endpoint: "one", Language: "ru", Muted: new(false), Capabilities: tc.device})
+			if reg.Result == nil || slices.Contains(reg.Result.Capabilities, "player") != tc.devicePlayer || (players.Single() != nil) != tc.devicePlayer {
+				t.Fatalf("registration: %+v", reg)
+			}
+		})
+	}
+}
