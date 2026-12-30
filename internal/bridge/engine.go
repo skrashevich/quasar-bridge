@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -372,6 +373,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	answer, err := e.LLM.Complete(classCtx, messages, true)
 	if err != nil {
+		slog.Warn("routing_classifier_failed", "on_error", p.classifier.OnError, "error_type", fmt.Sprintf("%T", err), "error", err.Error())
 		return failed
 	}
 	var choice struct {

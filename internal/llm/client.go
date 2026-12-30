@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -57,6 +58,11 @@ type Client struct {
 	HostedTools     []string
 	ChatParameters  map[string]any
 	HTTP            *http.Client
+	// ErrorLog enables detailed operational logging of failed requests,
+	// including the transport cause and a bounded provider response body.
+	// It is off by default: those details can name the configured endpoint
+	// or repeat credentials and request contents.
+	ErrorLog bool
 	// AccessToken supplies renewable subscription credentials for the ChatGPT API.
 	// APIKey is never used in this mode.
 	AccessToken func(context.Context) (string, error)
@@ -203,6 +209,32 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 }
 
 func (c *Client) post(ctx context.Context, path string, request any) ([]byte, error) {
+	started := time.Now()
+	data, err := c.sendRequest(ctx, path, request)
+	if err != nil {
+		c.logFailure(path, err, time.Since(started))
+		return nil, err
+	}
+	return data, nil
+}
+
+// logFailure records one failed request. Everything beyond the safe error
+// string — the transport cause and the provider response body — is written
+// only when ErrorLog is enabled, because it can name the configured endpoint
+// or repeat credentials and request contents.
+func (c *Client) logFailure(endpoint string, err error, elapsed time.Duration) {
+	if !c.ErrorLog {
+		return
+	}
+	attrs := []any{"model", c.Model, "api", c.API, "endpoint", endpoint, "elapsed_ms", elapsed.Milliseconds(), "error_type", fmt.Sprintf("%T", err), "error", err.Error()}
+	if failure, ok := err.(*transportFailure); ok {
+		attrs = append(attrs, "transport_error", failure.cause.Error())
+	}
+	attrs = append(attrs, ErrorLogAttrs(err, true)...)
+	slog.Warn("llm_request_failed", attrs...)
+}
+
+func (c *Client) sendRequest(ctx context.Context, path string, request any) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	baseURL, apiKey := c.BaseURL, c.APIKey
@@ -255,7 +287,7 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("LLM transport: %w", ctx.Err())
 		}
-		return nil, errors.New("LLM transport failed")
+		return nil, &transportFailure{cause: err, message: "LLM transport failed"}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
