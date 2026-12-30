@@ -53,6 +53,7 @@ type nativeRequest struct {
 	audioInput                      []byte
 	audioInputDone                  bool
 	inputWhisper                    bool
+	whisperDone                     chan struct{}
 	streaming                       bool
 	listenOnStreamStart             bool
 	partial                         uint32
@@ -632,12 +633,19 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 	p.audioInput = nil
 	p.audioInputDone = true
 	text := p.text
+	var whisperDone chan struct{}
+	if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
+		whisperDone = make(chan struct{})
+		p.whisperDone = whisperDone
+	}
 	n.mu.Unlock()
-	n.wg.Go(func() {
-		if os.Getenv("QUASAR_AUTO_WHISPER") == "1" && strings.TrimSpace(text) != "" && len(audioInput) > 0 {
-			inputBytes := len(audioInput)
-			pcm, err := decodeWhisperOpus(audioInput)
-			audioInput = nil
+	if whisperDone != nil {
+		rawAudio := audioInput
+		audioInput = nil
+		n.wg.Go(func() {
+			defer close(whisperDone)
+			inputBytes := len(rawAudio)
+			pcm, err := decodeWhisperOpus(rawAudio)
 			if err == nil {
 				m := acousticWhisper(pcm)
 				n.mu.Lock()
@@ -647,7 +655,9 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			} else {
 				slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", inputBytes, "reason", err.Error())
 			}
-		}
+		})
+	}
+	n.wg.Go(func() {
 		if n.DecisionDelay > 0 {
 			select {
 			case <-time.After(n.DecisionDelay):
@@ -827,8 +837,25 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 	}
 	return n.synthesize(p, speech)
 }
+func (n *Native) waitWhisperReady(p *nativeRequest) {
+	n.mu.Lock()
+	done := p.whisperDone
+	n.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-p.ctx.Done():
+	}
+}
+
 func (n *Native) synthesize(p *nativeRequest, text string) error {
-	if p.inputWhisper {
+	n.waitWhisperReady(p)
+	n.mu.Lock()
+	whisper := p.inputWhisper
+	n.mu.Unlock()
+	if whisper {
 		text = `<speaker is_whisper="true">` + text
 		slog.Info("tts_whisper_enabled", "request", requestTag(p.id))
 	}
