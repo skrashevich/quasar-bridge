@@ -23,6 +23,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PackageTest(unittest.TestCase):
+    def test_release_candidate_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(44))
+            output = root / "speaker.tar.gz"
+            command = [sys.executable, str(ROOT / "scripts/build-speaker-package.py"),
+                       "--binary", str(binary), "--output", str(output), "--tag"]
+            for tag in ("v0.9.0-rc1", "v1.0.0-rc12", "v0.9.0-beta3", "v0.9.0"):
+                with self.subTest(tag=tag):
+                    subprocess.run(command + [tag], check=True, capture_output=True)
+                    with tarfile.open(output) as archive:
+                        self.assertEqual(archive.extractfile("VERSION").read().decode(), tag[1:] + "\n")
+            for tag in ("v0.9.0-rc", "v0.9.0-rc0", "v0.9.0-rc01", "v0.9.0-rc1-extra"):
+                with self.subTest(tag=tag):
+                    self.assertNotEqual(subprocess.run(command + [tag], capture_output=True).returncode, 0)
+
     def test_upx_packages_compressed_copy_and_checks_integrity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

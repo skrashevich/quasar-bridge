@@ -21,7 +21,7 @@ jobs:
       upload-speaker: true
 
   publish:
-    # Beta tags produce verified artifacts for a manual GitHub Pre-release.
+    # Beta and RC tags produce verified artifacts for a manual GitHub Pre-release.
     # Only stable tags may enter the automatic publication path.
     if: github.event_name == 'push' && !contains(github.ref_name, '-')
     needs: build
