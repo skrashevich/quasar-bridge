@@ -15,6 +15,7 @@
   "llm_api": "chat_completions",
   "llm_chat_parameters": {},
   "llm_tts_markup": true,
+  "llm_error_log": false,
   "llm_strip_prefixes": [
     "спроси у нейросети",
     "спроси нейросеть",

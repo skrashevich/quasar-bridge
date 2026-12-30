@@ -340,7 +340,9 @@ func main() {
 		}
 		r, err := resolveQuery(ctx, engine, musicQueue, *query, func(ctx context.Context, text string) (string, error) { return yandexQuery(ctx, text, nil) })
 		if err != nil {
-			slog.Error("query failed", "route", r.Route, "error", err)
+			args := []any{"route", r.Route, "error", err}
+			slog.Error("query failed", append(args, llm.ErrorLogAttrs(err, cfg.LLMErrorLog)...)...)
+			writeLLMProviderError(os.Stderr, err)
 			os.Exit(1)
 		}
 		data, _ := json.Marshal(r)

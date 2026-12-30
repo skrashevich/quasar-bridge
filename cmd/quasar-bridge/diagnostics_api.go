@@ -23,6 +23,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
 
 type diagnosticControl struct {
@@ -37,6 +38,17 @@ type diagnosticControl struct {
 	QueryBusy     *atomic.Bool
 	YandexQuery   func(context.Context, string, *queryDialog) (string, error)
 	Dialogs       *queryDialogs
+}
+
+// llmErrorDetails reports whether the running configuration enables detailed
+// LLM error logging, including provider response bodies.
+func (c diagnosticControl) llmErrorDetails() bool {
+	if c.Configuration == nil {
+		return false
+	}
+	c.Configuration.mu.Lock()
+	defer c.Configuration.mu.Unlock()
+	return c.Configuration.active.LLMErrorLog
 }
 
 func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
@@ -255,9 +267,10 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 			if errors.Is(err, context.DeadlineExceeded) {
 				status = http.StatusGatewayTimeout
 			}
-			// Runtime implementations may return URLs, paths or provider text in
-			// errors. Keep diagnostics useful without copying those into logs.
-			slog.Warn("diagnostic_query_failed", "route", result.Route, "timeout", errors.Is(err, context.DeadlineExceeded), "error_type", fmt.Sprintf("%T", err))
+			// Error strings are designed to stay safe for logs. Provider
+			// response bodies join them only when llm_error_log is enabled.
+			args := []any{"route", result.Route, "timeout", errors.Is(err, context.DeadlineExceeded), "error_type", fmt.Sprintf("%T", err), "error", err.Error()}
+			slog.Warn("diagnostic_query_failed", append(args, llm.ErrorLogAttrs(err, control.llmErrorDetails())...)...)
 			writeDiagnosticError(w, status, "Diagnostic query failed; inspect the operational log")
 			return
 		}
