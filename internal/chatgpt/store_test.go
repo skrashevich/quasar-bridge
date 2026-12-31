@@ -240,3 +240,45 @@ func TestCredentialAndLockSymlinksAreRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestWarmTokenRefreshesExpiredAndSkipsFresh(t *testing.T) {
+	var refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshes.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"warmed-access","refresh_token":"warmed-refresh","token_type":"Bearer","expires_in":3600}`))
+	}))
+	defer server.Close()
+
+	s := fixtureStore(t)
+	s.tokenURL = server.URL
+	c := activeCredentials()
+	c.ExpiresAt = time.Now().Add(-time.Minute)
+	saveFixture(t, s, c)
+
+	// Multiple concurrent WarmToken calls on an expired credential must deduplicate to 1 refresh.
+	for range 4 {
+		s.WarmToken(t.Context())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if tok, ok, _ := s.tryCachedToken(nil); ok && tok == "warmed-access" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tok, ok, trigger := s.tryCachedToken(nil)
+	if !ok || tok != "warmed-access" || trigger {
+		t.Fatalf("after WarmToken: ok=%v tok=%q trigger=%v", ok, tok, trigger)
+	}
+	if refreshes.Load() != 1 {
+		t.Fatalf("refreshes = %d, want 1", refreshes.Load())
+	}
+
+	// Fresh cached token (>10m remaining) must not trigger any further refresh.
+	s.WarmToken(t.Context())
+	time.Sleep(40 * time.Millisecond)
+	if refreshes.Load() != 1 {
+		t.Fatalf("unexpected refresh on fresh token: refreshes=%d", refreshes.Load())
+	}
+}
