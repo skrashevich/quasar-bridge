@@ -49,6 +49,10 @@ func mediaCommand(text string) string {
 	}
 }
 
+func isVolumeAction(action string) bool {
+	return action == "volume_up" || action == "volume_down" || strings.HasPrefix(action, "volume:")
+}
+
 func mediaVolumeCommand(text string) string {
 	for _, prefix := range []string{"установи ", "поставь ", "сделай "} {
 		text = strings.TrimPrefix(text, prefix)

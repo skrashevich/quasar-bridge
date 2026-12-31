@@ -391,11 +391,10 @@ func (e *Engine) decide(ctx context.Context, text string, tentative bool) (decis
 	if d, ok := p.matchWakePlugin(text, wakewordTag); ok {
 		return d
 	}
-	if e.Services != nil {
-		if action := mediaCommand(text); action != "" {
-			if call, ok := e.Services.Media(ctx, action); ok {
-				return RouteDecision{Route: "service_media", Source: "service_media", media: call.Run, actionMode: call.Dialogue}
-			}
+	action := mediaCommand(text)
+	if e.Services != nil && action != "" {
+		if call, ok := e.Services.Media(ctx, action); ok {
+			return RouteDecision{Route: "service_media", Source: "service_media", media: call.Run, actionMode: call.Dialogue}
 		}
 	}
 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
@@ -406,6 +405,11 @@ func (e *Engine) decide(ctx context.Context, text string, tentative bool) (decis
 			d.Route = "music"
 		}
 		return d
+	}
+	// A standalone volume command belongs to the speaker when neither
+	// the active player nor an explicit routing rule handled it.
+	if isVolumeAction(action) {
+		return RouteDecision{Route: "native", Source: "speaker_volume"}
 	}
 	question := e.dialogue().TakeHomeQuestion
 	if tentative {

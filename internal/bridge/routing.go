@@ -399,6 +399,9 @@ func (p *RoutingPolicy) Preview(text, wakeWord string) RouteDecision {
 	if decision, ok := p.match(text, tag); ok {
 		return decision
 	}
+	if isVolumeAction(mediaCommand(text)) {
+		return RouteDecision{Route: "native", Source: "speaker_volume"}
+	}
 	if p.classifierEnabled {
 		return RouteDecision{Route: "classify", Source: "default"}
 	}

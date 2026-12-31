@@ -86,3 +86,32 @@ func TestAirPlayDoesNotClaimUnrelatedVolume(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumeFallsBackToSpeakerBeforeClassification(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.DefaultRoute = "llm"
+	e := &Engine{}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Громкость 7", "Алиса, громкость семь", "установи громкость на 4", "громче", "сделай тише", "громкость 25 процентов"} {
+		if d := e.Decide(t.Context(), text); d.Route != "yandex" || d.Source != "speaker_volume" {
+			t.Errorf("%s: %+v", text, d)
+		}
+		if d := e.policy().Preview(text, ""); d.Route != "native" || d.Source != "speaker_volume" {
+			t.Errorf("preview %s: %+v", text, d)
+		}
+	}
+	for _, text := range []string{"громкость телевизора 7", "громкость 7 в спальне", "не ставь громкость 7", "громкость 11", "громкость 7 и выключи свет"} {
+		if d := e.Decide(t.Context(), text); d.Source == "speaker_volume" {
+			t.Errorf("%s: %+v", text, d)
+		}
+	}
+	cfg.Rules = append(cfg.Rules, RoutingRule{Name: "custom", Route: "llm", Match: RoutingMatch{Regex: "^громкость 7$"}})
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "громкость 7"); d.Rule != "custom" {
+		t.Fatal(d)
+	}
+}
