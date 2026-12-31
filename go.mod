@@ -7,7 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/skrashevich/go-opus v0.1.1
-	github.com/skrashevich/quasar-bridge-plugins v0.0.0-20261231010052-b846bb74140c
+	github.com/skrashevich/quasar-bridge-plugins v0.0.0-20261231011403-0743c7c49ec2
 	github.com/skrashevich/quasar-go-genproto v0.3.0
 	github.com/skrashevich/quasarc v0.0.0-20261122232717-393ca4b41cea
 	golang.org/x/net v0.65.0

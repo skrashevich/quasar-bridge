@@ -183,6 +183,7 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 	cfg.PluginGeneration = reg.Generation
 	cfg.Commands = maps.Clone(base.Commands)
 	cfg.Rules = slices.Clip(base.Rules)
+	var named []bridge.RoutingRule
 	cfg.Classifier.Commands = maps.Clone(base.Classifier.Commands)
 	if cfg.Commands == nil {
 		cfg.Commands = map[string]bridge.RoutingCommand{}
@@ -207,8 +208,15 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 				return s.acquire(ctx, i.Instance, key, p.Artifact.SHA256)
 			},
 		}
-		for _, b := range i.Bindings {
+		names := musicNames(i.Snapshot)
+		for _, binding := range i.Bindings {
+			literal, prefixes, query := names.expand(binding)
+			b := binding
+			b.Prefixes = slices.Concat(literal, prefixes)
 			id := commandID(p.Manifest.ID, b.Action)
+			if query != nil {
+				named = append(named, bridge.RoutingRule{Name: id + ".query", Route: "command", Command: id, Match: bridge.RoutingMatch{Regex: query.String(), WakeWords: b.WakeWords}})
+			}
 			runCopy := run
 			runCopy.Prefixes = b.Prefixes
 			runCopy.Dialogue = i.dialogueMode(b.Action)
@@ -219,22 +227,47 @@ func (s *Store) compose(base bridge.RoutingConfig, reg Registry, replacing strin
 			}
 			if p.Manifest.Service != "" {
 				runCopy.Service = func(ctx context.Context, text string) (string, error) {
-					return s.voice(ctx, p.Manifest.ID, key, b, text)
+					return s.voice(ctx, p.Manifest.ID, key, musicRequest(b, query, text), text)
 				}
 			}
 			cfg.Commands[id] = cmd
-			if len(b.Prefixes) > 0 || len(b.WakeWords) > 0 {
-				match := bridge.RoutingMatch{StartsWithAny: b.Prefixes, WakeWords: b.WakeWords}
-				if len(b.Prefixes) > 0 && p.Manifest.Actions[b.Action].Exact {
+			prefixRule := func(name string, phrases []string) bridge.RoutingRule {
+				match := bridge.RoutingMatch{StartsWithAny: phrases, WakeWords: b.WakeWords}
+				if len(phrases) > 0 && p.Manifest.Actions[b.Action].Exact {
 					match.ExactPlugin = true
 					match.Aliases = p.Manifest.Aliases
 				}
-				cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: id, Route: "command", Command: id, Match: match})
+				return bridge.RoutingRule{Name: name, Route: "command", Command: id, Match: match}
+			}
+			if len(prefixes) > 0 {
+				rule := prefixRule(id+".name", prefixes)
+				if !rule.Match.ExactPlugin {
+					alts := make([]string, len(prefixes))
+					for i, prefix := range prefixes {
+						alts[i] = quoteWords(prefix)
+					}
+					rule.Match.Regex = `^(?:` + strings.Join(alts, "|") + `)(?:[,.!?\s]|$)`
+				}
+				named = append(named, rule)
+			}
+			if len(literal) > 0 || len(binding.Prefixes) == 0 && len(b.WakeWords) > 0 {
+				cfg.Rules = append(cfg.Rules, prefixRule(id, literal))
 			}
 			if b.ClassifierHint != "" && len(b.WakeWords) == 0 {
 				cfg.Classifier.Commands[id] = b.ClassifierHint
 			}
 		}
+	}
+	// An explicit service name disambiguates titles even when they contain
+	// words like "свет" or "трек". Preserve rules before the stock catchalls.
+	if len(named) > 0 {
+		n := slices.IndexFunc(base.Rules, func(rule bridge.RoutingRule) bool {
+			return rule.Name == "home_devices" || rule.Name == "yandex_services"
+		})
+		if n < 0 {
+			n = len(base.Rules)
+		}
+		cfg.Rules = slices.Insert(cfg.Rules, n, named...)
 	}
 	return cfg
 }

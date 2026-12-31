@@ -28,7 +28,8 @@ func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 		if len(a.Prefixes) == 0 {
 			continue
 		}
-		for _, text := range append([]string{a.Example}, a.Prefixes...) {
+		literal, names, _ := musicNames(plan.Item.Snapshot).expand(Binding{Action: name, Prefixes: a.Prefixes, Arguments: a.VoiceArguments})
+		for _, text := range append(append([]string{a.Example}, literal...), names...) {
 			if d := e.Decide(t.Context(), text); d.Command != commandID(pkg.Manifest.ID, name) {
 				t.Errorf("example %q routed to %+v", text, d)
 			}
@@ -40,24 +41,7 @@ func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 // First-party plugins and examples should work with the default routing rules.
 func TestGoPluginRoutes(t *testing.T) {
 	for _, path := range []string{"template/go", "examples/shopping-list", "yt-music", "soundcloud", "subsonic"} {
-		data, err := bundled.Fixtures.ReadFile(path + "/plugin.base.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Exercise the same parsing and setting defaults as an installed build.
-		var base map[string]any
-		if err := json.Unmarshal(data, &base); err != nil {
-			t.Fatal(err)
-		}
-		base["artifacts"] = map[string]Artifact{"linux-arm64": {File: "example", Size: 1, SHA256: strings.Repeat("0", 64)}}
-		raw, err := json.Marshal(base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := ParseManifest(raw)
-		if err != nil {
-			t.Fatal(path, err)
-		}
+		m := bundledGoManifest(t, path)
 		examplePlan(t, testStore(t), Package{Source: Source{Manifest: m}})
 	}
 }
@@ -168,4 +152,27 @@ func TestCheckOffline(t *testing.T) {
 	if checkBuiltPlugin(dir) == nil {
 		t.Fatal("accepted changed file")
 	}
+}
+
+func bundledGoManifest(t *testing.T, path string) Manifest {
+	t.Helper()
+	data, err := bundled.Fixtures.ReadFile(path + "/plugin.base.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the same parsing and setting defaults as an installed build.
+	var base map[string]any
+	if err := json.Unmarshal(data, &base); err != nil {
+		t.Fatal(err)
+	}
+	base["artifacts"] = map[string]Artifact{"linux-arm64": {File: "example", Size: 1, SHA256: strings.Repeat("0", 64)}}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatal(path, err)
+	}
+	return m
 }
