@@ -39,7 +39,7 @@ func examplePlan(t *testing.T, s *Store, pkg Package) *Plan {
 
 // First-party plugins and examples should work with the default routing rules.
 func TestGoPluginRoutes(t *testing.T) {
-	for _, path := range []string{"template/go", "examples/shopping-list", "yt-music", "soundcloud"} {
+	for _, path := range []string{"template/go", "examples/shopping-list", "yt-music", "soundcloud", "subsonic"} {
 		data, err := bundled.Fixtures.ReadFile(path + "/plugin.base.json")
 		if err != nil {
 			t.Fatal(err)
