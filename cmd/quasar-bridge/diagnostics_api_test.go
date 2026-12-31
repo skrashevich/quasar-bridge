@@ -20,7 +20,6 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/yandex"
-	airplay "github.com/skrashevich/station-airplay"
 )
 
 type diagnosticCompleter func(context.Context, []llm.Message, bool) (string, error)
@@ -320,10 +319,15 @@ func TestDiagnosticAPIDecideUsesClassifierWithoutExecutingQuery(t *testing.T) {
 		t.Fatal("live route returned a generated answer")
 	}
 
-	r := &fakeAirPlayReceiver{state: airplay.StateStopped}
-	c.engine.AirPlay = &airPlayControl{receiver: r, app: t.Context()}
+	r := &fakeAirPlayReceiver{state: airPlayStopped}
+	cfg := bridge.DefaultRoutingConfig()
+	cfg.Commands = map[string]bridge.RoutingCommand{"p.airplay.start": {Path: "/unused", Plugin: &bridge.PluginRun{Service: func(ctx context.Context, text string) (string, error) { return "", r.Start(ctx) }}}}
+	cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: "p.airplay.start", Command: "p.airplay.start", Route: "command", Match: bridge.RoutingMatch{StartsWithAny: []string{"включи airplay"}}})
+	if err := c.engine.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
 	response = diagnosticAPIRequest(mux, "POST", "decide", `{"text":"Включи AirPlay"}`, "application/json")
-	if response.Code != 200 || !strings.Contains(response.Body.String(), `"source":"airplay"`) || r.state != airplay.StateStopped || r.starts != 0 {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"command":"p.airplay.start"`) || r.state != airPlayStopped || r.starts != 0 {
 		t.Fatalf("special live route executed action or was not recognized: status=%d body=%s receiver=%+v", response.Code, response.Body, r)
 	}
 }
@@ -370,7 +374,7 @@ func TestDiagnosticAPICapabilitiesAndAirPlayUseRealControl(t *testing.T) {
 		}
 		return "Ответ из backend.", nil
 	})
-	r := &fakeAirPlayReceiver{state: airplay.StateStopped}
+	r := &fakeAirPlayReceiver{state: airPlayStopped}
 	mux := http.NewServeMux()
 	registerDiagnosticsAPI(mux, diagnosticControl{AirPlay: &airPlayControl{receiver: r, app: t.Context()}, Engine: c.engine, Status: func() map[string]any { return map[string]any{"mode": "observe", "client_frames": 7} }})
 	response := diagnosticAPIRequest(mux, "GET", "status", "", "")
@@ -385,7 +389,7 @@ func TestDiagnosticAPICapabilitiesAndAirPlayUseRealControl(t *testing.T) {
 		t.Fatalf("start did not change reported state: status=%d body=%s", response.Code, response.Body)
 	}
 	response = diagnosticAPIRequest(mux, "POST", "airplay", `{"action":"invalid"}`, "application/json")
-	if response.Code != 400 || r.state != airplay.StateRunning {
+	if response.Code != 400 || r.state != airPlayRunning {
 		t.Fatalf("invalid action changed receiver: status=%d body=%s", response.Code, response.Body)
 	}
 }

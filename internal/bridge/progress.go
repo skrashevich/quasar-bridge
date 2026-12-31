@@ -146,7 +146,10 @@ func (n *Native) deferredPart(p *nativeRequest, text, voice string, last bool) e
 	if err := n.writeDeferredPart(p, base, voice, last); err != nil {
 		return err
 	}
-	n.captureDelivered(p, text, last, len(base.Directives) > 0, true)
+	if last && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "") && len(base.Directives) > 0 {
+		n.notify(p, "media.changed")
+	}
+	n.captureDelivered(p, text, last, p.afterSpeech || len(base.Directives) > 0, true)
 	return nil
 }
 func (n *Native) writeDeferredPart(p *nativeRequest, base *deferred.TDeferedAliceResponseProto_TBaseResponse, voice string, last bool) error {
@@ -182,11 +185,21 @@ func (n *Native) finishDeferred(p *nativeRequest, text, voice, speech string) er
 		}
 		return n.deferredPart(p, text, voice, true)
 	}
+	if p.spokenPrefix != "" && speech == "" {
+		if err := n.deferredPart(p, text, voice, true); err != nil {
+			return err
+		}
+		return n.finishSilentAudio(p)
+	}
 	n.mu.Lock()
+	if p.earlyAudio {
+		delete(n.tts, p.ttsID)
+		p.earlyAudio = false
+	}
 	p.ttsID = newID()
 	n.tts[p.ttsID] = p
 	n.mu.Unlock()
-	if err := n.deferredPart(p, text, voice, true); err != nil {
+	if err := n.deferredPart(p, text, voice, !p.afterSpeech); err != nil {
 		return err
 	}
 	return n.synthesize(p, speech)
@@ -213,6 +226,7 @@ func (n *Native) finishSilentAudio(p *nativeRequest) error {
 // Called under n.mu after the first synthesized segment closes. Keep the audio
 // alive through final TTS synthesis, until its TtsSpeak starts the next segment.
 func (n *Native) waitAudio(p *nativeRequest) {
+	done := p.progressAudioDone
 	n.wg.Go(func() {
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
@@ -222,9 +236,15 @@ func (n *Native) waitAudio(p *nativeRequest) {
 				return
 			case <-ticker.C:
 				n.mu.Lock()
-				if p.canceled || !p.audioWaiting {
+				if p.canceled || !p.audioWaiting || done != p.progressAudioDone {
 					n.mu.Unlock()
 					return
+				}
+				// The server often delivers several seconds of Opus in one burst.
+				// Only add silence if the speaker is about to run out of buffered audio.
+				if !p.firstSpeechAt.IsZero() && time.Since(p.firstSpeechAt)+200*time.Millisecond < time.Duration(p.audio.granule)*time.Second/48000 {
+					n.mu.Unlock()
+					continue
 				}
 				b := append(binary.BigEndian.AppendUint32(nil, p.audioStream), p.audio.silence()...)
 				err := n.down(p.ctx, websocket.MessageBinary, b)

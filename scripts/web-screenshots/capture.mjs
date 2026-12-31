@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
+import { pluginsRoot } from "./plugins-root.mjs";
 import { declineAccountLogin } from "./account.mjs";
 
 const HOST = "127.0.0.1";
@@ -179,6 +182,334 @@ async function captureCommandEditor(page, output) {
   await dialog.screenshot({ path: path.join(output, "web-panel-command-confirm.png"), animations: "disabled" });
   await dialog.getByRole("button", { name: "Закрыть редактор команды" }).click();
   await page.setViewportSize(viewport);
+}
+
+async function checkPlugins(page, output, binary, config) {
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const dialog = page.locator("#plugin-dialog");
+  const cli = (...args) => execFileSync(binary, ["-config", config, ...args], {encoding:"utf8", stdio:["ignore", "pipe", "pipe"]});
+  const approve = async (operation, trust) => {
+    if (trust) await dialog.getByRole("checkbox", {name: /Я доверяю/}).check();
+    assert.equal(await dialog.getByRole("button", {name: /код/i}).count(), 0);
+    await dialog.getByRole("button", {name: operation, exact: true}).click();
+    await click("Готово");
+  };
+  await page.getByRole("link", {name: "Расширения", exact:true}).click();
+  assert.equal(await page.getByRole("link", {name: "AirPlay", exact:true}).count(), 0);
+  const cards = page.locator("#plugin-cards article");
+  await cards.filter({hasText: "builtin/counter"}).waitFor();
+  await cards.filter({hasText: "builtin/station-status"}).waitFor();
+  const details = id => cards.filter({hasText: "builtin/" + id}).getByRole("button", {name: "Подробнее"}).click();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({width: 1560, height: 920});
+  await page.locator("#plugin-cards").screenshot({path: path.join(output, "web-panel-plugin-catalog.png"), animations: "disabled"});
+  await page.setViewportSize(viewport);
+  await details("bridge-hello");
+  const hello = dialog.locator(".plugin-rule").filter({hasText:"Поздороваться"});
+  const dialogue = hello.getByLabel("Диалог после команды");
+  const allow = hello.getByLabel("Разрешить добавление в контекст модели");
+  await dialogue.selectOption("append");
+  assert.equal(await allow.isChecked(), false);
+  await allow.check();
+  await hello.screenshot({path: path.join(output, "web-panel-plugin-dialogue.png"), animations: "disabled"});
+  await click("Проверить перед установкой");
+  await dialog.getByText(/Добавить фразу и ответ .*ваш выбор/).waitFor();
+  await click("Проверить маршрут");
+  await dialog.getByText(/Вызов команды.*p\.bridge-hello\./).waitFor();
+  await page.setViewportSize({width: 1040, height: 1570});
+  await dialog.screenshot({path: path.join(output, "web-panel-plugin-plan.png"), animations: "disabled"});
+  await page.setViewportSize(viewport);
+  await approve("Установить", true);
+  await click("Управление");
+  await click("Выключить");
+  await approve("Выключить", false);
+  await click("Управление");
+  await click("Включить");
+  await approve("Включить", true);
+  await click("Управление");
+  await dialog.getByRole("button", {name:"Настройки",exact:true}).click();
+  assert.equal(await dialogue.inputValue(), "append");
+  assert.ok(await allow.isChecked());
+  await dialogue.selectOption("reset");
+  assert.ok(await allow.isHidden());
+  await click("Проверить изменения");
+  await dialog.getByText(/Завершить диалог .*ваш выбор/).waitFor();
+  await approve("Сохранить настройки", true);
+  const result = JSON.parse(cli("-query", "Поздоровайся со мной"));
+  assert.equal(result.Route, "command");
+  assert.equal(result.Answer, "Привет! Рад тебя слышать.");
+  await click("Управление");
+  await click("Удалить с данными");
+  await approve("Удалить с данными", false);
+
+  for (const [id, queries] of [
+    ["counter", [["Плюс один на счётчике", "На счётчике 1."], ["Сколько на счётчике", "На счётчике 1."]]],
+    ["station-status", [["Сколько места на колонке", "В разделе данных свободно"]]],
+  ]) {
+    await page.locator("#plugin-catalog").click();
+    await details(id);
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    for (const [phrase, answer] of queries) {
+      const response = JSON.parse(cli("-query", phrase));
+      assert.equal(response.Route, "command");
+      assert.ok(response.Answer.startsWith(answer), response.Answer);
+    }
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+  }
+
+  // Local desktop approval and raw file upload with the real Go server.
+  if (process.getuid?.() !== 0) {
+    await click("Установить из файлов");
+    const files = ["plugin.json", "hello.sh"].map(name =>
+      fileURLToPath(new URL("template/sh/" + name, pluginsRoot)));
+    await dialog.locator("input[type=file]").setInputFiles(files);
+    await click("Проверить расширение");
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    assert.equal(JSON.parse(cli("-query", "Поздоровайся со мной")).Route, "command");
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+
+    await click("Установить из файлов");
+    const stopwatch = ["plugin.json", "stopwatch.sh"].map(name =>
+      fileURLToPath(new URL("examples/stopwatch/" + name, pluginsRoot)));
+    await dialog.locator("input[type=file]").setInputFiles(stopwatch);
+    await click("Проверить расширение");
+    await dialog.getByRole("heading", {name:"Инструменты модели"}).waitFor();
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    const link = page.getByRole("link", {name:"Секундомер", exact:true});
+    await link.click();
+    const panel = page.locator("#service-stopwatch");
+    await panel.locator('[data-field="state"]').filter({hasText:"Остановлен"}).waitFor();
+    await panel.getByRole("button", {name:"Запустить"}).click();
+    await panel.locator('[data-field="state"]').filter({hasText:"Идёт отсчёт"}).waitFor();
+    await panel.getByRole("button", {name:"Отметить круг"}).click();
+    await panel.locator('[data-field="laps"]').filter({hasText:"1"}).waitFor();
+    await page.reload();
+    await panel.locator('[data-field="laps"]').filter({hasText:"1"}).waitFor();
+    await page.screenshot({path:path.join(output,"web-panel-stopwatch.png"), animations:"disabled"});
+    await panel.getByRole("button", {name:"Настройки расширения"}).click();
+    const start = dialog.locator(".plugin-rule").filter({hasText:"запусти секундомер"});
+    await start.getByLabel(/Точные фразы|Начало фразы/).fill("начни отсчёт");
+    const condition = start.getByLabel("Условие вызова");
+    await condition.selectOption("both");
+    await start.getByLabel(/ID слов активации/).fill("джарвис");
+    await start.screenshot({path:path.join(output,"web-panel-plugin-wakeword.png"), animations:"disabled"});
+    await condition.selectOption("phrase");
+    await dialog.getByRole("checkbox", {name:"Сбросить", exact:true}).last().uncheck();
+    await click("Проверить изменения");
+    await approve("Сохранить настройки", true);
+    assert.equal(JSON.parse(cli("-route", "начни отсчёт")).command, "p.stopwatch.start");
+    assert.notEqual(JSON.parse(cli("-route", "запусти секундомер")).command, "p.stopwatch.start");
+    await click("Управление");
+    await click("Выключить");
+    await approve("Выключить", false);
+    await link.waitFor({state:"detached"});
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+
+    // Test an explicitly granted recognizer via the real host and PCM pipe.
+    const stt = JSON.parse(await readFile(stopwatch[0]));
+    stt.id = "test-speech";
+    stt.name = "Проверка STT";
+    delete stt.panel;
+    stt.actions = Object.fromEntries(["start", "status", "stop"].map(k => [k, stt.actions[k]]));
+    stt.providers = ["stt"];
+    stt.stt = {languages:["ru","en"], format:"s16le", sample_rate:16000, channels:1};
+    const recognizer = Buffer.from(`#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"stt.push"'*)
+      test "$QUASAR_PLUGIN_STT_FD" = 3 || exit 1
+      test "$(dd bs=1 count=3200 <&3 2>/dev/null | wc -c)" -eq 3200 || exit 1 ;;
+    *'"method":"stt.finish"'*)
+      echo '{"status":{"state":"running"},"recognition":{"text":"Тестовая запись","final":true}}'; continue ;;
+  esac
+  echo '{"status":{"state":"running"}}'
+done
+`);
+    stt.artifacts = {"linux-sh":{file:"test.sh", size:recognizer.length, sha256:createHash("sha256").update(recognizer).digest("hex")}};
+    await click("Установить из файлов");
+    await dialog.locator("input[type=file]").setInputFiles([
+      {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(stt))},
+      {name:"test.sh", mimeType:"text/plain", buffer:recognizer}
+    ]);
+    await click("Проверить расширение");
+    const grant = dialog.getByLabel(/^Распознавание речи/);
+    assert.equal(await grant.isChecked(), false);
+    await grant.check();
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    await click("Управление");
+    // 100 ms of 16 kHz mono PCM silence with a WAV header.
+    const wav = Buffer.alloc(3244);
+    wav.write("RIFF"); wav.writeUInt32LE(3236, 4); wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+    wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(3200, 40);
+    await dialog.getByLabel("Аудиофайл до 30 секунд").setInputFiles({name:"test.wav", mimeType:"audio/wav",buffer:wav});
+    await click("Распознать запись");
+    await dialog.getByText("Тестовая запись", {exact:true}).waitFor();
+    await click("Закрыть");
+    await click("Распознавание речи");
+    const mode = dialog.getByLabel("По умолчанию");
+    assert.equal(await mode.inputValue(), "yandex");
+    await mode.selectOption("local");
+    await click("Добавить правило");
+    await dialog.getByLabel("Слово активации или ID источника").fill("lab");
+    await dialog.getByLabel(/^Режим/).selectOption("offline");
+    await click("Сохранить настройки");
+    await click("Готово");
+    await click("Распознавание речи");
+    assert.equal(await mode.inputValue(), "local");
+    assert.equal(await dialog.getByLabel(/^Режим/).inputValue(), "offline");
+    await click("Удалить правило");
+    await mode.selectOption("yandex");
+    await click("Сохранить настройки");
+    await click("Готово");
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+
+
+    // Exercise the real service binaries on the desktop host via a sh launcher.
+    async function uploadService(id) {
+      const source = new URL(id + "/", pluginsRoot);
+      const manifest = JSON.parse(await readFile(new URL("plugin.base.json", source)));
+      const executable = path.join(path.dirname(config), id);
+      execFileSync("go", ["build", "-o", executable, "github.com/skrashevich/quasar-bridge-plugins/plugins/" + id]);
+      const launcher = Buffer.from("#!/bin/sh\nexec '" + executable.replaceAll("'", "'\\''") + "'\n");
+      manifest.artifacts = {"linux-sh":{file:"launch.sh", size:launcher.length, sha256:createHash("sha256").update(launcher).digest("hex")}};
+      await click("Установить из файлов");
+      await dialog.locator("input[type=file]").setInputFiles([
+        {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(manifest))},
+        {name:"launch.sh", mimeType:"text/plain", buffer:launcher}
+      ]);
+      await click("Проверить расширение");
+    }
+
+    await uploadService("soundcloud");
+    const tokenField = dialog.getByLabel("Токен личной веб-сессии SoundCloud", {exact:true});
+    assert.equal(await tokenField.getAttribute("type"), "password");
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    await page.getByRole("link", {name:"SoundCloud", exact:true}).click();
+    const sc = page.locator("#service-soundcloud");
+    await sc.locator('[data-field="account"]').filter({hasText:"Публичный доступ"}).waitFor();
+    assert.equal(await sc.getByRole("button", {name:"Пауза", exact:true}).isDisabled(), true);
+    await page.screenshot({path:path.join(output,"web-panel-soundcloud.png"), animations:"disabled"});
+    // Offline: neither operation may contact a real service without a speaker/account.
+    await sc.getByLabel("Трек, исполнитель, плейлист или ссылка").fill("Джаз");
+    await sc.getByRole("button", {name:"Включить", exact:true}).click();
+    await sc.getByText(/нужна одна подключённая колонка/).waitFor();
+    await sc.getByRole("button", {name:"Мои плейлисты", exact:true}).click();
+    await sc.getByText(/укажите действующий токен/).waitFor();
+    await page.getByRole("link", {name:"Расширения", exact:true}).click();
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+    const commands = [];
+    const state = {status:"stopped", index:0, queue:[]};
+    const ytm = createServer(async (req, res) => {
+      if (req.url === "/api/command" && req.method === "POST") {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const cmd = JSON.parse(Buffer.concat(chunks));
+        if (cmd.action.startsWith("auth-tv-")) {
+          const waiting = cmd.action !== "auth-tv-cancel";
+          res.end(JSON.stringify({tv_login: waiting ? {
+            status:"waiting", user_code:"DEMO-1234", verification_url:"https://www.youtube.com/activate",
+            expires_at:Math.floor(Date.now()/1000)+300
+          } : {status:"idle"}}));
+          return;
+        }
+        commands.push(cmd);
+        if (cmd.action === "play") {
+          state.queue = [{title:cmd.query}, {title:"Летний вечер"}];
+          state.status = "playing";
+        } else if (cmd.action === "pause") state.status = "paused";
+      }
+      res.end(JSON.stringify({state}));
+    });
+    try {
+      const port = await listen(ytm);
+      await uploadService("yt-music");
+      assert.equal(await dialog.getByLabel("Запускать вместе с Bridge").isChecked(), true);
+      await dialog.getByLabel("Порт локальной панели ytm-alice").fill(String(port));
+      await dialog.getByLabel(/Передавать контекст/).check();
+      await click("Проверить перед установкой");
+      await approve("Установить", true);
+      await page.getByRole("link", {name:"YouTube Music", exact:true}).click();
+      const music = page.locator("#service-yt-music");
+      await music.locator('[data-field="state"]').filter({hasText:"Работает"}).waitFor();
+      await music.getByRole("button", {name:"Войти по коду"}).click();
+      await music.getByText("DEMO-1234").waitFor();
+      assert.equal(await music.locator('[data-field="activation"] a').getAttribute("href"), "https://www.youtube.com/activate");
+      await music.getByRole("button", {name:"Отменить вход"}).click();
+      await music.locator('[data-field="code"]').waitFor({state:"hidden"});
+      await music.getByLabel("Исполнитель или трек").fill("Вечерний джаз");
+      await music.getByRole("button", {name:"Найти и включить"}).click();
+      await music.locator('[data-field="track"]').filter({hasText:"Вечерний джаз"}).waitFor();
+      await music.locator('[data-field="up_next"]').filter({hasText:"Летний вечер"}).waitFor();
+      await music.getByRole("button", {name:"Пауза"}).click();
+      await music.locator('[data-field="player"]').filter({hasText:"Пауза"}).waitFor();
+      await page.screenshot({path:path.join(output,"web-panel-yt-music.png"), animations:"disabled"});
+      await music.getByRole("button", {name:"Отключить службу"}).click();
+      await music.locator('[data-field="state"]').filter({hasText:"Остановлена"}).waitFor();
+      assert.deepEqual(commands, [{action:"play", query:"Вечерний джаз"}, {action:"pause"}]);
+      await page.getByRole("link", {name:"Расширения", exact:true}).click();
+      await click("Управление");
+      await click("Удалить с данными");
+      await approve("Удалить с данными", false);
+    } finally {
+      ytm.close();
+    }
+
+    // Exercise the real AirPlay manifest without opening a receiver on the test host.
+    const manifest = JSON.parse(await readFile(new URL("airplay/plugin.base.json", pluginsRoot)));
+    const program = Buffer.from(`#!/bin/sh
+while IFS= read -r input; do
+  case "$input" in
+    *'"method":"stop"'*) echo '{"status":{"state":"stopped"}}'; exit 0;;
+    *) echo '{"status":{"state":"running","name":"Demo","connected":true,"playing":false,"volume_db":-18}}';;
+  esac
+done
+`);
+    manifest.artifacts = {"linux-sh":{file:"demo.sh", size:program.length, sha256:createHash("sha256").update(program).digest("hex")}};
+    await click("Установить из файлов");
+    await dialog.locator("input[type=file]").setInputFiles([
+      {name:"plugin.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(manifest))},
+      {name:"demo.sh", mimeType:"text/plain", buffer:program}
+    ]);
+    await click("Проверить расширение");
+    await click("Проверить перед установкой");
+    await approve("Установить", true);
+    await page.getByRole("link", {name:"AirPlay", exact:true}).click();
+    const player = page.locator("#service-airplay");
+    await player.getByRole("button", {name:"Включить AirPlay"}).click();
+    await player.locator('[data-field="connected"]').filter({hasText:/^Подключён$/}).waitFor();
+    await player.getByLabel("Громкость, %").fill("40");
+    await player.getByRole("button", {name:"Установить громкость"}).click();
+    await player.getByRole("button", {name:"Пауза"}).click();
+    await player.getByRole("button", {name:"Настройки расширения"}).click();
+    const voice = dialog.locator(".plugin-rule").filter({hasText:"включи эйрплей"}).getByLabel(/Точные фразы|Начало фразы/);
+    await voice.fill("включи приёмник");
+    await dialog.getByRole("heading", {name:"Действия и фразы"}).scrollIntoViewIfNeeded();
+    await dialog.screenshot({path:path.join(output,"web-panel-airplay-phrases.png"), animations:"disabled"});
+    await click("Проверить изменения");
+    await approve("Сохранить настройки", true);
+    assert.equal(JSON.parse(cli("-route", "включи приёмник")).command, "p.airplay.start");
+    assert.notEqual(JSON.parse(cli("-route", "включи эйрплей")).command, "p.airplay.start");
+    await click("Управление");
+    await click("Удалить с данными");
+    await approve("Удалить с данными", false);
+  }
 }
 
 async function checkAccount(page, output) {
@@ -373,12 +704,12 @@ async function capture(binary, output) {
       diagnostics: { port: panelPort, network_access: false },
       llm_base_url: `http://${HOST}:${mockPort}/v1`,
       llm_model: MODEL,
-      airplay: { disabled: true },
+      airplay: { disabled: false },
       assistant_tools: { enabled: false },
       conversation_log: { enabled: true, path: journal },
       routing: { default_route: "llm" },
     }), { mode: 0o600 });
-    bridge = spawn(binary, ["-config", config, "-speaker-config", speakerConfig], { cwd: temp, env: { ...process.env, QUASAR_LLM_CHATGPT_AUTH_FILE: credentials }, stdio: ["ignore", "inherit", "inherit"] });
+    bridge = spawn(binary, ["-config", config, "-speaker-config", speakerConfig], { cwd: temp, env: { ...process.env, QUASAR_LLM_CHATGPT_AUTH_FILE: credentials, QUASAR_PLUGIN_CATALOG_URL: '' }, stdio: ["ignore", "inherit", "inherit"] });
     const spawned = once(bridge, "spawn");
     await spawned;
 
@@ -422,10 +753,11 @@ async function capture(binary, output) {
     await page.screenshot({ path: path.join(output, "web-panel-settings.png"), animations: "disabled" });
     await checkRouting(page, output);
     await captureCommandEditor(page, output);
+    await checkPlugins(page, output, binary, config);
     await checkAccount(page, output);
     await checkModelPicker(page, output);
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const section of ["overview", "routing", "account", "history"]) {
+    for (const section of ["overview", "routing", "plugins", "account", "history"]) {
       await page.goto(url + "#" + section);
       await page.locator("#" + section).waitFor();
       if (section === "history") {

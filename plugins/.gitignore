@@ -1,0 +1,9 @@
+# State written when starting Bridge with config.json at the project root.
+/installed*.json
+/catalog-*.json
+/staging/
+/settings/
+/data/
+/releases/
+
+/examples/*/dist/

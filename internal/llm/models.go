@@ -3,6 +3,7 @@ package llm
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -97,11 +98,12 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		return nil, errors.New("LLM model catalog exceeded size limit")
 	}
 	type entry struct {
-		ID          string `json:"id"`
-		Slug        string `json:"slug"`
-		Name        string `json:"name"`
-		DisplayName string `json:"display_name"`
-		Visibility  string `json:"visibility"`
+		ID          string         `json:"id"`
+		Slug        string         `json:"slug"`
+		Name        string         `json:"name"`
+		DisplayName string         `json:"display_name"`
+		Visibility  string         `json:"visibility"`
+		Supported   jsontext.Value `json:"supported_reasoning_levels"`
 	}
 	var catalog struct {
 		Data   []entry `json:"data"`
@@ -131,6 +133,20 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 			continue
 		}
 		seen[id] = true
+		if c.Efforts != nil && len(item.Supported) > 0 {
+			var entries []struct {
+				Effort string `json:"effort"`
+			}
+			var levels []string
+			if json.Unmarshal(item.Supported, &entries) == nil {
+				for _, level := range entries {
+					levels = append(levels, level.Effort)
+				}
+			} else if json.Unmarshal(item.Supported, &levels) != nil {
+				levels = nil
+			}
+			c.rememberCatalog(id, levels)
+		}
 		models = append(models, Model{ID: id, Name: cmp.Or(item.Name, item.DisplayName, id)})
 	}
 	if len(models) == 0 {

@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { declineAccountLogin } from "./account.mjs";
 
-const [scenario, url, failureImage] = process.argv.slice(2);
+const [scenario, url, failureImage, ...pluginFiles] = process.argv.slice(2);
 const nav = (page, name) => page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
 async function api(page, path) {
   const response = await page.request.get(new URL("api/" + path, url).href);
@@ -284,9 +284,49 @@ async function history(page) {
   await thread.getByText("Записей не найдено.", { exact: false }).waitFor();
 }
 
+async function approvePlugin(page, action) {
+  const dialog = page.locator("#plugin-dialog");
+  await dialog.getByRole("button", { name: "Озвучить код" }).click();
+  const input = dialog.getByLabel(/Три цифры/);
+  await input.waitFor();
+  await input.fill(heardCode());
+  await dialog.getByRole("button", { name: action, exact: true }).click();
+  await dialog.getByRole("button", { name: "Готово" }).click({ timeout: 60000 });
+}
+
+async function installAirPlay(page) {
+  await nav(page, "Расширения");
+  await page.locator("#plugin-files").click();
+  const dialog = page.locator("#plugin-dialog");
+  await dialog.locator('input[type=file]').setInputFiles(pluginFiles);
+  await dialog.getByRole("button", { name: "Проверить расширение" }).click();
+  await dialog.getByText(/Для обнаружения колонки нужен mDNS/).waitFor();
+  await dialog.getByRole("button", { name: "Проверить перед установкой" }).click();
+  await dialog.getByLabel(/Я доверяю автору/).check();
+  await approvePlugin(page, "Установить");
+  const {airplay} = await api(page, "status");
+  assert.equal(airplay.enabled, true);
+  assert.equal(airplay.state, "stopped");
+}
+
+async function removeAirPlay(page) {
+  await nav(page, "AirPlay");
+  await page.getByRole("button", { name: "Включить AirPlay", exact: true }).click();
+  await page.locator('#service-airplay [data-field="state"]').filter({ hasText: /^Включён$/ }).waitFor();
+  await nav(page, "Расширения");
+  await page.locator("#plugin-installed").click();
+  await page.getByRole("button", { name: "Управление", exact: true }).click();
+  await page.locator("#plugin-dialog").getByRole("button", { name: "Удалить", exact: true }).click();
+  await approvePlugin(page, "Удалить");
+  const {airplay} = await api(page, "status");
+  assert.equal(airplay.plugin_required, true);
+  assert.equal(airplay.state, "stopped");
+  assert.deepEqual((await api(page, "plugins/installed")).installed, []);
+}
+
 async function airplay(page) {
   await nav(page, "AirPlay");
-  const receiver = page.locator("#receiver");
+  const receiver = page.locator('#service-airplay [data-field="state"]');
   await receiver.filter({ hasText: /^Выключен$/ }).waitFor();
   try {
     await page.getByRole("button", { name: "Включить AirPlay", exact: true }).click();
@@ -450,7 +490,7 @@ async function access(page, panelResponse) {
   }
 }
 
-const scenarios = { overview, routing, commands, settings, chat, history, airplay, logs, account, models, access };
+const scenarios = { installAirPlay, removeAirPlay, overview, routing, commands, settings, chat, history, airplay, logs, account, models, access };
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ locale: "ru-RU" });

@@ -1,14 +1,15 @@
 package bridge
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"math"
 	"os"
 	"slices"
+	"time"
 
-	opus "github.com/skrashevich/go-opus"
+	platformaudio "github.com/skrashevich/quasar-bridge/pkg/platform/audio"
 )
 
 // Experimental acoustic heuristic calibrated on this speaker. No audio is
@@ -17,12 +18,14 @@ func (n *Native) collectWhisperAudio(data []byte) {
 	if os.Getenv("QUASAR_AUTO_WHISPER") != "1" || len(data) < 4 {
 		return
 	}
+	received := time.Now()
 	stream := int64(binary.BigEndian.Uint32(data[:4]))
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, p := range n.requests {
 		if p.canceled || p.ctx.Err() != nil {
 			p.audioInput = nil
+			p.inputTiming = speechTiming{}
 			p.audioInputDone = true
 			continue
 		}
@@ -31,12 +34,43 @@ func (n *Native) collectWhisperAudio(data []byte) {
 		}
 		if len(p.audioInput)+len(data)-4 > 192*1024 {
 			p.audioInput = nil
+			p.inputTiming = speechTiming{}
 			p.audioInputDone = true
 			return
 		}
 		p.audioInput = append(p.audioInput, data[4:]...)
+		if len(data) > 4 && len(p.inputTiming.chunks) < 1024 {
+			p.inputTiming.chunks = append(p.inputTiming.chunks, speechChunk{end: len(p.audioInput), at: received})
+		}
 		return
 	}
+}
+
+// Start before handing the request to any resolver. The audio buffer has
+// been detached under n.mu. No other goroutine appends to it after this point.
+func (n *Native) startWhisper(p *nativeRequest, audio []byte, timing speechTiming) {
+	p.whisperDone = make(chan struct{})
+	n.wg.Go(func() {
+		defer close(p.whisperDone)
+		if p.ctx.Err() != nil {
+			return
+		}
+		start := time.Now()
+		var decoder platformaudio.Decoder
+		decoder.PageDone = timing.pageDone
+		pcm, err := decoder.Feed(audio, true, 16000*10)
+		if err != nil {
+			slog.Info("acoustic_whisper_unavailable", "request", requestTag(p.id), "audio_bytes", len(audio), "reason", err.Error())
+			return
+		}
+		if p.ctx.Err() != nil {
+			return
+		}
+		timing.report(requestTag(p.id), pcm, len(audio))
+		m := acousticWhisper(pcm)
+		p.inputWhisper = m.Whisper
+		slog.Info("acoustic_whisper", "request", requestTag(p.id), "whisper", m.Whisper, "active_frames", m.Active, "zcr", m.ZCR, "periodicity", m.Periodicity, "voiced_fraction", m.Voiced, "elapsed_ms", time.Since(start).Milliseconds())
+	})
 }
 
 func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
@@ -44,89 +78,8 @@ func decodeWhisperOpus(b []byte) (pcm []float32, err error) {
 	if len(b) > 192*1024 {
 		return nil, errors.New("audio limit")
 	}
-	d, err := opus.NewDecoderWithOutput(16000, 1)
-	if err != nil {
-		return nil, err
-	}
-	var packet []byte
-	headers := 0
-	scratch := make([]float32, 1920)
-	for len(b) >= 27 {
-		if string(b[:4]) != "OggS" || b[4] != 0 {
-			return nil, errors.New("invalid ogg")
-		}
-		count := int(b[26])
-		if len(b) < 27+count {
-			return nil, errors.New("truncated ogg lacing")
-		}
-		size := 27 + count
-		for _, v := range b[27 : 27+count] {
-			size += int(v)
-		}
-		if len(b) < size {
-			return nil, errors.New("truncated ogg page")
-		}
-		page := b[:size]
-		b = b[size:]
-		if oggChecksum(page) != binary.LittleEndian.Uint32(page[22:26]) {
-			return nil, errors.New("ogg checksum")
-		}
-		pos := 27 + count
-		for _, v := range page[27 : 27+count] {
-			packet = append(packet, page[pos:pos+int(v)]...)
-			pos += int(v)
-			if len(packet) > 65536 {
-				return nil, errors.New("packet limit")
-			}
-			if v == 255 {
-				continue
-			}
-			if bytes.HasPrefix(packet, []byte("OpusHead")) {
-				if len(packet) < 19 || packet[9] != 1 || packet[18] != 0 {
-					return nil, errors.New("unsupported audio")
-				}
-				// Station pre-roll may begin a new logical Opus stream. Its
-				// headers are metadata, not compressed sound packets.
-				d, err = opus.NewDecoderWithOutput(16000, 1)
-				if err != nil {
-					return nil, err
-				}
-				headers = 0
-			} else if bytes.HasPrefix(packet, []byte("OpusTags")) {
-				if headers == 0 {
-					return nil, errors.New("tags before head")
-				}
-				if headers > 1 {
-					packet = nil
-					continue
-				}
-			} else {
-				if headers < 2 {
-					return nil, errors.New("missing audio headers")
-				}
-				count, err := d.DecodeToFloat32(packet, scratch)
-				if err != nil {
-					return nil, err
-				}
-				if count < 0 || count > len(scratch) {
-					return nil, errors.New("sample limit")
-				}
-				if len(pcm)+count > 16000*10 {
-					return pcm, nil
-				}
-				pcm = append(pcm, scratch[:count]...)
-			}
-			headers++
-			packet = nil
-		}
-	}
-	if len(b) != 0 || len(packet) != 0 {
-		return nil, errors.New("truncated ogg stream")
-	}
-	if headers < 3 {
-		return nil, errors.New("no audio")
-	}
-	return pcm, nil
+	var decoder platformaudio.Decoder
+	return decoder.Feed(b, true, 16000*10)
 }
 
 type whisperMetrics struct {

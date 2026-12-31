@@ -1,0 +1,10 @@
+{
+  "platforms": {"ecosystem": "marusia", "alice": {"enabled": false}},
+  "mode": "hybrid",
+  "listen": "127.0.0.1:8443",
+  "diagnostics": {"port": 2704, "network_access": false},
+  "llm_base_url": "http://127.0.0.1:8080/v1",
+  "llm_model": "local-model",
+  "routing": {"default_route": "llm"},
+  "assistant_tools": {"enabled": true, "configuration": false, "updates": false, "history": false, "play_sound": false}
+}

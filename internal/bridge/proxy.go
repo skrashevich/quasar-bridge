@@ -14,6 +14,7 @@ import (
 )
 
 type Proxy struct {
+	Voice         func() (VoicePolicy, <-chan struct{})
 	Journal       *journal.Writer
 	Subscriptions *SubscriptionMonitor
 	Upstream      string
@@ -50,6 +51,39 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			protocols = append(protocols, value)
 		}
 	}
+	var policy VoicePolicy
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+	if p.Voice != nil && p.NewSession != nil {
+		var changed <-chan struct{}
+		policy, changed = p.Voice()
+		go func() {
+			select {
+			case <-changed:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if policy.Offline() {
+		down, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: protocols, OriginPatterns: []string{u.Hostname()}})
+		if err != nil {
+			return
+		}
+		defer down.CloseNow()
+		down.SetReadLimit(8 << 20)
+		session := p.NewSession(ctx, func(context.Context, websocket.MessageType, []byte) error { return nil }, down.Write)
+		defer session.Close()
+		if n, ok := session.(*Native); ok {
+			n.voice = policy
+		}
+		for {
+			k, data, err := down.Read(ctx)
+			if err != nil || session.Client(ctx, k, data) != nil {
+				return
+			}
+		}
+	}
 	dialCtx, dialCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	up, _, err := websocket.Dial(dialCtx, u.String(), &websocket.DialOptions{HTTPHeader: headers, Subprotocols: protocols})
 	dialCancel()
@@ -69,8 +103,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer down.CloseNow()
 	down.SetReadLimit(8 << 20)
 	up.SetReadLimit(8 << 20)
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	defer cancel()
 	var session Session
 	var private privatePrompts
 	var trace *conversation
@@ -92,8 +124,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.NewSession != nil {
 		session = p.NewSession(ctx, up.Write, downSend)
-		if n, ok := session.(*Native); ok && trace != nil {
-			n.OnRoute = trace.route
+		if n, ok := session.(*Native); ok {
+			n.voice = policy
+			if trace != nil {
+				n.OnRoute = trace.route
+				n.onLocalText = func(id, text string) {
+					trace.emit(id, journal.Event{Event: "transcript", Kind: "AsrResult", Text: text})
+				}
+			}
 		}
 	}
 	if p.Subscriptions != nil {
@@ -113,6 +151,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if direction == "server" {
 				d = wire.ServerToClient
 			}
+			visible := true
+			if direction == "client" && policy.privateInput() {
+				switch wire.Decode(data, d).Kind() {
+				case "VoiceInput", "SpeechInput", "LogSpotter", "MatchedUser", "opaque":
+					visible = false
+				}
+			}
 			if !private.hidden(data, d) {
 				if trace != nil {
 					if d == wire.ClientToServer {
@@ -121,7 +166,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						trace.server(data, false)
 					}
 				}
-				if p.Observer != nil {
+				if visible && p.Observer != nil {
 					p.Observer(direction, kind, data)
 				}
 			}

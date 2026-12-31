@@ -5,6 +5,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
 )
 
@@ -58,23 +60,39 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 	if budget < 0 {
 		return Message{}, errors.New("invalid LLM output token budget")
 	}
-	request := map[string]any{
-		"model": c.Model, "input": input, "stream": false,
-		"store": false, "max_output_tokens": budget,
-		"include": []string{"reasoning.encrypted_content"},
+	streamResponses := subscription || textDeltaFromContext(ctx) != nil
+	model := c.Model
+	if subscription && c.SubscriptionModel != nil {
+		model = c.SubscriptionModel()
 	}
-	if c.ReasoningEffort != "" {
-		request["reasoning"] = map[string]string{"effort": c.ReasoningEffort}
+	request := map[string]any{
+		"model": model, "input": input, "stream": streamResponses,
+		"store": false, "max_output_tokens": budget,
+	}
+	auto := (!structured && c.ReasoningEffort == "" && ctx.Value(simpleRequestKey{}) == true) || (c.Classifier && c.ReasoningEffort == "auto")
+	effort, source := c.chooseEffort(model, c.ReasoningEffort, auto)
+	if effort != "none" && len(tools) > 0 {
+		request["include"] = []string{"reasoning.encrypted_content"}
+	}
+	if effort != "" {
+		request["reasoning"] = map[string]string{"effort": effort}
+	}
+	if c.PromptCacheKey != "" {
+		request["prompt_cache_key"] = c.PromptCacheKey
 	}
 	if subscription {
-		if c.SubscriptionModel != nil {
-			request["model"] = c.SubscriptionModel()
-		}
 		request["stream"] = true
 		delete(request, "max_output_tokens")
 	}
 	if structured && !subscription {
 		request["text"] = map[string]any{"format": map[string]string{"type": "json_object"}}
+	} else if !structured && c.TextVerbosity != "" {
+		request["text"] = map[string]any{"verbosity": c.TextVerbosity}
+	}
+	cache := c.PromptCache && c.PromptCacheKey == "" && !structured
+	if cache {
+		tools = slices.Clone(tools)
+		slices.SortStableFunc(tools, func(a, b Tool) int { return strings.Compare(a.Function.Name, b.Function.Name) })
 	}
 	definitions := make([]any, 0, len(tools)+len(c.HostedTools))
 	for _, tool := range tools {
@@ -97,7 +115,14 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 		for _, tool := range c.HostedTools {
 			switch tool {
 			case "web_search":
-				definitions = append(definitions, map[string]any{"type": tool})
+				ws := map[string]any{"type": tool}
+				if c.SearchContextSize != "" {
+					ws["search_context_size"] = c.SearchContextSize
+				}
+				if len(c.WebSearchLocation) > 0 {
+					ws["user_location"] = c.WebSearchLocation
+				}
+				definitions = append(definitions, ws)
 			case "code_interpreter":
 				definitions = append(definitions, map[string]any{"type": tool, "container": map[string]string{"type": "auto"}})
 			default:
@@ -112,11 +137,36 @@ func (c *Client) responses(ctx context.Context, messages []Message, structured b
 	if len(tools) > 0 {
 		request["parallel_tool_calls"] = false
 	}
-	data, err := c.post(ctx, "/responses", request)
-	if err != nil {
-		return Message{}, err
+	if cache {
+		key, err := promptKey(ctx, model, messages, definitions)
+		if err != nil {
+			return Message{}, err
+		}
+		request["prompt_cache_key"] = key
 	}
-	return parseResponse(data)
+	for {
+		logEffort(ctx, model, effort, source, c.Classifier, auto, request["prompt_cache_key"] != nil)
+		data, err := c.post(ctx, "/responses", request)
+		switch {
+		case cache && errors.Is(err, errCacheUnsupported):
+			cache = false
+			delete(request, "prompt_cache_key")
+			slog.Info("llm_optional_parameter_rejected", "param", "prompt_cache_key")
+		case (auto || c.Classifier) && effort != "" && errors.Is(err, errEffortUnsupported):
+			c.recordEffort(model, effort, -1)
+			effort, source = "", "rejected"
+			auto = false
+			delete(request, "reasoning")
+			if len(tools) > 0 {
+				request["include"] = []string{"reasoning.encrypted_content"}
+			}
+			slog.Info("llm_optional_parameter_rejected", "param", "reasoning.effort")
+		case err != nil:
+			return Message{}, err
+		default:
+			return parseResponse(data)
+		}
+	}
 }
 
 func parseResponse(data []byte) (Message, error) {
@@ -149,6 +199,7 @@ func parseResponse(data []byte) (Message, error) {
 		var item struct {
 			Type      string `json:"type"`
 			Role      string `json:"role"`
+			Phase     string `json:"phase"`
 			Status    string `json:"status"`
 			CallID    string `json:"call_id"`
 			Name      string `json:"name"`
@@ -163,6 +214,9 @@ func parseResponse(data []byte) (Message, error) {
 		}
 		switch item.Type {
 		case "message":
+			if item.Phase == "commentary" {
+				continue
+			}
 			if item.Status != "" && item.Status != "completed" {
 				return Message{}, errors.New("LLM message incomplete")
 			}
@@ -192,4 +246,15 @@ func parseResponse(data []byte) (Message, error) {
 		return Message{}, errors.New("LLM returned no answer")
 	}
 	return message, nil
+}
+
+func logEffort(ctx context.Context, model, effort, source string, classifier, auto, cache bool) {
+	tag, _ := ctx.Value(traceTagKey{}).(string)
+	if tag == "" && !classifier {
+		return
+	}
+	if effort == "" {
+		effort = "default"
+	}
+	slog.Info("llm_generation", "request", tag, "model", model, "classifier", classifier, "effort", effort, "effort_source", source, "auto_simple", auto && !classifier, "cache_key", cache)
 }

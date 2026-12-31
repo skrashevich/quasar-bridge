@@ -53,6 +53,8 @@ Bridge, собранный из текущего checkout, в настоящей
 | `reset` | Сброс диалога не вызывает LLM, следующий вопрос приходит без старой истории |
 | `home` | MCP inventory/exposure → план LLM → ровно один service call → подтверждение состояния; вопрос о состоянии не выполняет действий |
 | `failure` | HTTP 503 от LLM даёт понятный ответ; следующий запрос того же устройства проходит без ошибочного контекста |
+| `airplay-migration` | Автопереход со встроенного AirPlay на отдельный плагин с прежним `identity.json`. Без файла плагин пропускается, при повторном обновлении повторной установки нет |
+| `web-install-airplay`, `web-remove-airplay` | В чистой сборке нет приёмника. Веб-панель устанавливает его из файлов с голосовым подтверждением и удаляет запущенную службу после проверок |
 | `start`, `stop` | Голосовое включение/выключение настоящего AirPlay-приёмника; состояние сохраняется после закрытия WebSocket |
 | `web-overview` | На главной видны режим, модель нейросети и данные колонки из статуса Bridge. Выбор темы сохраняется при перезагрузке |
 | `web-routing` | Создание, изменение и удаление правила. При выборе «Вызов команды» редактор и обе проверки маршрута показывают `voice_note`, файл заметок сохраняет прежнее содержимое |
@@ -154,6 +156,7 @@ runtime/kuyase-ci-venv/bin/python scripts/kuyase/prepare.py \
   --board station2 --emulator-dir runtime/kuyase-ci --output runtime/kuyase-ci-input
 python3 scripts/build-speaker-package.py --arch arm64
 python3 scripts/build-speaker-package.py --arch armv7
+python3 scripts/build-airplay-plugin.py
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/kuyase-control ./scripts/kuyase/control
 python3 scripts/kuyase/run.py --board station2 --arch arm64 \
   --emulator-dir runtime/kuyase-ci --build-dir dist --output dist/kuyase-results/station2-arm64

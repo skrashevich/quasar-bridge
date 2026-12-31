@@ -25,9 +25,24 @@ import (
 // RoutingCommand is a deployment setting. Rules and classifier replies refer
 // to its registered ID and cannot supply an executable or arguments.
 type RoutingCommand struct {
-	Path      string   `json:"path"`
-	Args      []string `json:"args,omitempty"`
-	TimeoutMS int      `json:"timeout_ms,omitzero"`
+	Plugin    *PluginRun `json:"-"`
+	Path      string     `json:"path"`
+	Args      []string   `json:"args,omitempty"`
+	TimeoutMS int        `json:"timeout_ms,omitzero"`
+}
+
+// PluginRun is created only by the installation registry. Its callback
+// rejects stale decisions and serializes access to the plugin data directory.
+type PluginRun struct {
+	NeedsPlayer                  bool
+	Dialogue                     dialogue.ActionMode
+	Offline                      bool
+	Context                      bool
+	Prefixes                     []string
+	Secrets                      []string `json:"-"`
+	Service                      func(context.Context, string) (string, error)
+	Directory, Settings, Version string
+	Acquire                      func(context.Context) (context.Context, context.CancelFunc, error)
 }
 
 var commandID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
@@ -79,13 +94,14 @@ type commandOrigin struct {
 }
 
 type commandInput struct {
-	Version     int    `json:"version"`
-	Text        string `json:"text"`
-	Command     string `json:"command"`
-	Source      string `json:"source"`
-	Rule        string `json:"rule,omitempty"`
-	SpeakerKey  string `json:"speaker_key,omitempty"`
-	WakeWordTag string `json:"wake_word_tag,omitempty"`
+	Context     *PluginContext `json:"context,omitempty"`
+	Version     int            `json:"version"`
+	Text        string         `json:"text"`
+	Command     string         `json:"command"`
+	Source      string         `json:"source"`
+	Rule        string         `json:"rule,omitempty"`
+	SpeakerKey  string         `json:"speaker_key,omitempty"`
+	WakeWordTag string         `json:"wake_word_tag,omitempty"`
 	commandOrigin
 }
 
@@ -126,22 +142,44 @@ func (c *RoutingCommand) run(ctx context.Context, text string, decision RouteDec
 	}
 	start := time.Now()
 	tag, _ := ctx.Value(wakewordTagKey{}).(string)
-	input, err := json.Marshal(commandInput{
+	inputData := commandInput{
 		Version: 1, Text: text, Command: decision.Command, Source: decision.Source, Rule: decision.Rule,
 		SpeakerKey: dialogue.SpeakerKey(ctx), WakeWordTag: tag, commandOrigin: origin,
-	})
+	}
+	if plugin := c.Plugin; plugin != nil {
+		log = log.With("plugin_version", plugin.Version)
+		runCtx, release, err := plugin.Acquire(ctx)
+		if err != nil {
+			log.Error("routing_command_failed", "stage", "acquire", "error", err)
+			return "", err
+		}
+		defer release()
+		ctx = runCtx
+		if plugin.Context && plugin.Service == nil {
+			inputData.Context = ContextForPlugin(ctx).WithPrefix(text, plugin.Prefixes)
+		}
+		inputData.commandOrigin, inputData.SpeakerKey, inputData.WakeWordTag = commandOrigin{}, "", ""
+	}
+	input, err := json.Marshal(inputData)
 	if err != nil {
 		log.Error("routing_command_failed", "stage", "stdin", "error", "cannot encode routing command input")
 		return "", errors.New("cannot encode routing command input")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
+	if c.Plugin != nil && c.Plugin.Service != nil {
+		return c.Plugin.Service(ctx, text)
+	}
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
 	cmd.Env = []string{}
 	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
+	}
+	if p := c.Plugin; p != nil {
+		cmd.Dir = p.Directory
+		cmd.Env = append(cmd.Env, "QUASAR_PLUGIN_CONFIG="+p.Settings)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -181,11 +219,16 @@ func (c *RoutingCommand) run(ctx context.Context, text string, decision RouteDec
 	}
 	answer, stage, err := commandResult(ctx, &out, err)
 	if err != nil {
-		if stderr.total != 0 {
+		if stderr.total != 0 && c.Plugin == nil {
 			log = log.With("stderr", stderr.excerpt(text, c.Args, origin.RequestID, dialogue.SpeakerKey(ctx), tag), "stderr_truncated", stderr.total > int64(len(stderr.data)))
 		}
 		log.Error("routing_command_failed", "stage", stage, "error", err)
 		return "", err
+	}
+	if c.Plugin != nil {
+		for _, token := range c.Plugin.Secrets {
+			answer = strings.ReplaceAll(answer, token, "[скрыто]")
+		}
 	}
 	log.Info("routing_command_finished")
 	return answer, nil

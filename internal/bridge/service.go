@@ -1,26 +1,17 @@
 package bridge
 
 import (
-	"context"
-	"github.com/skrashevich/quasar-bridge/internal/playback"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/skrashevich/quasar-bridge/internal/playback"
 )
 
-// AirPlayController controls the process-wide receiver, independently of the LLM.
-type AirPlayController interface {
-	Control(context.Context, string) (string, error)
-}
-
-// AirPlayMediaController retains sender ownership while playback is paused.
-type AirPlayMediaController interface {
-	Active(context.Context) bool
-	ControlMedia(context.Context, string) (string, error)
-}
-
-// airPlayCommand intentionally accepts whole requests only. Explanations, quoted
-// commands, negations and compound requests must never start or stop a receiver.
-func airPlayCommand(text string) string {
+// Exact plugin commands ignore wake words and courtesy markers but reject
+// negation, quoted commands and trailing requests.
+func normalizePhrase(text string, aliases map[string][]string) string {
 	text = strings.ToLower(strings.TrimSpace(text))
 	text = strings.Trim(text, " ,.!?;:")
 	text = strings.Join(strings.Fields(strings.ReplaceAll(text, ",", " ")), " ")
@@ -30,22 +21,16 @@ func airPlayCommand(text string) string {
 	text = strings.TrimPrefix(text, "please ")
 	text = strings.TrimSuffix(text, " пожалуйста")
 	text = strings.TrimSuffix(text, " please")
-	for _, alias := range []string{"эйр плей", "эир плей", "аир плей", "эйрплей", "эирплей", "аирплей", "air play"} {
-		text = strings.ReplaceAll(text, alias, "airplay")
+	text = " " + text + " "
+	for _, key := range slices.Sorted(maps.Keys(aliases)) {
+		for _, alias := range aliases[key] {
+			text = strings.ReplaceAll(text, " "+strings.ToLower(alias)+" ", " "+strings.ToLower(key)+" ")
+		}
 	}
-	switch text {
-	case "включи airplay", "запусти airplay", "активируй airplay", "enable airplay", "start airplay", "turn on airplay":
-		return "start"
-	case "выключи airplay", "останови airplay", "отключи airplay", "disable airplay", "stop airplay", "turn off airplay":
-		return "stop"
-	case "статус airplay", "состояние airplay", "проверь airplay", "airplay работает", "airplay включен", "airplay включён", "airplay status", "is airplay on", "is airplay running":
-		return "status"
-	default:
-		return ""
-	}
+	return strings.TrimSpace(text)
 }
 
-func airPlayMediaCommand(text string) string {
+func mediaCommand(text string) string {
 	if command := playback.Command(text); command != "" {
 		return command
 	}
@@ -60,11 +45,15 @@ func airPlayMediaCommand(text string) string {
 	case "тише", "потише", "сделай тише", "убавь громкость", "уменьши громкость":
 		return "volume_down"
 	default:
-		return airPlayVolumeCommand(text)
+		return mediaVolumeCommand(text)
 	}
 }
 
-func airPlayVolumeCommand(text string) string {
+func isVolumeAction(action string) bool {
+	return action == "volume_up" || action == "volume_down" || strings.HasPrefix(action, "volume:")
+}
+
+func mediaVolumeCommand(text string) string {
 	for _, prefix := range []string{"установи ", "поставь ", "сделай "} {
 		text = strings.TrimPrefix(text, prefix)
 	}

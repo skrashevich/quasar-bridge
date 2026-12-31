@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect license notices for all executables in the Linux speaker package."""
+"""Collect license notices for all executables in the Linux speaker release."""
 from pathlib import Path
 import os
 import subprocess
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64")
     output = subprocess.check_output(
-        ["go", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}", "./cmd/quasar-bridge", "github.com/skrashevich/station-airplay/cmd/station-pcm", "github.com/skrashevich/station-airplay/cmd/station-pcm-package"],
+        ["go", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}", "./cmd/quasar-bridge"],
         cwd=ROOT, env=env, text=True,
     )
     modules = {}

@@ -1,8 +1,8 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const pageNames = { overview: "Обзор", routing: "Маршрутизация", account: "ChatGPT", settings: "Настройки", query: "Чат", airplay: "AirPlay", history: "История", logs: "Журнал событий" };
-const state = { page: "overview", status: null, config: null, restartRun: "", settings: new Map(), drafts: new Map(), configBusy: false, statusBusy: false, historyBusy: false, airplayBusy: false, queryBusy: false, queryDialog: storedQueryDialog(), queryMessages: [], queryExpired: false };
+const pageNames = { overview: "Обзор", routing: "Маршрутизация", plugins: "Расширения", account: "ChatGPT", settings: "Настройки", query: "Чат", history: "История", logs: "Журнал событий" };
+const state = { page: "overview", status: null, config: null, restartRun: "", settings: new Map(), drafts: new Map(), configBusy: false, statusBusy: false, historyBusy: false, queryBusy: false, queryDialog: storedQueryDialog(), queryMessages: [], queryExpired: false };
 function storedQueryDialog() {
   try { return sessionStorage.getItem("quasarBridge.queryDialog") || ""; } catch (_) { return ""; }
 }
@@ -17,7 +17,7 @@ const logState = { cursor: 0, run: "", rows: [], paused: false, busy: false };
 const settingLabels = {
   "routing.classifier.commands": "Внешние команды для классификатора",
   mode: "Режим Bridge", listen: "Адрес HTTP-сервера", upstream: "Сервер Алисы", allowed_ips: "Разрешённые адреса",
-  llm_base_url: "Адрес сервера модели", llm_model: "Модель", llm_api: "Формат API", llm_reasoning_effort: "Усилие рассуждения", llm_max_output_tokens: "Максимум токенов ответа", llm_hosted_tools: "Серверные инструменты", llm_chat_parameters: "Параметры генерации", llm_strip_prefixes: "Обращения к модели", llm_tts_markup: "Голоса и звуковые эффекты", home_warm_area: "Область Home Assistant", listen_after_reply: "Слушать после ответа",
+  llm_base_url: "Адрес сервера модели", llm_model: "Модель", llm_api: "Формат API", llm_prompt_cache: "Кеширование инструкций модели", llm_connection_warmup: "Прогрев соединения с ChatGPT", llm_reasoning_effort: "Усилие рассуждения", llm_max_output_tokens: "Максимум токенов ответа", llm_hosted_tools: "Серверные инструменты", llm_chat_parameters: "Параметры генерации", llm_strip_prefixes: "Обращения к модели", streaming_tts: "Потоковая озвучка ответов", llm_tts_markup: "Голоса и звуковые эффекты", home_warm_area: "Область Home Assistant", listen_after_reply: "Слушать после ответа",
   "dialogue_context.enabled": "Контекст диалога", "dialogue_context.ttl_seconds": "Время жизни контекста, с", "dialogue_context.max_turns": "Пар вопрос / ответ", "dialogue_context.max_chars": "Максимум символов контекста",
   "local_progress.enabled": "Звук ожидания ответа", "local_progress.after_ms": "Задержка первого звука, мс", "local_progress.interval_ms": "Интервал повторения, мс",
   "conversation_log.enabled": "Запись диалогов", "conversation_log.max_size_mb": "Размер журнала, МиБ", "conversation_log.max_backups": "Число архивов", "conversation_log.max_text_chars": "Символов в записи",
@@ -29,11 +29,11 @@ const settingLabels = {
 const enumSettings = {
   mode: [["hybrid", "Гибридный"], ["observe", "Наблюдение"]],
   llm_api: [["chat_completions", "Chat Completions"], ["responses", "Responses"], ["chatgpt", "ChatGPT"]],
-  llm_reasoning_effort: [["", "По умолчанию"], ["none", "Без рассуждения"], ["minimal", "Минимальное"], ["low", "Низкое"], ["medium", "Среднее"], ["high", "Высокое"], ["xhigh", "Очень высокое"], ["max", "Максимальное"]],
-  "routing.default_route": [["classify", "Классификатор"], ["yandex", "Алиса"], ["llm", "Модель"], ["home", "Умный дом"]],
+  llm_reasoning_effort: [["", "По умолчанию"], ["auto", "Автоматически (n-граммы)"], ["none", "Без рассуждения"], ["minimal", "Минимальное"], ["low", "Низкое"], ["medium", "Среднее"], ["high", "Высокое"], ["xhigh", "Очень высокое"], ["max", "Максимальное"]],
+  "routing.default_route": [["classify", "Классификатор"], ["native", "Штатный помощник"], ["yandex", "Алиса"], ["llm", "Модель"], ["home", "Умный дом"]],
   "routing.classifier.on_error": [["yandex", "Алиса"], ["llm", "Модель"], ["home", "Умный дом"]]
 };
-const sourceNames = { home_disabled: "Home Assistant отключён", rule: "Совпало правило", default: "Маршрут по умолчанию", classifier: "Классификатор", classifier_error: "Ошибка классификатора; выбран резервный маршрут", airplay: "Команда AirPlay", mode: "Режим Bridge", pending: "Нужен классификатор", builtin: "Встроенная команда", bridge_configuration: "Команда управления Bridge", bridge_diagnostics: "Управление веб-интерфейсом", recovery: "Команда восстановления Bridge", music: "Команда воспроизведения музыки", playback: "Управление воспроизведением" };
+const sourceNames = { classifier_builtin: "Локальные n-граммы", classifier_plugin: "Плагин классификации", classifier_fallback: "Резервный маршрут", home_disabled: "Home Assistant отключён", rule: "Совпало правило", default: "Маршрут по умолчанию", classifier: "Классификатор", classifier_cache: "Кеш классификатора", classifier_error: "Ошибка классификатора; выбран резервный маршрут", service_media: "Команда активного медиасервиса", mode: "Режим Bridge", pending: "Нужен классификатор", builtin: "Встроенная команда", bridge_configuration: "Команда управления Bridge", bridge_diagnostics: "Управление веб-интерфейсом", recovery: "Команда восстановления Bridge", music: "Команда воспроизведения музыки", playback: "Управление воспроизведением" };
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -48,7 +48,7 @@ function message(id, text = "", error = false) {
 }
 function routeName(route, command) {
   if (route === "command") return command ? "Вызов команды · " + command : "Вызов команды";
-  return ({ yandex: "Алиса", llm: "Модель", home: "Умный дом", music: "Музыка", playback: "Управление воспроизведением", airplay: "AirPlay", diagnostics: "Веб-интерфейс", classify: "Классификатор", proxy: "Прокси", observe: "Наблюдение" })[route] || route || "Не определён";
+  return ({ native: "Штатный помощник", yandex: "Алиса", llm: "Модель", home: "Умный дом", music: "Музыка", playback: "Управление воспроизведением", service_media: "Медиасервис", diagnostics: "Веб-интерфейс", classify: "Классификатор", proxy: "Прокси", observe: "Наблюдение" })[route] || route || "Не определён";
 }
 function timeText(value) {
   const date = new Date(value);
@@ -88,23 +88,6 @@ function setConnected(connected) {
   byId("connection-state").classList.toggle("offline", !connected);
   byId("connection-text").textContent = connected ? "Bridge на связи" : "Нет связи";
 }
-function renderAirPlay(airplay = {}) {
-  const names = { running: "Включён", stopped: "Выключен", starting: "Запускается", stopping: "Выключается" };
-  byId("receiver").textContent = airplay.enabled === false ? "Отключён в настройках" : (names[airplay.state] || "Неизвестно");
-  byId("sender").textContent = airplay.connected ? "Подключён" : "Не подключён";
-  byId("playing").textContent = airplay.playing ? "Запущено" : "Не запущено";
-  byId("airplay-name").textContent = airplay.name || "Приёмник AirPlay";
-  byId("airplay-volume").textContent = typeof airplay.volume_db === "number" ? "Громкость: " + airplay.volume_db.toFixed(1) + " дБ" : "";
-  byId("airplay-error").textContent = airplay.error || "";
-  byId("airplay-error").hidden = !airplay.error;
-  const available = state.status?.capabilities?.airplay !== false && airplay.enabled !== false;
-  document.querySelectorAll("[data-airplay]").forEach(button => {
-    const action = button.dataset.airplay;
-    button.disabled = state.airplayBusy || !available || (action === "start" ? airplay.state === "running" || airplay.state === "starting" : action === "stop" ? airplay.state === "stopped" || airplay.state === "stopping" : !airplay.connected);
-  });
-  byId("set-volume").disabled = state.airplayBusy || !available || !airplay.connected;
-  byId("volume-level").disabled = state.airplayBusy || !available || !airplay.connected;
-}
 const stationModels = new Map([
   ["yandexstation", "Яндекс Станция"], ["yandexstation_2", "Яндекс Станция Макс"],
   ["yandexmidi", "Яндекс Станция 2"], ["orion", "Яндекс Станция 3"], ["cucumber", "Яндекс Станция Миди"],
@@ -135,7 +118,7 @@ function renderStatus(data) {
   const providerLink = byId("overview-provider-link");
   providerLink.href = data.llm_api === "chatgpt" ? "#account" : "#settings";
   providerLink.textContent = data.llm_api === "chatgpt" ? "Аккаунт ChatGPT" : "Настройки модели";
-  fillFacts("overview-state", [["AirPlay", data.airplay?.enabled === false ? "Отключён" : ({ running: "Включён", stopped: "Выключен", starting: "Запускается", stopping: "Выключается" })[data.airplay?.state] || "Неизвестно"], ["История диалогов", data.conversation_log_enabled ? "Записывается" : "Запись отключена"], ["Home Assistant", data.home_assistant_enabled ? "Включён" : "Отключён"]]);
+  fillFacts("overview-state", [["Расширения", plugins.summaryText()], ["История диалогов", data.conversation_log_enabled ? "Записывается" : "Запись отключена"], ["Home Assistant", data.home_assistant_enabled ? "Включён" : "Отключён"]]);
   const routing = [["Включено правил", data.routing_rules ?? "—"], ["Без совпадения", data.routing_classifier_enabled ? "Выбирает классификатор" : routeName(data.routing_default_route)]];
   if (data.routing_classifier_enabled) routing.push(["При отключении классификатора", routeName(data.routing_default_route)]);
   fillFacts("routing-state", routing);
@@ -143,7 +126,7 @@ function renderStatus(data) {
   byId("feature-state").replaceChildren(...features.map(([name, on]) => element("span", "feature" + (on ? "" : " disabled"), name + (on ? ": включено" : ": отключено"))));
   fillFacts("technical-state", [["Время работы", uptimeText(data.uptime_seconds)], ["Кадров от колонки", data.client_frames ?? "—"], ["Кадров от Яндекса", data.server_frames ?? "—"], ["Ошибок записи истории", data.conversation_log_failures ?? "—"], ["Ревизия маршрутов", data.routing_revision || "—"], ["Панель по сети", data.diagnostics?.network_access ? "Доступна" : "Только localhost"], ["Адрес панели", data.diagnostics?.address || "—"], ["Порт панели", data.diagnostics?.port ?? "—"]]);
   byId("status-json").textContent = JSON.stringify(data, null, 2);
-  renderAirPlay(data.airplay);
+
   setQueryBusy(state.queryBusy);
   if (data.capabilities?.query === false) byId("execute-query").title = "Обработчик запросов недоступен";
   else byId("execute-query").removeAttribute("title");
@@ -605,16 +588,6 @@ async function executeQuery(event) {
     if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
   }
 }
-async function airPlayAction(action) {
-  if (state.airplayBusy) return;
-  state.airplayBusy = true; renderAirPlay(state.status?.airplay); message("airplay-message", "Отправляем команду…");
-  try {
-    const result = await post("api/airplay", { action });
-    if (state.status) state.status.airplay = result.airplay;
-    message("airplay-message", result.message || "Команда выполнена.");
-  } catch (error) { message("airplay-message", error.message, true); }
-  finally { state.airplayBusy = false; renderAirPlay(state.status?.airplay); }
-}
 function renderHistory(items) {
   const list = byId("history-items");
   if (!items.length) {
@@ -793,7 +766,7 @@ async function loadLogs() {
     if (logState.paused) return;
     appendLogs(data);
     if (data.version) byId("version").textContent = "Версия " + data.version;
-    byId("limit").textContent = data.truncated ? "Начало журнала уже вышло за лимит 1 МиБ. Скачайте файл сейчас; полный сервисный журнал остаётся на колонке." : "Доступны события с запуска Bridge, до 1 МиБ. Файл содержит журнал, версию и текущее состояние AirPlay.";
+    byId("limit").textContent = data.truncated ? "Начало журнала уже вышло за лимит 1 МиБ. Скачайте файл сейчас; полный сервисный журнал остаётся на колонке." : "Доступны события с запуска Bridge, до 1 МиБ. Файл содержит журнал и сведения о работе Bridge.";
     byId("connection").classList.remove("error");
     byId("connection").textContent = "Обновлено в " + new Date().toLocaleTimeString("ru-RU") + ". Новые события появляются автоматически.";
   } catch (error) { if (!logState.paused) { byId("connection").classList.add("error"); byId("connection").textContent = error.message + " Панель попробует снова."; } }
@@ -807,7 +780,10 @@ function navigate() {
   document.querySelectorAll(".nav-link").forEach(link => { const active = link.hash === "#" + page; link.classList.toggle("active", active); if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   byId("page-title").textContent = pageNames[page]; document.title = pageNames[page] + " — Quasar Bridge";
   if (page === "settings") loadConfig();
+  plugins.showPanel(page);
   if (page === "routing") loadRouting();
+  if (page === "plugins") plugins.load();
+  else plugins.close();
   if (page === "account") loadAccount();
   if (page === "history") loadHistory();
   if (page === "logs") loadLogs();
@@ -845,9 +821,6 @@ byId("new-query-dialog").addEventListener("click", () => {
   setQueryBusy(false); saveChat();
   byId("query-text").focus();
 });
-document.querySelectorAll("[data-airplay]").forEach(button => button.addEventListener("click", () => airPlayAction(button.dataset.airplay)));
-byId("volume-level").addEventListener("input", () => { byId("volume-value").value = byId("volume-level").value + "%"; });
-byId("set-volume").addEventListener("click", () => airPlayAction("volume:" + byId("volume-level").value));
 byId("history-form").addEventListener("submit", loadHistory);
 byId("history-filter-toggle").addEventListener("click", event => {
   const toggle = event.currentTarget;
@@ -861,6 +834,8 @@ window.addEventListener("hashchange", navigate);
 window.addEventListener("beforeunload", event => { if (dirtySettings().length) { event.preventDefault(); event.returnValue = ""; } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadStatus(); loadLogs(); } });
 setupRouting();
+plugins.setup();
+plugins.discoverPanels();
 setupAccount();
 restoreChat();
 loadStatus();

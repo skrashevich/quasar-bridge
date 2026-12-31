@@ -35,14 +35,17 @@ var voiceSettings = []voiceSetting{
 	{"diagnostics.network_access", "Логическое: разрешить доступ к веб-панели диагностики по сети. По умолчанию false: доступ только через localhost. Применяется reload без перезапуска.", "", false},
 	{"llm_model", "Модель LLM; непустая строка в hybrid. Наличие модели на сервере отдельно не проверяется.", "QUASAR_LLM_MODEL", true},
 	{"llm_api", "API: chat_completions, responses или chatgpt. Зависимые параметры меняй одним вызовом.", "QUASAR_LLM_API", true},
-	{"llm_reasoning_effort", "Усилие рассуждения: пустая строка, none, minimal, low, medium, high, xhigh, max; только responses/chatgpt.", "QUASAR_LLM_REASONING_EFFORT", true},
+	{"llm_reasoning_effort", "Для responses и chatgpt. В режиме auto для простых реплик выбирается быстрый поддерживаемый режим, для остальных действует выбор модели. Доступны также пустая строка, none, minimal, low, medium, high, xhigh, max.", "QUASAR_LLM_REASONING_EFFORT", true},
 	{"llm_max_output_tokens", "Лимит выходных токенов: положительное целое число.", "", true},
 	{"llm_hosted_tools", "Массив серверных инструментов: web_search, code_interpreter для responses; для chatgpt только web_search; [] отключает.", "", true},
 	{"llm_chat_parameters", "Объект параметров chat_completions: temperature, max_tokens, max_completion_tokens, response_format, chat_template_kwargs, reasoning_effort. {} очищает.", "QUASAR_LLM_CHAT_PARAMETERS", true},
 	{"llm_strip_prefixes", "Массив обращений к модели, удаляемых перед отправкой запроса. [] отключает; маршруты настраиваются отдельно.", "", true},
+	{"llm_prompt_cache", "Логическое. Отправлять в ChatGPT и Responses стабильный ключ для кеширования инструкций и описаний инструментов. Bridge не кеширует готовые ответы. Требуется перезапуск.", "", true},
+	{"llm_connection_warmup", "Логическое. В начале голосового запроса прогревать HTTPS-соединение с ChatGPT без токена и текста, даже если ответит Яндекс. Требуется перезапуск.", "", true},
+	{"streaming_tts", "Начинать озвучивание обычных ответов ChatGPT и Responses во время генерации. Требуется перезапуск.", "", true},
 	{"llm_tts_markup", "Логическое: разрешать модели использовать TTS-разметку. При false её ответы озвучиваются обычным голосом.", "", true},
 	{"home_warm_area", "Название области Home Assistant для прогрева кэша; строка, пустая отключает прогрев.", "QUASAR_HOME_WARM_AREA", true},
-	{"listen_after_reply", "Логическое: слушать следующий вопрос после локального ответа.", "", true},
+	{"listen_after_reply", "Логическое. Разрешить прослушивание без слова активации после ответа Bridge или Яндекса. При выключении для следующего вопроса снова позовите Алису.", "", true},
 	{"dialogue_context.enabled", "Логическое: хранить контекст последовательных вопросов.", "", true},
 	{"dialogue_context.ttl_seconds", "Время жизни контекста в секундах: целое число 30..86400.", "", true},
 	{"dialogue_context.max_turns", "Максимум пар вопрос/ответ в контексте: целое число 1..20.", "", true},
@@ -54,8 +57,8 @@ var voiceSettings = []voiceSetting{
 	{"conversation_log.max_size_mb", "Максимальный размер файла журнала в МиБ: целое число 1..1024.", "", false},
 	{"conversation_log.max_backups", "Число архивных журналов: целое число 0..20.", "", false},
 	{"conversation_log.max_text_chars", "Лимит символов записи: целое число 1..64000.", "", false},
-	{"routing.default_route", "Маршрут по умолчанию: classify, yandex, llm или home.", "", false},
-	{"routing.classifier.enabled", "Логическое: включить LLM-классификатор запросов без совпавшего правила. При false используется маршрут по умолчанию. Если поле отсутствует, действует прежнее поведение default_route.", "", false},
+	{"routing.default_route", "Маршрут по умолчанию: classify, native, yandex, llm или home.", "", false},
+	{"routing.classifier.enabled", "Логическое: включить классификатор запросов без совпавшего правила. При false используется маршрут по умолчанию. Если поле отсутствует, действует прежнее поведение default_route.", "", false},
 	{"routing.rules", "Массив правил по порядку: name, route (yandex/llm/home/command), disabled, match с contains_any, contains_all_groups, contains_none, starts_with_any, regex, wake_words (ID слов из station-wakeword). Для route=command укажи в поле command ID зарегистрированной команды. Перед изменением прочитай текущие правила и сохрани остальные.", "", false},
 	{"routing.classifier.commands", "Объект с описаниями зарегистрированных команд для классификатора. Ключ — ID команды, значение — когда её вызывать. Пустой объект отключает выбор команд моделью.", "", false},
 	{"routing.classifier.prompt", "Непустая строка: инструкция классификатора маршрута.", "", false},
@@ -76,7 +79,7 @@ var voiceSettings = []voiceSetting{
 	{"assistant_tools.web_max_bytes", "Максимум байт веб-ответа: целое число 1024..2097152.", "", true},
 	{"assistant_tools.web_max_chars", "Максимум символов текста страницы: целое число 100..20000.", "", true},
 	{"assistant_tools.history_max_scan_mb", "Лимит чтения истории в МиБ: целое число 1..64.", "", true},
-	{"airplay.disabled", "Логическое: полностью отключить функцию AirPlay; false делает приёмник доступным после перезапуска.", "", true},
+	{"airplay.disabled", "Полностью отключить AirPlay. Для работы приёмника нужны значение false, установленное расширение AirPlay и гибридный режим.", "", true},
 	{"airplay.name", "Строка: имя приёмника в списке AirPlay; пустая — имя по умолчанию.", "", true},
 	{"airplay.output_delay_ms", "Задержка вывода аудио в миллисекундах: целое число 0..5000; null — по умолчанию.", "", true},
 	{"airplay.initial_volume_db", "Начальная громкость AirPlay в децибелах: число -144..0; null — по умолчанию.", "", true},
@@ -84,6 +87,7 @@ var voiceSettings = []voiceSetting{
 
 type configurationControl struct {
 	approvals        commandApprovals
+	plugins          *pluginPanel
 	mu               sync.Mutex
 	path             string
 	active           config
@@ -146,6 +150,9 @@ func (c *configurationControl) Get(ctx context.Context, section string) (any, er
 	}
 	entries := []entry{}
 	for _, setting := range voiceSettings {
+		if strings.HasPrefix(setting.Path, "airplay.") && c.plugins != nil && !c.plugins.legacyReceiver() {
+			continue
+		}
 		if section != "" && setting.Path != section && !strings.HasPrefix(setting.Path, section+".") {
 			continue
 		}
@@ -167,6 +174,9 @@ func (c *configurationControl) Set(ctx context.Context, changes map[string]jsont
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for path := range changes {
+		if strings.HasPrefix(path, "airplay.") && c.plugins != nil && !c.plugins.legacyReceiver() {
+			return nil, errors.New("Настройки AirPlay доступны в самом расширении.")
+		}
 		if !slices.ContainsFunc(voiceSettings, func(s voiceSetting) bool { return s.Path == path }) {
 			return nil, errors.New("unknown or unavailable configuration path")
 		}
@@ -209,7 +219,7 @@ func (c *configurationControl) setLocked(ctx context.Context, changes map[string
 	paths := slices.Sorted(maps.Keys(changes))
 	for _, path := range paths {
 		i := slices.IndexFunc(voiceSettings, func(s voiceSetting) bool { return s.Path == path })
-		if i < 0 && path != "routing.commands" {
+		if i < 0 && path != "routing.commands" && path != "routing.classifier" {
 			return nil, errors.New("unknown or unavailable configuration path")
 		}
 		if i >= 0 && voiceSettings[i].Environment != "" {
@@ -232,6 +242,11 @@ func (c *configurationControl) setLocked(ctx context.Context, changes map[string
 	next, err := parseConfig(data, false)
 	if err != nil {
 		return nil, err
+	}
+	if _, edited := changes["routing.rules"]; edited && c.plugins != nil {
+		if err := bridge.CheckPluginWakeWords(c.composite(next).Routing); err != nil {
+			return nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -278,15 +293,18 @@ func (c *configurationControl) Apply(ctx context.Context, action string) (any, e
 		}
 		return result, err
 	case "reload":
-		if err := applyReload(next, c.active, c.engine, c.logs); err != nil {
+		if err := applyReload(c.composite(next), c.active, c.engine, c.logs); err != nil {
 			return nil, err
 		}
 		if c.applyDiagnostics != nil && next.Diagnostics.NetworkAccess != c.active.Diagnostics.NetworkAccess {
 			if err := c.applyDiagnostics(next.Diagnostics.NetworkAccess); err != nil {
-				return nil, errors.Join(err, applyReload(c.active, next, c.engine, c.logs))
+				return nil, errors.Join(err, applyReload(c.composite(c.active), next, c.engine, c.logs))
 			}
 		}
 		c.active = next
+		if c.plugins != nil {
+			c.plugins.syncServices()
+		}
 		return c.result("applied", next), nil
 	default:
 		return nil, errors.New("configuration action must be reload or restart")

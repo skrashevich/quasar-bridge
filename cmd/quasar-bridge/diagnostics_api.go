@@ -59,7 +59,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		}
 		state["capabilities"] = map[string]bool{
 			"query": control.Engine != nil, "decide": control.Engine != nil, "config": control.Configuration != nil,
-			"history": control.Logs != nil && control.Logs.Config().Path != "", "airplay": control.AirPlay != nil,
+			"history": control.Logs != nil && control.Logs.Config().Path != "", "airplay": control.AirPlay.Available(),
 		}
 		writeDiagnosticJSON(w, http.StatusOK, state)
 	})
@@ -152,11 +152,17 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		value, err := control.Configuration.MutateRouting(r.Context(), mutation)
 		writeDiagnosticResult(w, value, err)
 	})
+	if c := control.Configuration; c != nil && c.plugins != nil {
+		c.plugins.register(register)
+	}
 	editor := control.Configuration.commandEditor()
 	register("GET /diagnostics/api/routing/command", editor)
 	register("POST /diagnostics/api/routing/command", editor)
 	register("POST /diagnostics/api/routing/options", func(w http.ResponseWriter, r *http.Request) {
-		var options assistant.RoutingOptions
+		var options struct {
+			assistant.RoutingOptions
+			Classifier *panelClassifier `json:"classifier,omitempty"`
+		}
 		if !readDiagnosticJSON(w, r, &options) {
 			return
 		}
@@ -164,7 +170,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 			writeDiagnosticError(w, http.StatusServiceUnavailable, "Routing control is unavailable")
 			return
 		}
-		value, err := control.Configuration.ConfigureRouting(r.Context(), options)
+		value, err := control.Configuration.configureRouting(r.Context(), options.RoutingOptions, options.Classifier)
 		writeDiagnosticResult(w, value, err)
 	})
 	register("POST /diagnostics/api/route", func(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +326,7 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 			writeDiagnosticError(w, http.StatusBadRequest, "Unknown AirPlay action")
 			return
 		}
-		if control.AirPlay == nil {
+		if !control.AirPlay.Available() {
 			writeDiagnosticError(w, http.StatusServiceUnavailable, "AirPlay is unavailable")
 			return
 		}

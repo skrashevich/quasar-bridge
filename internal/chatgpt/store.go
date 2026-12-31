@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -37,6 +38,27 @@ type Store struct {
 	tokenURL     string
 	jwksURL      string
 	revokeURL    string
+}
+
+type tokenCacheEntry struct {
+	cached       credentials
+	file         os.FileInfo
+	cachedValid  bool
+	bgRefreshing bool
+}
+
+var (
+	storeCacheMu sync.Mutex
+	storeCaches  = map[string]*tokenCacheEntry{}
+)
+
+func tokenCacheFor(path string) *tokenCacheEntry {
+	e := storeCaches[path]
+	if e == nil {
+		e = &tokenCacheEntry{}
+		storeCaches[path] = e
+	}
+	return e
 }
 
 type credentials struct {
@@ -129,7 +151,77 @@ func (s *Store) save(c credentials) error {
 	if err != nil || closeErr != nil || os.Rename(temporary, path) != nil {
 		return errors.New("cannot save ChatGPT credentials")
 	}
+	s.invalidateCache()
 	return nil
+}
+
+// InvalidateCache clears the in-memory access token cache (e.g. after HTTP 401).
+func (s *Store) InvalidateCache() {
+	s.invalidateCache()
+}
+
+func (s *Store) invalidateCache() {
+	path, err := s.filename()
+	if err != nil || path == "" {
+		return
+	}
+	storeCacheMu.Lock()
+	if e := storeCaches[path]; e != nil {
+		e.cachedValid = false
+		e.cached = credentials{}
+		e.file = nil
+	}
+	storeCacheMu.Unlock()
+}
+
+func (s *Store) updateCache(path string, c credentials) {
+	if path == "" {
+		return
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return
+	}
+	storeCacheMu.Lock()
+	e := tokenCacheFor(path)
+	// Keep only what the hot path needs. Refresh and ID tokens stay on disk.
+	e.cached = credentials{AccessToken: c.AccessToken, ExpiresAt: c.ExpiresAt, Subject: c.Subject, ClientID: c.ClientID}
+	e.file = info
+	e.cachedValid = true
+	storeCacheMu.Unlock()
+}
+
+func (s *Store) tryCachedToken(account *Status) (token string, ok bool, triggerRefresh bool) {
+	path, err := s.filename()
+	if err != nil || path == "" {
+		return "", false, false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return "", false, false
+	}
+	storeCacheMu.Lock()
+	defer storeCacheMu.Unlock()
+	e := storeCaches[path]
+	if e == nil || !e.cachedValid || !os.SameFile(e.file, info) || !e.file.ModTime().Equal(info.ModTime()) || e.file.Size() != info.Size() {
+		return "", false, false
+	}
+	c := e.cached
+	if c.AccessToken == "" {
+		return "", false, false
+	}
+	if account != nil && (account.Subject != c.Subject || account.ClientID != c.ClientID) {
+		return "", false, false
+	}
+	remaining := time.Until(c.ExpiresAt)
+	if remaining <= 2*time.Minute {
+		return "", false, false
+	}
+	if remaining < 10*time.Minute && !e.bgRefreshing {
+		e.bgRefreshing = true
+		triggerRefresh = true
+	}
+	return c.AccessToken, true, triggerRefresh
 }
 
 func hasPlanScope(scope string) bool {
@@ -172,9 +264,91 @@ func (s *Store) Token(ctx context.Context) (string, error) {
 	return s.TokenForAccount(ctx, nil)
 }
 
+// WarmToken triggers a non-blocking background token load/refresh when the
+// cached credential is missing, expired, or within 10 minutes of expiry.
+// Calling it on wake/connect hides OAuth round-trips behind user speech.
+func (s *Store) WarmToken(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	path, err := s.filename()
+	if err != nil || path == "" {
+		return
+	}
+	if _, ok, triggerRefresh := s.tryCachedToken(nil); ok && !triggerRefresh {
+		return
+	} else if !ok {
+		storeCacheMu.Lock()
+		e := tokenCacheFor(path)
+		if e.bgRefreshing {
+			storeCacheMu.Unlock()
+			return
+		}
+		e.bgRefreshing = true
+		storeCacheMu.Unlock()
+	}
+	go func() {
+		defer func() {
+			storeCacheMu.Lock()
+			if e := storeCaches[path]; e != nil {
+				e.bgRefreshing = false
+			}
+			storeCacheMu.Unlock()
+		}()
+		parent := ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		bgCtx, cancel := context.WithTimeout(parent, 15*time.Second)
+		defer cancel()
+		_, _ = s.refreshLocked(bgCtx, nil, 10*time.Minute)
+	}()
+}
+
 // TokenForAccount also checks that credentials still belong to the requested
 // account before using or refreshing them. A nil account accepts the current one.
 func (s *Store) TokenForAccount(ctx context.Context, account *Status) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if tok, ok, triggerRefresh := s.tryCachedToken(account); ok {
+		if triggerRefresh {
+			path, _ := s.filename()
+			var accountCopy *Status
+			if account != nil {
+				cp := *account
+				accountCopy = &cp
+			}
+			go func() {
+				defer func() {
+					storeCacheMu.Lock()
+					if e := storeCaches[path]; e != nil {
+						e.bgRefreshing = false
+					}
+					storeCacheMu.Unlock()
+				}()
+				bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_, _ = s.refreshLocked(bgCtx, accountCopy, 10*time.Minute)
+			}()
+		}
+		return tok, nil
+	}
+	return s.refreshLocked(ctx, account, time.Minute)
+}
+
+// Retry only the credential actually rejected, never a different login.
+func (s *Store) RefreshRejected(ctx context.Context, rejected string) (string, error) {
+	if rejected == "" {
+		return "", errors.New("missing rejected token")
+	}
+	return s.tokenLocked(ctx, nil, 0, rejected)
+}
+
+func (s *Store) refreshLocked(ctx context.Context, account *Status, threshold time.Duration) (string, error) {
+	return s.tokenLocked(ctx, account, threshold, "")
+}
+func (s *Store) tokenLocked(ctx context.Context, account *Status, threshold time.Duration, rejected string) (string, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
 		return "", err
@@ -182,6 +356,7 @@ func (s *Store) TokenForAccount(ctx context.Context, account *Status) (string, e
 	defer unlock()
 	c, err := s.load()
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !c.signedIn()) {
+		s.invalidateCache()
 		return "", errors.New("ChatGPT is not signed in; run -chatgpt-auth login")
 	}
 	if err != nil {
@@ -190,7 +365,14 @@ func (s *Store) TokenForAccount(ctx context.Context, account *Status) (string, e
 	if account != nil && (account.Subject != c.Subject || account.ClientID != c.ClientID) {
 		return "", errors.New("ChatGPT account changed")
 	}
-	if time.Until(c.ExpiresAt) > time.Minute {
+	path, _ := s.filename()
+	if rejected != "" {
+		if c.AccessToken != rejected {
+			return "", errors.New("ChatGPT credentials changed")
+		}
+		s.invalidateCache()
+	} else if time.Until(c.ExpiresAt) > threshold {
+		s.updateCache(path, c)
 		return c.AccessToken, nil
 	}
 	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {c.ClientID}, "refresh_token": {c.RefreshToken}, "resource": {resource}}
@@ -217,6 +399,7 @@ func (s *Store) TokenForAccount(ctx context.Context, account *Status) (string, e
 	if !hasPlanScope(token.Scope) {
 		return "", errors.New("ChatGPT plan permission is missing; run -chatgpt-auth login")
 	}
+	s.updateCache(path, c)
 	return c.AccessToken, nil
 }
 

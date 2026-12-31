@@ -67,10 +67,16 @@ jobs:
       - name: Test emulator preparation diagnostics
         run: python3 -m unittest discover -s scripts/kuyase -p 'test_*.py'
       - name: Build standalone packages and guest controller
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           for arch in arm64 armv7; do
             python3 scripts/build-speaker-package.py --arch "$arch"
           done
+          gh release download airplay-v1.2.0 --repo skrashevich/quasar-bridge-plugins \
+            --pattern plugin.json --pattern 'airplay-linux-*' --dir dist/airplay
+          echo "27165df3f95763436df89acbea205930ba93a162b2ee0eeff3bc12f1390a16d2  dist/airplay/plugin.json" | sha256sum -c -
+          QUASAR_TEST_PLUGIN_DIR="$PWD/dist/airplay" go test ./internal/plugins -count=1 -run '^TestBuiltPlugin$'
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o dist/kuyase-control ./scripts/kuyase/control
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -78,6 +84,7 @@ jobs:
           path: |
             dist/quasar-bridge-linux-*.tar.gz
             dist/kuyase-control
+            dist/airplay/*
           if-no-files-found: error
           retention-days: 3
 

@@ -46,6 +46,9 @@ func (n *Native) queueSound(ctx context.Context, p *nativeRequest, request sound
 func (n *Native) discardSound(p *nativeRequest) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if p.soundDirective != nil && p.soundRequest != nil && p.soundRequest.Track != nil {
+		sound.CurrentOutput(n.ctx).Current.CompareAndSwap(p.soundRequest.Track, nil)
+	}
 	p.soundDirective = nil
 	p.soundSealed = true
 }
@@ -59,6 +62,15 @@ func (n *Native) takeSound(p *nativeRequest) []*directives.TDirective {
 	}
 	directive := p.soundDirective
 	p.soundDirective = nil
+	if r := p.soundRequest; r != nil && r.URL != "" {
+		out := sound.CurrentOutput(n.ctx)
+		if r.Track != nil && out.Current.Load() != r.Track {
+			return nil
+		}
+		if r.Track == nil && out != nil {
+			out.Current.Store(nil)
+		}
+	}
 	return []*directives.TDirective{directive}
 }
 
@@ -68,7 +80,7 @@ func (n *Native) hasSilentPlayback(p *nativeRequest) bool {
 	return p.silentPlaybackLocked()
 }
 func (p *nativeRequest) silentPlaybackLocked() bool {
-	return p.soundDirective != nil && p.soundRequest != nil && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
+	return p.soundDirective != nil && p.soundRequest != nil && !p.soundRequest.AfterSpeech && (p.soundRequest.URL != "" || p.soundRequest.Command != "")
 }
 
 func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {
@@ -80,7 +92,11 @@ func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {
 		return &directives.TDirective{Type: "client_action", Name: "audio_stop", AnalyticsType: "audio_stop", IsLedSilent: true, PayloadType: &directives.TDirective_Payload{Payload: payload}}, nil
 	}
 	if request.URL != "" && request.Sound == "" {
-		if request.OffsetMS < 0 || request.OffsetMS > 2*60*60*1000 {
+		maxOffset := int64(2 * 60 * 60 * 1000)
+		if request.Track != nil {
+			maxOffset = min(request.DurationMS, 24*60*60*1000)
+		}
+		if request.OffsetMS < 0 || request.OffsetMS > maxOffset {
 			return nil, errors.New("invalid playback offset")
 		}
 		u, err := url.Parse(request.URL)
@@ -88,6 +104,9 @@ func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {
 			return nil, errors.New("invalid sound URL")
 		}
 		format, kind := "MP3", "Track"
+		if request.Live {
+			kind = "FmRadio"
+		}
 		if strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {
 			format, kind = "HLS", "FmRadio"
 		}
@@ -95,12 +114,21 @@ func makeSoundDirective(request sound.Request) (*directives.TDirective, error) {
 		if id == "" {
 			id = newID()
 		}
-		payload, err := structpb.NewStruct(map[string]any{
-			"stream":      map[string]any{"id": id, "url": request.URL, "format": format, "type": kind, "offset_ms": request.OffsetMS},
-			"metadata":    map[string]any{"title": request.Title},
-			"screen_type": "Default",
-			"set_pause":   false,
-		})
+		stream := map[string]any{"id": id, "url": request.URL, "format": format, "type": kind, "offset_ms": request.OffsetMS}
+		meta := map[string]any{"title": request.Title}
+		data := map[string]any{"stream": stream, "metadata": meta, "screen_type": "Default", "set_pause": false}
+		if t := request.Track; t != nil {
+			if t.ID != id || t.Token == "" || request.DurationMS <= 0 || request.Live {
+				return nil, errors.New("incomplete player track")
+			}
+			stream["type"], stream["duration_ms"] = "Track", request.DurationMS
+			meta["subtitle"], meta["art_image_url"], meta["hide_progress_bar"] = request.Subtitle, request.ArtworkURL, false
+			meta["glagol_metadata"] = map[string]any{"music_metadata": map[string]any{"id": id, "type": "Track"}}
+			data["screen_type"], data["provider_name"] = "Music", request.Provider
+			data["background_mode"], data["playback_opts"], data["playback_speed"] = "Ducking", "Undefined", 1
+			data["callbacks"] = trackCallbacks(request)
+		}
+		payload, err := structpb.NewStruct(data)
 		if err != nil {
 			return nil, errors.New("cannot encode sound directive")
 		}

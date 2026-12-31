@@ -66,14 +66,51 @@ def forward_panel(guest_port):
         subprocess.run(ADB + ["forward", "--remove", f"tcp:{port}"], check=True, timeout=10)
 
 
-def browser_case(name, url, out, arch):
+def browser_case(name, url, out, arch, *files):
     script = Path(__file__).resolve().parents[1] / "web-screenshots" / "kuyase.mjs"
     log = out / f"{arch}-web-{name}.log"
     with log.open("w") as stream:
-        result = subprocess.run(["node", str(script), name, url, str(log.with_suffix(".png"))],
+        result = subprocess.run(["node", str(script), name, url, str(log.with_suffix(".png")), *map(str, files)],
                                 stdout=stream, stderr=subprocess.STDOUT, timeout=120)
     if result.returncode:
         raise RuntimeError(log.read_text(errors="replace")[-4000:] or f"Browser exited {result.returncode}")
+
+
+def check_airplay_migration(arch, build, out, config):
+    # An isolated pre-plugin state. Leave the main browser fixture unmodified.
+    parent = f"{GUEST}/legacy-{arch}"
+    state = f"{parent}/receiver"
+    package = f"{parent}/offline"
+    shell(f"mkdir -p {state} {package}")
+    path = out / f"{arch}-legacy.json"
+    legacy = {"data_dir": state, "name": "Office", "interface": "eth0", "output_delay_ms": 0, "initial_volume_db": -18.25}
+    path.write_text(json.dumps({**config, "airplay": legacy}))
+    push(path, f"{parent}/config.json")
+    command = f"{GUEST}/quasar-bridge -config {parent}/config.json"
+    migrate = f"{command} -migrate-airplay {package}"
+    shell(f"{migrate} && test ! -e {parent}/plugins/installed.json")
+    identity = out / f"{arch}-identity.json"
+    identity.write_text(json.dumps({"uuid": "84352e22-7d78-4a41-92d8-8f860947b178",
+                                    "device_id": "fixture-device"}))
+    push(identity, state + "/identity.json")
+    for name in ["plugin.json", "airplay-linux-" + arch]:
+        push(build / "airplay" / name, package + "/" + name)
+    shell(migrate)
+    # Repeating migration must not create a second version or a new instance.
+    shell(f"{command} -migrate-airplay {parent}/missing")
+    reg = json.loads(shell(f"cat {parent}/plugins/installed.json"))
+    if reg["generation"] != 1 or len(reg["installed"]) != 1 or not reg["installed"][0]["enabled"]:
+        raise RuntimeError("legacy receiver was not migrated exactly once")
+    item = reg["installed"][0]
+    settings = item["settings"]
+    if (settings["name"], settings["interface"], settings["delay_ms"], settings["volume_db"]) != ("Office", "eth0", "0", "-18.25"):
+        raise RuntimeError("AirPlay did not import legacy settings")
+    paths = json.loads(shell(f"cat {parent}/plugins/data/{item['instance']}/legacy.json"))
+    if paths["data_dir"] != state or "data_dir" in settings or "aplay" in settings:
+        raise RuntimeError("AirPlay did not keep the original private pairing store")
+    route = json.loads(shell(f"{command} -route 'включи эйрплей' 2>/dev/null"))
+    if route.get("command") != "p.airplay.start" or shell(f"cat {state}/identity.json").strip() != identity.read_text():
+        raise RuntimeError("migration lost voice commands or receiver identity")
 
 
 def check_lan_command_editor(panel):
@@ -286,14 +323,19 @@ def main():
                 shell(f"kill $(cat {GUEST}/mock.pid)")
                 mock.wait(timeout=15)
                 continue
+            report.check(arch, "airplay-migration", lambda: check_airplay_migration(arch, build, out, config))
             command = ("export GOMAXPROCS=2 QUASAR_HOME_MCP_URL=http://127.0.0.1:18444/mcp; "
                        f"echo $$ >{GUEST}/bridge.pid; exec {GUEST}/quasar-bridge "
                        f"-config {GUEST}/config.json -speaker-config {speaker}/speaker.cfg >{GUEST}/bridge.log 2>&1")
             bridge = launch(ADB + ["shell", command], f"{arch}-transport.log")
             before = wait_for_health(8443, [bridge], "Bridge; see failure-bridge.log")
-            if before["airplay"]["state"] != "stopped":
+            if before["airplay"]["state"] != "stopped" or not before["airplay"].get("plugin_required"):
                 raise RuntimeError(f"unexpected initial AirPlay state: {before}")
             report.check(arch, "health", health)
+            with forward_panel(2704) as panel:
+                package = build / "airplay"
+                report.check(arch, "web-install-airplay", lambda: browser_case(
+                    "installAirPlay", panel, out, arch, package / "plugin.json", package / f"airplay-linux-{arch}"))
             for action in ("weather", "music", "timer", "llm", "llm_urls", "command_rule", "command_classifier", "command_failure", "text", "dialogue",
                            "isolation", "reset", "home", "failure", "start", "stop"):
                 def check_action():
@@ -331,6 +373,8 @@ def main():
                 if after["airplay"]["state"] != "stopped" or shell("pidof station-pcm || true"):
                     raise RuntimeError("AirPlay did not shut down cleanly")
             report.check(arch, "airplay-cleanup", check_cleanup)
+            with forward_panel(2704) as panel:
+                report.check(arch, "web-remove-airplay", lambda: browser_case("removeAirPlay", panel, out, arch))
 
             def check_shutdown():
                 shell(f"kill $(cat {GUEST}/bridge.pid)")

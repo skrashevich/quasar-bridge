@@ -29,6 +29,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/home"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/plugins"
 	"github.com/skrashevich/quasar-bridge/internal/update"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
 	"github.com/skrashevich/quasar-bridge/internal/yandex"
@@ -41,8 +42,11 @@ func main() {
 	check := flag.Bool("check-backends", false, "check LLM and configured Home Assistant connectivity")
 	checkMCP := flag.Bool("check-mcp", false, "connect to configured MCP servers and list tools without executing them")
 	route := flag.String("route", "", "explain a route without executing its handler")
+	editPlugin := flag.String("plugin-edit", "", "apply a local plugin edit JSON with the server stopped and exit")
+	migrate := flag.String("migrate-airplay", "", "installer: preserve previously used AirPlay from the matching release or a local package directory")
 	validate := flag.Bool("check-config", false, "validate configuration without contacting backends")
 	listModels := flag.Bool("list-models", false, "list available LLM models as ID and quoted label (tab-separated); no model selection required")
+	probeEffort := flag.Bool("probe-reasoning", false, "compare reasoning modes with synthetic requests, save per-model timing profiles and exit")
 	probeCompat := flag.Bool("probe-llm-compat", false, "probe Chat Completions parameter compatibility and print a JSON override object without changing configuration")
 	chatGPTAuth := flag.String("chatgpt-auth", "", "manage ChatGPT subscription: login, status, logout or models")
 	chatGPTListen := flag.String("chatgpt-login-listen", "127.0.0.1:1455", "loopback address for ChatGPT browser sign-in (use SSH forwarding on a speaker)")
@@ -86,6 +90,9 @@ func main() {
 	if *checkMCP {
 		diagnostics++
 	}
+	if *migrate != "" {
+		diagnostics++
+	}
 	if *validate {
 		diagnostics++
 	}
@@ -95,12 +102,33 @@ func main() {
 	if *listModels {
 		diagnostics++
 	}
+	if *probeEffort {
+		diagnostics++
+	}
 	if *probeCompat {
+		diagnostics++
+	}
+	if *editPlugin != "" {
 		diagnostics++
 	}
 	if diagnostics > 1 {
 		slog.Error("diagnostic flags are mutually exclusive")
 		os.Exit(2)
+	}
+	if *editPlugin != "" {
+		if err := applyPluginFile(context.Background(), *path, cfg, *editPlugin); err != nil {
+			slog.Error("plugin_edit_failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *migrate != "" {
+		c := &configurationControl{path: *path, active: cfg}
+		if err := newPluginPanel(c).restoreAirPlay(context.Background(), *migrate); err != nil {
+			slog.Error("airplay_migration_failed", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *validate {
 		fmt.Println("configuration is valid")
@@ -120,6 +148,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *probeEffort {
+		if err := compareReasoning(ctx, cfg, effortPath(*path)); err != nil {
+			slog.Error("reasoning_comparison_failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *probeCompat {
 		ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 		defer cancel()
@@ -208,7 +243,8 @@ func main() {
 	}}
 	logs := new(journal.Writer)
 	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
-	engine := &bridge.Engine{LLM: lc, SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
+	lc.Efforts = llm.LoadEffortCache(effortPath(*path))
+	engine := &bridge.Engine{PlatformOnly: !cfg.aliceEnabled(), AutoReasoning: cfg.LLMReasoningEffort == "auto", LLM: lc, Classifier: classifierClient(lc), SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	// Recovery is a direct command path, independent of assistant tool settings
 	// and of the availability of either the classifier or the dialogue model.
 	engine.Recovery = func(ctx context.Context, action string) (string, error) {
@@ -221,11 +257,16 @@ func main() {
 		return "Аварийный откат запланирован после этого ответа. После успешного восстановления подключения к Яндексу колонка перезагрузится.", nil
 	}
 	configuration := &configurationControl{path: *path, active: cfg, engine: engine, logs: logs}
-	configuration.approvals.speak = func(ctx context.Context, n int) error { return commandprompt.Play(ctx, *speakerConfig, n) }
+	if cfg.aliceEnabled() {
+		configuration.approvals.speak = func(ctx context.Context, n int) error { return commandprompt.Play(ctx, *speakerConfig, n) }
+	}
 	if cfg.LLMAPI == "chatgpt" {
 		lc.SubscriptionModel = configuration.activeModel
 	}
 	yandexQuery := func(ctx context.Context, text string, dialog *queryDialog) (string, error) {
+		if !cfg.aliceEnabled() {
+			return "", errors.New("Alice platform disabled")
+		}
 		configuration.mu.Lock()
 		timezone := configuration.active.AssistantTools.Timezone
 		configuration.mu.Unlock()
@@ -250,18 +291,25 @@ func main() {
 	if cfg.Mode == "hybrid" {
 		engine.Diagnostics = configuration.SetDiagnosticsNetworkAccess
 	}
-	var airPlay *airPlayControl
-	cleanupAirPlay := sync.OnceFunc(func() { shutdownAirPlay(stop, airPlay) })
-	defer cleanupAirPlay()
-	if cfg.Mode == "hybrid" {
-		airPlay, err = newAirPlayControl(ctx, cfg.AirPlay)
-		if err != nil {
-			slog.Error("AirPlay configuration rejected", "error", err)
-			os.Exit(1)
-		}
-		if airPlay != nil {
-			engine.AirPlay = airPlay
-		}
+	configuration.plugins = newPluginPanel(configuration)
+	if cfg.aliceEnabled() {
+		configuration.plugins.speakers = subscriptions
+	}
+	if cfg.Mode == "hybrid" && diagnostics == 0 {
+		configuration.plugins.store.SetPlatformEngine(engine, cfg.ListenAfterReply)
+	}
+	configuration.plugins.syncServices()
+	engine.Services = configuration.plugins.store
+	engine.Extensions = configuration.plugins.store
+	cleanupServices := sync.OnceFunc(func() { stop(); configuration.plugins.store.CloseServices() })
+	defer cleanupServices()
+	airPlay, err := newAirPlayControl(ctx, cfg.AirPlay)
+	if err != nil {
+		slog.Error("AirPlay configuration rejected", "error", err)
+		os.Exit(1)
+	}
+	if airPlay != nil {
+		airPlay.receiver.(*airPlayProcess).store = configuration.plugins.store
 	}
 	var musicQueue *assistant.MusicQueue
 	var hc *home.Controller
@@ -278,7 +326,7 @@ func main() {
 			return c
 		}
 		reader := assistant.NewWebReader(cfg.AssistantTools)
-		if cfg.AssistantTools.PlaySound && cfg.AssistantTools.Web {
+		if cfg.aliceEnabled() && cfg.AssistantTools.PlaySound && cfg.AssistantTools.Web {
 			base := musicBaseURL(cfg)
 			if base == "" && *query != "" {
 				// Query captures playback without opening a queue server.
@@ -301,13 +349,17 @@ func main() {
 			engine.Playback = musicPlayback
 		}
 		tools := &assistant.Tools{Updater: update.New(*path), Configuration: configuration, Config: cfg.AssistantTools, JournalConfig: source, WebReader: reader, Playback: musicPlayback, TTSMarkup: cfg.LLMTTSMarkup}
-		if airPlay != nil {
-			tools.AirPlay = airPlay
-		}
+		tools.Plugins = configuration.plugins.store
 		engine.Music = tools
-		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
+		agent := func(t *assistant.Tools) *assistant.Agent {
+			return &assistant.Agent{Client: lc, Tools: t, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
+		}
+		engine.Assistant = agent(tools)
+		external := &assistant.Tools{Config: cfg.AssistantTools, WebReader: reader, Plugins: plugins.PlatformTools{Store: configuration.plugins.store}}
+		external.Config.Configuration, external.Config.History, external.Config.Updates, external.Config.PlaySound = false, false, false, false
+		engine.PlatformAssistant = agent(external)
 	}
-	if err := engine.SetRouting(cfg.Routing); err != nil {
+	if err := engine.SetRouting(configuration.composite(cfg).Routing); err != nil {
 		slog.Error("routing rejected", "error", err)
 		os.Exit(1)
 	}
@@ -347,6 +399,18 @@ func main() {
 		fmt.Println(string(data))
 		return
 	}
+	if cfg.Mode == "hybrid" {
+		configuration.plugins.store.EnableBackground()
+	}
+	// Also cover manual binary replacements. Packaged upgrades have already
+	// migrated before stopping the old service. Never block readiness on GitHub.
+	if airPlay != nil {
+		go func() {
+			if err := configuration.plugins.restoreAirPlay(ctx, "release"); err != nil && ctx.Err() == nil {
+				slog.Warn("airplay_migration_failed", "error", err)
+			}
+		}()
+	}
 	if err := logs.Configure(cfg.ConversationLog); err != nil {
 		slog.Error("conversation log rejected", "error", err)
 		os.Exit(1)
@@ -372,10 +436,25 @@ func main() {
 			}()
 		}
 
+		proxy.Voice = configuration.plugins.store.VoicePolicy
+		if voice, _ := proxy.Voice(); !voice.Offline() && cfg.LLMAPI == "chatgpt" && (cfg.LLMReasoningEffort == "auto" || cfg.Routing.Classifier.ReasoningEffort == "auto") {
+			go func() {
+				if _, err := lc.Models(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("reasoning_catalog_unavailable")
+				}
+			}()
+		}
+		var warmConnection func(context.Context)
+		if cfg.LLMConnectionWarmup && cfg.LLMAPI == "chatgpt" {
+			warmConnection = chatGPTWarmup(lc.HTTP)
+		}
 		proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 			n := bridge.NewNative(ctx, up, down, engine)
 			n.GateText = false
 			n.ShouldListen = cfg.ListenAfterReply
+			n.StreamingTTS = cfg.StreamingTTS && (cfg.LLMAPI == "chatgpt" || cfg.LLMAPI == "responses")
+			n.WarmToken = lc.WarmToken
+			n.WarmConnection = warmConnection
 			if cfg.LocalProgress.Enabled {
 				n.ProgressAfter = time.Duration(cfg.LocalProgress.AfterMS) * time.Millisecond
 				n.ProgressInterval = time.Duration(cfg.LocalProgress.IntervalMS) * time.Millisecond
@@ -400,9 +479,12 @@ func main() {
 	var panel *diagnosticsListener
 	status := func() map[string]any {
 		state := engine.RoutingStatus()
-		return map[string]any{"status": "ok", "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
+		return map[string]any{"status": "ok", "ecosystem": cfg.ecosystem(), "alice_enabled": cfg.aliceEnabled(), "mode": cfg.Mode, "airplay": airPlayHealth(airPlay), "client_frames": clientCount.Load(), "server_frames": serverCount.Load(), "routing_revision": state.Revision, "routing_rules": state.ActiveRules, "routing_classifier_enabled": state.ClassifierEnabled, "routing_default_route": state.DefaultRoute, "conversation_log_enabled": logs.Enabled(), "conversation_log_failures": logs.Failures(), "assistant_tools_enabled": cfg.AssistantTools.Enabled, "dialogue_context_enabled": cfg.DialogueContext.Enabled && cfg.Mode == "hybrid", "home_assistant_enabled": hc != nil && cfg.Mode == "hybrid", "mcp_servers_configured": mcpConfigured, "music_playback_enabled": musicQueue != nil, "speaker_subscriptions": subscriptions.Snapshot()}
 	}
-	localSpeaker := readSpeakerInfo(*speakerConfig, "/proc/cmdline")
+	var localSpeaker bridge.SpeakerInfo
+	if cfg.aliceEnabled() {
+		localSpeaker = readSpeakerInfo(*speakerConfig, "/proc/cmdline")
+	}
 	panelStatus := func() map[string]any {
 		result := status()
 		speaker := localSpeaker
@@ -416,7 +498,7 @@ func main() {
 		result["diagnostics"] = map[string]any{"network_access": configuration.diagnosticsNetworkAccess(), "port": cfg.Diagnostics.Port, "address": panel.Address()}
 		return result
 	}
-	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second)}
+	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile, HTTP: chatGPTHTTPClient()}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second)}
 	registerPanel := func(m *http.ServeMux) {
 		registerDiagnostics(m, diagnosticLogs, func() map[string]any { return airPlayHealth(airPlay) }, configuration.diagnosticsNetworkAccess)
 		registerDiagnosticsAPI(m, panelControl)
@@ -432,7 +514,9 @@ func main() {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeDiagnosticJSON(w, http.StatusOK, status())
 	})
-	mux.Handle("/uni.ws", proxy)
+	if cfg.aliceEnabled() {
+		mux.Handle("/uni.ws", proxy)
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(cfg.AllowedIPs) > 0 {
 			ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -483,7 +567,7 @@ func main() {
 		_ = panel.Shutdown(shutdownCtx)
 	}()
 	slog.Info("listening", "address", cfg.Listen, "mode", cfg.Mode, "routing_revision", engine.RoutingStatus().Revision)
-	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupAirPlay, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
+	err = serveBridgeHTTPWithDiagnostics(server, cfg.TLSCert, cfg.TLSKey, cleanupServices, panel, cfg.Diagnostics.NetworkAccess, func() { close(listenersReady) })
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("listener failed")
 		os.Exit(1)

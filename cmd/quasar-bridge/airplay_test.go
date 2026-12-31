@@ -9,14 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	airplay "github.com/skrashevich/station-airplay"
 )
 
 type fakeAirPlayReceiver struct {
 	startCtx      context.Context
 	starts, stops int
-	state         airplay.State
+	state         airPlayState
 	err           error
 	connected     bool
 	media         string
@@ -27,24 +25,24 @@ func (r *fakeAirPlayReceiver) Start(ctx context.Context) error {
 	r.startCtx = ctx
 	r.starts++
 	if r.err == nil {
-		r.state = airplay.StateRunning
+		r.state = airPlayRunning
 	}
 	return r.err
 }
 func (r *fakeAirPlayReceiver) Stop(ctx context.Context) error {
 	r.stops++
-	r.state = airplay.StateStopped
+	r.state = airPlayStopped
 	return r.err
 }
-func (r *fakeAirPlayReceiver) Status() airplay.Status {
-	return airplay.Status{State: r.state, Name: "Test AirPlay", Connected: r.connected, VolumeDB: r.volume}
+func (r *fakeAirPlayReceiver) Status() airPlayStatus {
+	return airPlayStatus{State: r.state, Name: "Test AirPlay", Connected: r.connected, VolumeDB: r.volume}
 }
 
 func TestAirPlayVoiceUsesApplicationLifetime(t *testing.T) {
 	app, cancelApp := context.WithCancel(t.Context())
 	defer cancelApp()
 	request, cancelRequest := context.WithCancel(t.Context())
-	receiver := &fakeAirPlayReceiver{state: airplay.StateStopped}
+	receiver := &fakeAirPlayReceiver{state: airPlayStopped}
 	c := &airPlayControl{receiver: receiver, app: app}
 	if receiver.starts != 0 || receiver.stops != 0 {
 		t.Fatal("startup activated receiver")
@@ -93,7 +91,7 @@ func TestAirPlayConfigurationIsPassive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.receiver.Status().State; got != airplay.StateStopped {
+	if got := c.receiver.Status().State; got != airPlayStopped {
 		t.Fatalf("startup state=%s", got)
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
@@ -111,7 +109,7 @@ func TestAirPlayConfigurationIsPassive(t *testing.T) {
 }
 
 func TestAirPlayStatusSpeech(t *testing.T) {
-	for _, state := range []airplay.State{airplay.StateStopped, airplay.StateStarting, airplay.StateRunning, airplay.StateStopping} {
+	for _, state := range []airPlayState{airPlayStopped, airPlayStarting, airPlayRunning, airPlayStopping} {
 		c := &airPlayControl{receiver: &fakeAirPlayReceiver{state: state}, app: t.Context()}
 		answer, err := c.Control(t.Context(), "status")
 		if err != nil || !strings.Contains(answer, "AirPlay") {
@@ -130,7 +128,7 @@ func (r *fakeAirPlayReceiver) SetVolume(_ context.Context, db float64) error {
 }
 
 func TestAirPlayMediaAndVolumeKeepReceiverEnabled(t *testing.T) {
-	r := &fakeAirPlayReceiver{state: airplay.StateRunning, connected: true}
+	r := &fakeAirPlayReceiver{state: airPlayRunning, connected: true}
 	c := &airPlayControl{receiver: r, app: t.Context()}
 	if !c.Active(t.Context()) {
 		t.Fatal("connected sender not active")
@@ -148,7 +146,7 @@ func TestAirPlayMediaAndVolumeKeepReceiverEnabled(t *testing.T) {
 			t.Fatalf("action=%s db=%f want=%f err=%v", tc.action, r.volume, tc.db, err)
 		}
 	}
-	if r.starts != 0 || r.stops != 0 || r.state != airplay.StateRunning {
+	if r.starts != 0 || r.stops != 0 || r.state != airPlayRunning {
 		t.Fatal("media control stopped receiver")
 	}
 	r.err = errors.New("sender does not support control")
@@ -163,13 +161,13 @@ func TestAirPlayMediaAndVolumeKeepReceiverEnabled(t *testing.T) {
 
 func TestListenerFailureStopsAirPlayBeforeReturning(t *testing.T) {
 	app, cancel := context.WithCancel(t.Context())
-	r := &fakeAirPlayReceiver{state: airplay.StateRunning, connected: true, startCtx: app}
+	r := &fakeAirPlayReceiver{state: airPlayRunning, connected: true, startCtx: app}
 	control := &airPlayControl{receiver: r, app: app}
 	err := serveBridgeHTTP(&http.Server{Addr: "invalid listen address"}, "", "", func() { shutdownAirPlay(cancel, control) })
 	if err == nil {
 		t.Fatal("invalid listener succeeded")
 	}
-	if app.Err() == nil || r.stops != 1 || r.state != airplay.StateStopped {
+	if app.Err() == nil || r.stops != 1 || r.state != airPlayStopped {
 		t.Fatalf("listener error bypassed cleanup: appErr=%v receiver=%+v", app.Err(), r)
 	}
 }

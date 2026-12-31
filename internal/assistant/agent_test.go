@@ -159,3 +159,33 @@ func TestPrivateHistoryBarrierSurvivesNextDialogueTurn(t *testing.T) {
 		t.Fatalf("private data could reach webpage: calls=%v err=%v", tools.calls, err)
 	}
 }
+
+func TestPluginModelToolLoopHonorsHistoryBoundary(t *testing.T) {
+	tools := new(privacyTools)
+	var standard, plugin int
+	agent := Agent{Tools: tools, MaxRounds: 4, MaxCalls: 4, Client: chatFunc(func(_ context.Context, m []llm.Message, _ []llm.Tool) (llm.Message, error) {
+		standard++
+		if last := m[len(m)-1]; last.Role != "tool" || last.ToolCallID != "search_history" {
+			t.Fatal(last)
+		}
+		return llm.Message{Role: "assistant", Content: "готово"}, nil
+	})}
+	ctx := llm.WithProvider(t.Context(), func(_ context.Context, m []llm.Message, defs []llm.Tool) (llm.Message, error) {
+		plugin++
+		if len(defs) == 0 || plugin > 2 {
+			t.Fatal("unexpected model call", plugin)
+		}
+		name := "current_time"
+		if plugin == 2 {
+			if last := m[len(m)-1]; last.Role != "tool" || last.ToolCallID != "current_time" {
+				t.Fatal(last)
+			}
+			name = "search_history"
+		}
+		return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: name, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: "{}"}}}}, nil
+	})
+	answer, private, err := agent.CompleteDialogue(ctx, []llm.Message{{Role: "user", Content: "Вспомни"}}, false)
+	if err != nil || answer != "готово" || !private || standard != 1 || plugin != 2 {
+		t.Fatal(answer, private, err, standard, plugin)
+	}
+}

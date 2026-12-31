@@ -42,7 +42,19 @@ func TestControllerUsesVoiceAndASRThroughExistingProxy(t *testing.T) {
 	upstream := httptest.NewServer(mockUpstream())
 	defer upstream.Close()
 	airplay := new(fakeAirPlay)
-	engine := &bridge.Engine{AirPlay: airplay}
+	engine := &bridge.Engine{}
+	cfg := bridge.DefaultRoutingConfig()
+	cfg.Commands = map[string]bridge.RoutingCommand{}
+	for _, action := range []string{"start", "stop"} {
+		cfg.Commands[action] = bridge.RoutingCommand{Path: "/unused", Plugin: &bridge.PluginRun{
+			Acquire: func(ctx context.Context) (context.Context, context.CancelFunc, error) { return ctx, func() {}, nil },
+			Service: func(ctx context.Context, _ string) (string, error) { return airplay.Control(ctx, action) },
+		}}
+		cfg.Rules = append(cfg.Rules, bridge.RoutingRule{Name: action, Command: action, Route: "command", Match: bridge.RoutingMatch{StartsWithAny: []string{phrases[action]}}})
+	}
+	if err := engine.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
 	proxy := &bridge.Proxy{Upstream: "ws" + strings.TrimPrefix(upstream.URL, "http") + "/uni.ws"}
 	proxy.NewSession = func(ctx context.Context, up, down bridge.Sender) bridge.Session {
 		return bridge.NewNative(ctx, up, down, engine)

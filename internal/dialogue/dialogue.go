@@ -15,6 +15,19 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
 
+// ActionMode controls what a routed action contributes to the next conversation.
+type ActionMode string
+
+const (
+	Preserve ActionMode = "preserve"
+	Append   ActionMode = "append"
+	Reset    ActionMode = "reset"
+)
+
+func (m ActionMode) Valid() bool {
+	return m == Preserve || m == Append || m == Reset
+}
+
 type Config struct {
 	Enabled    bool `json:"enabled"`
 	TTLSeconds int  `json:"ttl_seconds"`
@@ -204,18 +217,39 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 			completed.homeQuestionUntil = e.at.Add(45 * time.Second)
 		}
 	}
-	e.turns = append(e.turns, completed)
-	chars := 0
-	for _, t := range e.turns {
-		chars += utf8.RuneCountInString(t.user) + utf8.RuneCountInString(t.answer)
+	e.turns = s.trimTurns(append(e.turns, completed))
+	return true
+}
+
+// FinishAction commits only the current speaker's completed action. In particular,
+// a failed command or a late reset must not erase a newer conversation.
+func (s *Store) FinishAction(ctx context.Context, ticket Ticket, mode ActionMode, user, answer string) bool {
+	if s == nil || !s.cfg.Enabled {
+		return ctx.Err() == nil
 	}
-	first := 0
-	for len(e.turns)-first > s.cfg.MaxTurns || chars > s.cfg.MaxChars {
-		chars -= utf8.RuneCountInString(e.turns[first].user) + utf8.RuneCountInString(e.turns[first].answer)
-		first++
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.current(ctx, ticket) {
+		return false
 	}
-	if first > 0 {
-		e.turns = slices.Clone(e.turns[first:])
+	e := s.entries[ticket.key]
+	e.pending = false
+	switch mode {
+	case Reset:
+		e.turns = nil
+		e.replay = nil
+		e.replayReady, e.replayInvalid, e.replayPartial = false, true, ""
+	case Append:
+		// Skip an oversized or silent reply without evicting the current topic.
+		if strings.TrimSpace(answer) == "" || utf8.RuneCountInString(user)+utf8.RuneCountInString(answer) > s.cfg.MaxChars {
+			return true
+		}
+		// Home Assistant and the conversational model never share history.
+		if len(e.turns) > 0 && e.turns[len(e.turns)-1].route == "home" {
+			e.turns = nil
+		}
+		e.turns = s.trimTurns(append(e.turns, turn{route: "llm", user: user, answer: answer}))
+		e.at = s.now()
 	}
 	return true
 }
@@ -223,6 +257,16 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 // TakeHomeQuestion consumes the last clarification when this speaker supplies
 // text. Preparing an audio stream (which may end in silence) does not consume it.
 func (s *Store) TakeHomeQuestion(ctx context.Context, ticket Ticket) bool {
+	return s.homeQuestion(ctx, ticket, true)
+}
+
+// HasHomeQuestion lets a tentative platform turn classify a follow-up
+// without consuming the clarification if the device declines the turn.
+func (s *Store) HasHomeQuestion(ctx context.Context, ticket Ticket) bool {
+	return s.homeQuestion(ctx, ticket, false)
+}
+
+func (s *Store) homeQuestion(ctx context.Context, ticket Ticket, consume bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.current(ctx, ticket) {
@@ -234,7 +278,9 @@ func (s *Store) TakeHomeQuestion(ctx context.Context, ticket Ticket) bool {
 	}
 	last := &turns[len(turns)-1]
 	open := s.now().Before(last.homeQuestionUntil)
-	last.homeQuestionUntil = time.Time{}
+	if consume {
+		last.homeQuestionUntil = time.Time{}
+	}
 	return open
 }
 

@@ -45,11 +45,11 @@ func (c *configurationControl) GetRouting(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	active, err := bridge.CompileRouting(c.active.Routing)
+	active, err := bridge.CompileRouting(c.composite(c.active).Routing)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := bridge.CompileRouting(next.Routing)
+	saved, err := bridge.CompileRouting(c.composite(next).Routing)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (c *configurationControl) routingForEdit(ctx context.Context, revision stri
 	if err != nil {
 		return config{}, nil, err
 	}
-	policy, err := bridge.CompileRouting(cfg.Routing)
+	policy, err := bridge.CompileRouting(c.composite(cfg).Routing)
 	if err != nil {
 		return config{}, nil, err
 	}
@@ -174,23 +174,37 @@ func (c *configurationControl) applyRoutingChangesLocked(ctx context.Context, cf
 	if _, err := c.setLocked(ctx, changes, raw); err != nil {
 		return configurationResult{}, err
 	}
-	if err := c.engine.SetRouting(cfg.Routing); err != nil {
+	if err := c.engine.SetRouting(c.composite(cfg).Routing); err != nil {
 		return configurationResult{}, errors.New("routing saved but not applied; reload routing before claiming success")
 	}
 	c.active.Routing = cfg.Routing
+	if c.plugins != nil {
+		c.plugins.syncServices()
+	}
 	result := c.result("applied", cfg)
 	result.Changed = slices.Sorted(maps.Keys(changes))
 	return result, nil
 }
 
 func (c *configurationControl) ConfigureRouting(ctx context.Context, options assistant.RoutingOptions) (any, error) {
+	return c.configureRouting(ctx, options, nil)
+}
+
+// Provider selection is available only through the panel. Never let the voice
+// tool change the endpoint that will receive subsequent utterances.
+type panelClassifier struct {
+	bridge.ClassifierSettings
+	TimeoutMS int `json:"timeout_ms"`
+}
+
+func (c *configurationControl) configureRouting(ctx context.Context, options assistant.RoutingOptions, settings *panelClassifier) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if options.ClassifierEnabled == nil && options.DefaultRoute == nil && options.ClassifierCommands == nil {
+	if options.ClassifierEnabled == nil && options.DefaultRoute == nil && options.ClassifierCommands == nil && settings == nil {
 		return nil, errors.New("at least one routing option is required")
 	}
-	if options.DefaultRoute != nil && !slices.Contains([]string{"llm", "yandex", "home"}, *options.DefaultRoute) {
-		return nil, errors.New("default_route must be llm, yandex or home")
+	if options.DefaultRoute != nil && !slices.Contains([]string{"llm", "yandex", "native", "home"}, *options.DefaultRoute) {
+		return nil, errors.New("default_route must be llm, yandex, native or home")
 	}
 	cfg, raw, err := c.routingForEdit(ctx, options.ExpectedRevision)
 	if err != nil {
@@ -222,6 +236,17 @@ func (c *configurationControl) ConfigureRouting(ctx context.Context, options ass
 		}
 		changes["routing.classifier.commands"] = commands
 	}
+	if settings != nil {
+		cfg.Routing.Classifier.ClassifierSettings = settings.ClassifierSettings
+		cfg.Routing.Classifier.TimeoutMS = settings.TimeoutMS
+		encoded, err := json.Marshal(cfg.Routing.Classifier, json.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+		delete(changes, "routing.classifier.enabled")
+		delete(changes, "routing.classifier.commands")
+		changes["routing.classifier"] = encoded
+	}
 	result, err := c.applyRoutingChangesLocked(ctx, cfg, raw, changes)
 	if err != nil {
 		return nil, err
@@ -243,11 +268,11 @@ func (c *configurationControl) TestRouting(ctx context.Context, text, wakeWord s
 	if err != nil {
 		return nil, err
 	}
-	active, err := bridge.CompileRouting(c.active.Routing)
+	active, err := bridge.CompileRouting(c.composite(c.active).Routing)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := bridge.CompileRouting(next.Routing)
+	saved, err := bridge.CompileRouting(c.composite(next).Routing)
 	if err != nil {
 		return nil, err
 	}

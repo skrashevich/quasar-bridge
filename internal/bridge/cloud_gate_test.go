@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/skrashevich/quasar-bridge/internal/wire"
 	common "github.com/skrashevich/quasar-go-genproto/proto/alice/megamind/protos/common"
 	directive "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/directives"
 	request "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/alice_request"
@@ -23,7 +24,6 @@ import (
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
 	deferred "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/streaming"
 	"google.golang.org/protobuf/encoding/protowire"
-	"github.com/skrashevich/quasar-bridge/internal/wire"
 )
 
 type cloudGateResolver struct {
@@ -534,5 +534,57 @@ func TestCloudGateLiveOutputCannotOvertakeReplay(t *testing.T) {
 	}
 	if err := nextCloudGate(t, done); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCloudListenPolicy(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			n, resolver, up, down := newCloudGateSession(t, "yandex")
+			n.ShouldListen = enabled
+			initial := wire.Decode(cloudGateResponse("cloud"), wire.ServerToClient)
+			initial.Server.GetEvent().GetAliceResponse().VoiceResponse = &response.TAliceResponseProto_TVoiceResponse{ShouldListen: true, HasVoiceResponse: true}
+			part := wire.Decode(cloudGatePart("cloud", "answer"), wire.ServerToClient)
+			base := part.Server.GetEvent().GetDeferredAliceResponse().GetBaseResponse()
+			base.ShouldListen = true
+			base.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 2, protowire.BytesType), "speech"))
+			first, err := initial.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			last, err := part.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sendCloudGate(t, n, first)
+			if !bytes.Equal(nextCloudGate(t, down), first) {
+				t.Fatal("unrelated response changed")
+			}
+			if err := n.Client(t.Context(), websocket.MessageBinary, cloudGateInput("cloud", "question")); err != nil {
+				t.Fatal(err)
+			}
+			nextCloudGate(t, up)
+			nextCloudGate(t, resolver.deciding)
+			sendCloudGate(t, n, first)
+			assertCloudGateQuiet(t, down)
+			close(resolver.decision)
+			nextCloudGate(t, resolver.executing)
+			close(resolver.answer)
+			nextCloudGate(t, up)
+			gotFirst := nextCloudGate(t, down)
+			sendCloudGate(t, n, last)
+			gotLast := nextCloudGate(t, down)
+			if enabled && (!bytes.Equal(first, gotFirst) || !bytes.Equal(last, gotLast)) {
+				t.Fatal("enabled policy altered cloud frames")
+			}
+			a := wire.Decode(gotFirst, wire.ServerToClient).Server.GetEvent().GetAliceResponse()
+			if !a.GetVoiceResponse().GetHasVoiceResponse() || a.GetVoiceResponse().GetShouldListen() != enabled || len(a.GetResponse().GetDirectives()) != 2 {
+				t.Fatalf("unexpected first reply: %v", a)
+			}
+			b := wire.Decode(gotLast, wire.ServerToClient).Server.GetEvent().GetDeferredAliceResponse().GetBaseResponse()
+			if b.GetShouldListen() != enabled || b.GetText() != "answer" || deferredResponseSpeech(b) != "speech" {
+				t.Fatalf("unexpected deferred reply: %v", b)
+			}
+		})
 	}
 }

@@ -16,13 +16,19 @@ import (
 func newLLMClient(cfg config, apiKey string) *llm.Client {
 	c := &llm.Client{
 		BaseURL: cfg.LLMBaseURL, Model: cfg.LLMModel, APIKey: apiKey,
-		API: cfg.LLMAPI, ReasoningEffort: cfg.LLMReasoningEffort,
+		API: cfg.LLMAPI, ReasoningEffort: cfg.LLMReasoningEffort, PromptCache: cfg.LLMPromptCache,
 		MaxOutputTokens: cfg.LLMMaxOutputTokens, HostedTools: cfg.LLMHostedTools,
 		ChatParameters: cfg.LLMChatParameters,
 	}
+	if c.ReasoningEffort == "auto" {
+		c.ReasoningEffort = ""
+	}
 	if cfg.LLMAPI == "chatgpt" {
-		store := &chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}
+		c.HTTP = chatGPTHTTPClient()
+		store := &chatgpt.Store{Path: cfg.LLMChatGPTAuthFile, HTTP: c.HTTP}
 		c.AccessToken = store.Token
+		c.OnUnauthorized = store.RefreshRejected
+		c.WarmToken = store.WarmToken
 		c.APIKey = ""
 	}
 	return c
@@ -36,7 +42,7 @@ func runChatGPTAuth(ctx context.Context, action, path, address string, out io.Wr
 			return err
 		}
 	}
-	store := &chatgpt.Store{Path: path}
+	store := &chatgpt.Store{Path: path, HTTP: chatGPTHTTPClient()}
 	switch action {
 	case "login":
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -61,7 +67,7 @@ func runChatGPTAuth(ctx context.Context, action, path, address string, out io.Wr
 		if err := printChatGPTStatus(ctx, store, out); err != nil {
 			return err
 		}
-		return listChatGPTModels(ctx, store.Token, http.DefaultClient, out)
+		return listChatGPTModels(ctx, store.Token, store.HTTP, out)
 	default:
 		return errors.New("chatgpt-auth must be login, status, logout or models")
 	}

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
@@ -17,11 +18,12 @@ import (
 )
 
 type RoutingConfig struct {
-	Commands     map[string]RoutingCommand `json:"commands,omitempty"`
-	Rules        []RoutingRule             `json:"rules"`
-	DefaultRoute string                    `json:"default_route"`
-	Classifier   ClassifierConfig          `json:"classifier"`
-	Refusal      RefusalConfig             `json:"refusal"`
+	PluginGeneration uint64                    `json:"-"`
+	Commands         map[string]RoutingCommand `json:"commands,omitempty"`
+	Rules            []RoutingRule             `json:"rules"`
+	DefaultRoute     string                    `json:"default_route"`
+	Classifier       ClassifierConfig          `json:"classifier"`
+	Refusal          RefusalConfig             `json:"refusal"`
 }
 type RoutingRule struct {
 	Name     string       `json:"name"`
@@ -31,14 +33,17 @@ type RoutingRule struct {
 	Match    RoutingMatch `json:"match"`
 }
 type RoutingMatch struct {
-	WakeWords         []string   `json:"wake_words,omitempty"`
-	ContainsAny       []string   `json:"contains_any,omitempty"`
-	ContainsAllGroups [][]string `json:"contains_all_groups,omitempty"`
-	ContainsNone      []string   `json:"contains_none,omitempty"`
-	StartsWithAny     []string   `json:"starts_with_any,omitempty"`
-	Regex             string     `json:"regex,omitempty"`
+	ExactPlugin       bool                `json:"-"`
+	Aliases           map[string][]string `json:"-"`
+	WakeWords         []string            `json:"wake_words,omitempty"`
+	ContainsAny       []string            `json:"contains_any,omitempty"`
+	ContainsAllGroups [][]string          `json:"contains_all_groups,omitempty"`
+	ContainsNone      []string            `json:"contains_none,omitempty"`
+	StartsWithAny     []string            `json:"starts_with_any,omitempty"`
+	Regex             string              `json:"regex,omitempty"`
 }
 type ClassifierConfig struct {
+	ClassifierSettings
 	// Nil preserves legacy default_route=classify / direct-route semantics.
 	Enabled   *bool             `json:"enabled,omitempty"`
 	Prompt    string            `json:"prompt"`
@@ -52,15 +57,22 @@ type RefusalConfig struct {
 	ContainsAny []string `json:"contains_any"`
 }
 type RouteDecision struct {
-	ticket   dialogue.Ticket
-	prepared bool
-	handler  *RoutingCommand
-	Route    string `json:"route"`
-	Command  string `json:"command,omitempty"`
-	Rule     string `json:"rule,omitempty"`
-	Source   string `json:"source"`
+	media      func(context.Context) (string, error)
+	actionMode dialogue.ActionMode
+	ticket     dialogue.Ticket
+	prepared   bool
+	handler    *RoutingCommand
+	Route      string              `json:"route"`
+	Command    string              `json:"command,omitempty"`
+	Rule       string              `json:"rule,omitempty"`
+	Source     string              `json:"source"`
+	Confidence *float64            `json:"confidence,omitempty"`
+	LocalIssue string              `json:"local_issue,omitempty"`
+	Attempts   []ClassifierAttempt `json:"attempts,omitempty"`
 }
 type compiledRule struct {
+	exact                bool
+	aliases              map[string][]string
 	musicFromSite        bool // Only the unchanged shipped rule uses semantic music negation.
 	name, route, command string
 	wakewordTags         []string
@@ -81,10 +93,13 @@ func stationWakewordTag(word string) string {
 // RoutingPolicy owns normalized copies. Once compiled it is immutable and safe
 // to share across requests and existing WebSocket sessions.
 type RoutingPolicy struct {
+	wakePlugins                     []compiledRule
 	rules                           []compiledRule
 	commands                        map[string]*RoutingCommand
 	defaultRoute                    string
 	classifier                      ClassifierConfig
+	stages                          []ClassifierStage
+	cache                           *routeCache
 	classifierEnabled               bool
 	refusalEnabled                  bool
 	refusalPrefixes, refusalPhrases []string
@@ -190,7 +205,7 @@ func foldTerms(terms []string, refusal bool) ([]string, error) {
 	return out, nil
 }
 func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
-	if !directRoute(cfg.DefaultRoute) && cfg.DefaultRoute != "classify" {
+	if !directRoute(cfg.DefaultRoute) && cfg.DefaultRoute != "native" && cfg.DefaultRoute != "classify" {
 		return nil, errors.New("invalid routing default_route")
 	}
 	if !directRoute(cfg.Classifier.OnError) {
@@ -202,7 +217,18 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	if strings.TrimSpace(cfg.Classifier.Prompt) == "" {
 		return nil, errors.New("classifier prompt must not be empty")
 	}
-	p := &RoutingPolicy{defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
+	if err := cfg.Classifier.validate(); err != nil {
+		return nil, err
+	}
+	cfg.Classifier.Cascade = slices.Clone(cfg.Classifier.Cascade)
+	if n := cfg.Classifier.ContextMessages; n != nil {
+		cfg.Classifier.ContextMessages = new(*n)
+	}
+	if cache := cfg.Classifier.Cache; cache != nil {
+		cfg.Classifier.Cache = new(*cache)
+	}
+	p := &RoutingPolicy{cache: newRouteCache(cfg.Classifier.Cache), defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
+	p.stages = p.classifier.stages()
 	if err := p.compileCommands(cfg); err != nil {
 		return nil, err
 	}
@@ -218,14 +244,14 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 			if p.commands[rule.Command] == nil {
 				return fail("command must name a registered routing command")
 			}
-		} else if rule.Command != "" || !directRoute(rule.Route) {
+		} else if rule.Command != "" || !directRoute(rule.Route) && rule.Route != "native" {
 			return fail("invalid route")
 		}
 		m := rule.Match
 		if len(m.WakeWords) == 0 && len(m.ContainsAny) == 0 && len(m.ContainsAllGroups) == 0 && len(m.StartsWithAny) == 0 && m.Regex == "" {
 			return fail("at least one positive condition is required")
 		}
-		r := compiledRule{name: rule.Name, route: rule.Route, command: rule.Command}
+		r := compiledRule{exact: m.ExactPlugin, aliases: m.Aliases, name: rule.Name, route: rule.Route, command: rule.Command}
 		for _, word := range m.WakeWords {
 			if strings.TrimSpace(word) == "" {
 				return fail("wake_words has an empty ID")
@@ -241,6 +267,14 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		}
 		if r.prefix, err = foldTerms(m.StartsWithAny, false); err != nil {
 			return fail("starts_with_any has an empty term")
+		}
+		if r.exact {
+			for n, v := range r.prefix {
+				r.prefix[n] = normalizePhrase(v, r.aliases)
+				if r.prefix[n] == "" {
+					return fail("empty normalized phrase")
+				}
+			}
 		}
 		for _, group := range m.ContainsAllGroups {
 			if len(group) == 0 {
@@ -260,7 +294,11 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		}
 		r.musicFromSite = reflect.DeepEqual(rule, defaultMusic)
 		if !rule.Disabled {
-			p.rules = append(p.rules, r)
+			if len(r.wakewordTags) != 0 && rule.Route == "command" && p.commands[rule.Command].Plugin != nil {
+				p.wakePlugins = append(p.wakePlugins, r)
+			} else {
+				p.rules = append(p.rules, r)
+			}
 		}
 	}
 	var err error
@@ -277,13 +315,30 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	if err != nil {
 		return nil, errors.New("cannot encode routing configuration")
 	}
+	if cfg.PluginGeneration != 0 {
+		data = fmt.Appendf(data, "/plugins/%d", cfg.PluginGeneration)
+	}
 	hash := sha256.Sum256(data)
 	p.revision = fmt.Sprintf("%x", hash[:8])
 	return p, nil
 }
 func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
+	if d, ok := p.matchWakePlugin(text, wakewordTag); ok {
+		return d, true
+	}
+	return matchRules(p.rules, text, wakewordTag)
+}
+
+func (p *RoutingPolicy) matchWakePlugin(text, tag string) (RouteDecision, bool) {
+	if tag == "" || len(p.wakePlugins) == 0 {
+		return RouteDecision{}, false
+	}
+	return matchRules(p.wakePlugins, text, tag)
+}
+
+func matchRules(rules []compiledRule, text, wakewordTag string) (RouteDecision, bool) {
 	lower := strings.ToLower(text)
-	for _, r := range p.rules {
+	for _, r := range rules {
 		if len(r.wakewordTags) > 0 && !slices.Contains(r.wakewordTags, wakewordTag) {
 			continue
 		}
@@ -307,7 +362,11 @@ func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
 		if !matched {
 			continue
 		}
-		if len(r.prefix) > 0 {
+		if r.exact {
+			if !slices.Contains(r.prefix, normalizePhrase(lower, r.aliases)) {
+				continue
+			}
+		} else if len(r.prefix) > 0 {
 			matched = false
 			for _, prefix := range r.prefix {
 				if strings.HasPrefix(lower, prefix) {
@@ -339,6 +398,9 @@ func (p *RoutingPolicy) Preview(text, wakeWord string) RouteDecision {
 	}
 	if decision, ok := p.match(text, tag); ok {
 		return decision
+	}
+	if isVolumeAction(mediaCommand(text)) {
+		return RouteDecision{Route: "native", Source: "speaker_volume"}
 	}
 	if p.classifierEnabled {
 		return RouteDecision{Route: "classify", Source: "default"}

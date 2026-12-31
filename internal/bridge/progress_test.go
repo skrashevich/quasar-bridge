@@ -66,7 +66,7 @@ func TestDeferredSpokenAnswerListensWithToolsAvailable(t *testing.T) {
 		tools *assistant.Tools
 	}{
 		{"read_only", &assistant.Tools{Config: assistant.Config{Web: true, Time: true, Timezone: "UTC"}}},
-		{"speaker_tools", &assistant.Tools{Config: assistant.Config{Configuration: true, PlaySound: true}, Configuration: struct{ assistant.BridgeConfiguration }{}, AirPlay: airPlayListeningController{}}},
+		{"speaker_tools", &assistant.Tools{Config: assistant.Config{Configuration: true, PlaySound: true}, Configuration: struct{ assistant.BridgeConfiguration }{}, Plugins: airPlayListeningController{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Hold the model until the first envelope, before it has chosen a tool.

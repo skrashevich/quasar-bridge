@@ -89,7 +89,9 @@ func (c *configurationControl) commandEditor() http.HandlerFunc {
 // The cookie identifies a browser session only for CSRF. Its value stays out
 // of JavaScript and the form token is valid only on the origin that issued it.
 func commandFormToken(w http.ResponseWriter, r *http.Request, secret []byte) string {
-	const name = "quasar_command_session"
+	return panelFormToken(w, r, secret, "quasar_command_session", "/diagnostics/api/routing/command")
+}
+func panelFormToken(w http.ResponseWriter, r *http.Request, secret []byte, name, path string) string {
 	var session string
 	cookies := r.CookiesNamed(name)
 	if len(cookies) == 1 {
@@ -100,7 +102,7 @@ func commandFormToken(w http.ResponseWriter, r *http.Request, secret []byte) str
 			return ""
 		}
 		session = rand.Text()
-		http.SetCookie(w, &http.Cookie{Name: name, Value: session, Path: "/diagnostics/api/routing/command",
+		http.SetCookie(w, &http.Cookie{Name: name, Value: session, Path: path,
 			HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
 	}
 	mac := hmac.New(sha256.New, secret)

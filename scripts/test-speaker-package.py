@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Package and BusyBox installation regression checks; no speaker required."""
 import hashlib
-import io
 import http.server
 import os
 import pty
@@ -19,19 +18,27 @@ import threading
 import unittest
 import time
 import urllib.request
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class PackageTest(unittest.TestCase):
-    def helpers(self, root):
-        result = []
-        for arch, elf in (("arm64", b"\x02\xb7\x00"), ("armv7", b"\x01\x28\x00")):
-            path = root / ("pcm-" + arch)
-            path.write_bytes(b"\x7fELF" + elf[:1] + b"\x01" + bytes(12) + elf[1:] + bytes(44))
-            result += ["--pcm-" + arch + "-binary", str(path)]
-        return result
+    def test_release_candidate_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(44))
+            output = root / "speaker.tar.gz"
+            command = [sys.executable, str(ROOT / "scripts/build-speaker-package.py"),
+                       "--binary", str(binary), "--output", str(output), "--tag"]
+            for tag in ("v0.9.0-rc1", "v1.0.0-rc12", "v0.9.0-beta3", "v0.9.0"):
+                with self.subTest(tag=tag):
+                    subprocess.run(command + [tag], check=True, capture_output=True)
+                    with tarfile.open(output) as archive:
+                        self.assertEqual(archive.extractfile("VERSION").read().decode(), tag[1:] + "\n")
+            for tag in ("v0.9.0-rc", "v0.9.0-rc0", "v0.9.0-rc01", "v0.9.0-rc1-extra"):
+                with self.subTest(tag=tag):
+                    self.assertNotEqual(subprocess.run(command + [tag], capture_output=True).returncode, 0)
 
     def test_upx_packages_compressed_copy_and_checks_integrity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -39,16 +46,6 @@ class PackageTest(unittest.TestCase):
             binary = root / "binary"
             original = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(44)
             binary.write_bytes(original)
-            helpers = self.helpers(root)
-            uncompressed = root / "uncompressed.tar.gz"
-            subprocess.run([
-                "python3", str(ROOT / "scripts/build-speaker-package.py"),
-                "--binary", str(binary), "--output", str(uncompressed), *helpers,
-            ], check=True, capture_output=True)
-            # Repack an existing PCM bundle: UPX must see only the host ELF.
-            with tarfile.open(uncompressed) as archive:
-                supplied = archive.extractfile("bin/quasar-bridge").read()
-            binary.write_bytes(supplied)
             upx = root / "upx"
             upx.write_text(
                 '#!/usr/bin/env python3\n'
@@ -66,16 +63,14 @@ class PackageTest(unittest.TestCase):
             output = root / "packed.tar.gz"
             result = subprocess.run([
                 "python3", str(ROOT / "scripts/build-speaker-package.py"),
-                "--binary", str(binary), "--output", str(output), "--upx", *helpers,
+                "--binary", str(binary), "--output", str(output), "--upx",
             ], env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"]),
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(binary.read_bytes(), supplied)
+            self.assertEqual(binary.read_bytes(), original)
             with tarfile.open(output) as archive:
                 bundled = archive.extractfile("bin/quasar-bridge").read()
-                self.assertTrue(bundled.startswith(original + b"packedtested"))
-                with zipfile.ZipFile(io.BytesIO(bundled)) as pcm:
-                    self.assertIsNone(pcm.testzip())
+                self.assertEqual(bundled, original + b"packedtested")
                 self.assertEqual([n for n in archive.getnames() if n.startswith("bin/")], ["bin/quasar-bridge"])
             self.assertEqual(output.with_suffix(".gz.sha256").read_text(),
                              f"{hashlib.sha256(output.read_bytes()).hexdigest()}  {output.name}\n")
@@ -94,7 +89,7 @@ class PackageTest(unittest.TestCase):
                 output = root / "bad.tar.gz"
                 result = subprocess.run([
                     "python3", str(ROOT / "scripts/build-speaker-package.py"),
-                    "--binary", str(binary), "--output", str(output), "--upx", *self.helpers(root),
+                    "--binary", str(binary), "--output", str(output), "--upx",
                 ], env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"]),
                     capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
@@ -111,7 +106,7 @@ class PackageTest(unittest.TestCase):
                 result = subprocess.run([
                     "python3", str(ROOT / "scripts/build-speaker-package.py"),
                     "--arch", arch, "--binary", str(binary), "--output", str(output),
-                    "--tag", "v1.2.3", *self.helpers(root),
+                    "--tag", "v1.2.3",
                 ], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 with tarfile.open(output) as archive:
@@ -128,17 +123,32 @@ class PackageTest(unittest.TestCase):
                     self.assertEqual(archive.extractfile("ARCH").read(), (arch + "\n").encode())
                     self.assertEqual(archive.extractfile("VERSION").read(), b"1.2.3\n")
                     bundled = archive.extractfile("bin/quasar-bridge").read()
-                    self.assertTrue(bundled.startswith(binary.read_bytes()))
+                    self.assertEqual(bundled, binary.read_bytes())
                     self.assertEqual([n for n in archive.getnames() if n.startswith("bin/")], ["bin/quasar-bridge"])
-                    with zipfile.ZipFile(io.BytesIO(bundled)) as pcm:
-                        helpers = [pcm.read(n) for n in pcm.namelist() if pcm.read(n).startswith(b"\x7fELF")]
-                    expected_helpers = [(root / "pcm-armv7").read_bytes()]
-                    if arch == "arm64":
-                        expected_helpers.append((root / "pcm-arm64").read_bytes())
-                    self.assertCountEqual(helpers, expected_helpers)
                     self.assertEqual(archive.getmember("install.sh").mode, 0o755)
                 self.assertEqual(output.with_suffix(".gz.sha256").read_text(),
                                  f"{hashlib.sha256(output.read_bytes()).hexdigest()}  {output.name}\n")
+
+    def test_offline_migration_artifact_only_for_selected_arch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "airplay-linux-arm64"
+            program = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(44)
+            binary.write_bytes(program)
+            (root / "plugin.json").write_text(json.dumps({
+                "service": "airplay", "id": "airplay", "version": "1.2.3",
+                "artifacts": {"linux-arm64": {"file": binary.name, "size": len(program),
+                                               "sha256": hashlib.sha256(program).hexdigest()}}}))
+            output = root / "offline.tar.gz"
+            command = ["python3", str(ROOT / "scripts/build-speaker-package.py"),
+                       "--binary", str(binary), "--output", str(output), "--airplay-package", tmp]
+            subprocess.run(command, check=True, capture_output=True)
+            with tarfile.open(output) as archive:
+                self.assertEqual([n for n in archive.getnames() if n.startswith("airplay-migration/")],
+                                 ["airplay-migration/plugin.json", "airplay-migration/" + binary.name])
+            self.assertNotEqual(subprocess.run(command + ["--tag", "v1.2.4"], capture_output=True).returncode, 0)
+            binary.write_bytes(program + b"x")
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
     def test_wrong_architecture_does_not_produce_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -150,21 +160,6 @@ class PackageTest(unittest.TestCase):
                 "python3", str(ROOT / "scripts/build-speaker-package.py"),
                 "--arch", "arm64", "--binary", str(binary), "--output", str(output),
             ], capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse(output.exists())
-
-    def test_wrong_helper_architecture_does_not_produce_archive(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            binary = root / "binary"
-            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + bytes(44))
-            helpers = self.helpers(root)
-            (root / "pcm-armv7").write_bytes((root / "pcm-arm64").read_bytes())
-            output = root / "bad.tar.gz"
-            result = subprocess.run([
-                "python3", str(ROOT / "scripts/build-speaker-package.py"),
-                "--binary", str(binary), "--output", str(output), *helpers,
-            ], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
 
@@ -1093,6 +1088,21 @@ class InstallationTest(unittest.TestCase):
         ], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.control("status")
+
+    def test_migration_failure_keeps_running_service(self):
+        self.install()
+        identity = self.state / "airplay/identity.json"
+        identity.parent.mkdir(exist_ok=True)
+        raw = b'{"uuid":"fixture","device_id":"fixture-device"}'
+        identity.write_bytes(raw)
+        # Incomplete offline package, no GitHub requests.
+        (self.package / "airplay-migration").mkdir()
+        result = self.install(ok=False)
+        self.assertIn("airplay_migration_failed", result.stderr)
+        self.control("status")
+        self.assertEqual(identity.read_bytes(), raw)
+        self.assertFalse((self.state / "plugins/installed.json").exists())
+        self.assertFalse((self.state / ".install-lock").exists())
 
     def test_failed_update_restores_previous_binary_and_service(self):
         self.install()

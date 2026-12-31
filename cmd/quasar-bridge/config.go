@@ -16,6 +16,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/journal"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/plugins"
 )
 
 type progressConfig struct {
@@ -29,33 +30,61 @@ type diagnosticsConfig struct {
 	Port          int  `json:"port"`
 }
 
+type platformConfig struct {
+	Ecosystem string `json:"ecosystem,omitempty"`
+	Alice     struct {
+		Enabled *bool `json:"enabled,omitzero"`
+	} `json:"alice,omitzero"`
+}
+
+func (c config) aliceEnabled() bool {
+	if c.Platforms.Alice.Enabled != nil {
+		return *c.Platforms.Alice.Enabled
+	}
+	return c.ecosystem() == plugins.Yandex
+}
+
+func (c config) ecosystem() string {
+	if c.Platforms.Ecosystem != "" {
+		return c.Platforms.Ecosystem
+	}
+	if c.Platforms.Alice.Enabled != nil && !*c.Platforms.Alice.Enabled {
+		return ""
+	}
+	return plugins.Yandex
+}
+
 type config struct {
-	AirPlay            airPlayConfig        `json:"airplay"`
-	Diagnostics        diagnosticsConfig    `json:"diagnostics"`
-	DialogueContext    dialogue.Config      `json:"dialogue_context"`
-	LocalProgress      progressConfig       `json:"local_progress"`
-	AssistantTools     assistant.Config     `json:"assistant_tools"`
-	ConversationLog    journal.Config       `json:"conversation_log"`
-	Listen             string               `json:"listen"`
-	Upstream           string               `json:"upstream"`
-	TLSCert            string               `json:"tls_cert"`
-	TLSKey             string               `json:"tls_key"`
-	AllowedIPs         []string             `json:"allowed_ips"`
-	Mode               string               `json:"mode"`
-	LLMBaseURL         string               `json:"llm_base_url"`
-	LLMSystemPrompt    string               `json:"llm_system_prompt,omitempty"`
-	LLMModel           string               `json:"llm_model"`
-	LLMAPI             string               `json:"llm_api"`
-	LLMChatGPTAuthFile string               `json:"llm_chatgpt_auth_file"`
-	LLMReasoningEffort string               `json:"llm_reasoning_effort"`
-	LLMMaxOutputTokens int                  `json:"llm_max_output_tokens"`
-	LLMHostedTools     []string             `json:"llm_hosted_tools"`
-	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
-	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
-	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
-	HomeWarmArea       string               `json:"home_warm_area"`
-	ListenAfterReply   bool                 `json:"listen_after_reply"`
-	Routing            bridge.RoutingConfig `json:"routing"`
+	Platforms           platformConfig       `json:"platforms,omitzero"`
+	AirPlay             airPlayConfig        `json:"airplay"`
+	Diagnostics         diagnosticsConfig    `json:"diagnostics"`
+	DialogueContext     dialogue.Config      `json:"dialogue_context"`
+	LocalProgress       progressConfig       `json:"local_progress"`
+	AssistantTools      assistant.Config     `json:"assistant_tools"`
+	ConversationLog     journal.Config       `json:"conversation_log"`
+	Listen              string               `json:"listen"`
+	Upstream            string               `json:"upstream"`
+	TLSCert             string               `json:"tls_cert"`
+	TLSKey              string               `json:"tls_key"`
+	AllowedIPs          []string             `json:"allowed_ips"`
+	Mode                string               `json:"mode"`
+	LLMBaseURL          string               `json:"llm_base_url"`
+	LLMSystemPrompt     string               `json:"llm_system_prompt,omitempty"`
+	LLMModel            string               `json:"llm_model"`
+	LLMAPI              string               `json:"llm_api"`
+	LLMChatGPTAuthFile  string               `json:"llm_chatgpt_auth_file"`
+	LLMReasoningEffort  string               `json:"llm_reasoning_effort"`
+	LLMMaxOutputTokens  int                  `json:"llm_max_output_tokens"`
+	LLMHostedTools      []string             `json:"llm_hosted_tools"`
+	LLMChatParameters   map[string]any       `json:"llm_chat_parameters"`
+	LLMStripPrefixes    []string             `json:"llm_strip_prefixes"`
+	LLMPromptCache      bool                 `json:"llm_prompt_cache"`
+	LLMConnectionWarmup bool                 `json:"llm_connection_warmup"`
+	StreamingTTS        bool                 `json:"streaming_tts"`
+	LLMTTSMarkup        bool                 `json:"llm_tts_markup"`
+	HomeWarmArea        string               `json:"home_warm_area"`
+	ListenAfterReply    bool                 `json:"listen_after_reply"`
+	Routing             bridge.RoutingConfig `json:"routing"`
 }
 
 func readConfig(path string) (config, error) {
@@ -74,8 +103,27 @@ func readConfigForCommand(path string, modelOptional bool) (config, error) {
 
 func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	cfg := config{Diagnostics: diagnosticsConfig{Port: 2704}, DialogueContext: dialogue.DefaultConfig(), Routing: bridge.DefaultRoutingConfig(), ConversationLog: journal.DefaultConfig(), AssistantTools: assistant.DefaultConfig(), LocalProgress: progressConfig{AfterMS: 2000, IntervalMS: 4000}, LLMAPI: "chat_completions", LLMMaxOutputTokens: 4096, ListenAfterReply: true, LLMStripPrefixes: bridge.DefaultStripPrefixes(), LLMTTSMarkup: true}
+	// Pick defaults before overlaying the user's routes. Never rewrite explicit
+	// Alice rules into permission to send commands to another vendor.
+	var profile struct {
+		Platforms platformConfig `json:"platforms"`
+	}
+	if json.Unmarshal(raw, &profile) == nil && !(config{Platforms: profile.Platforms}).aliceEnabled() {
+		cfg.Mode = "hybrid"
+		cfg.AirPlay.Disabled = true
+		cfg.Routing.DefaultRoute = "llm"
+		cfg.Routing.Classifier.OnError = "llm"
+		for n, r := range cfg.Routing.Rules {
+			if r.Route == "yandex" {
+				cfg.Routing.Rules[n].Route = "native"
+			}
+		}
+	}
 	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil {
 		return cfg, errors.New("invalid configuration JSON")
+	}
+	if cfg.Platforms.Ecosystem != "" && !plugins.ValidEcosystem(cfg.Platforms.Ecosystem) {
+		return cfg, errors.New("invalid platforms.ecosystem")
 	}
 	if len(cfg.Routing.Commands) == 0 {
 		cfg.Routing.Commands = nil
@@ -124,7 +172,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.Listen == "" {
 		cfg.Listen = "localhost:8443"
 	}
-	if cfg.Upstream == "" {
+	if cfg.aliceEnabled() && cfg.Upstream == "" {
 		cfg.Upstream = "wss://uniproxy.alice.yandex.net/uni.ws"
 	}
 	if cfg.Mode == "" {
@@ -168,7 +216,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		if cfg.LLMAPI != "responses" && cfg.LLMAPI != "chatgpt" {
 			return cfg, errors.New("llm_reasoning_effort requires llm_api responses or chatgpt")
 		}
-		if !slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, cfg.LLMReasoningEffort) {
+		if !slices.Contains([]string{"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}, cfg.LLMReasoningEffort) {
 			return cfg, errors.New("invalid llm_reasoning_effort")
 		}
 	}
@@ -198,7 +246,10 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.Mode != "observe" && cfg.Mode != "hybrid" {
 		return cfg, errors.New("mode must be observe or hybrid")
 	}
-	if !validEndpoint(cfg.Upstream, "ws", "wss") {
+	if !cfg.aliceEnabled() && cfg.Mode != "hybrid" {
+		return cfg, errors.New("platforms.alice.enabled=false requires hybrid mode")
+	}
+	if cfg.aliceEnabled() && !validEndpoint(cfg.Upstream, "ws", "wss") {
 		return cfg, errors.New("invalid upstream URL")
 	}
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
@@ -236,7 +287,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	cfg.AirPlay.defaults()
-	if _, err := cfg.AirPlay.receiverConfig(); err != nil {
+	if err := cfg.AirPlay.validate(); err != nil {
 		return cfg, err
 	}
 	if _, err := bridge.CompileRouting(cfg.Routing); err != nil {

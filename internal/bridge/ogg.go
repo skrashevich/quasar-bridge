@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+
+	"github.com/skrashevich/quasar-bridge/pkg/platform/audio"
 )
 
 // oggSpeech joins independently synthesized Opus segments into one Ogg stream.
@@ -216,56 +218,8 @@ func (o *oggSpeech) appendPage(dst []byte, packet []byte, flags byte, granule ui
 	return dst
 }
 
-var oggCRCTable4 = func() [4][256]uint32 {
-	var t [4][256]uint32
-	for i := range 256 {
-		r := uint32(i) << 24
-		for range 8 {
-			if r&0x80000000 != 0 {
-				r = (r << 1) ^ 0x04c11db7
-			} else {
-				r <<= 1
-			}
-		}
-		t[0][i] = r
-	}
-	for i := range 256 {
-		c := t[0][i]
-		for k := 1; k < 4; k++ {
-			c = (c << 8) ^ t[0][byte(c>>24)]
-			t[k][i] = c
-		}
-	}
-	return t
-}()
+func oggChecksum(b []byte) uint32 { return audio.Checksum(b) }
 
-func oggCRCUpdate(crc uint32, b []byte) uint32 {
-	i := 0
-	for ; i+4 <= len(b); i += 4 {
-		c := crc ^ (uint32(b[i])<<24 | uint32(b[i+1])<<16 | uint32(b[i+2])<<8 | uint32(b[i+3]))
-		crc = oggCRCTable4[3][byte(c>>24)] ^
-			oggCRCTable4[2][byte(c>>16)] ^
-			oggCRCTable4[1][byte(c>>8)] ^
-			oggCRCTable4[0][byte(c)]
-	}
-	for ; i < len(b); i++ {
-		crc = (crc << 8) ^ oggCRCTable4[0][byte(crc>>24)^b[i]]
-	}
-	return crc
-}
-
-func oggChecksum(b []byte) uint32 {
-	if len(b) < 26 {
-		return oggCRCUpdate(0, b)
-	}
-	crc := oggCRCUpdate(0, b[:22])
-	// Bytes 22..25 are treated as zero during Ogg CRC calculation.
-	crc = oggCRCTable4[3][byte(crc>>24)] ^
-		oggCRCTable4[2][byte(crc>>16)] ^
-		oggCRCTable4[1][byte(crc>>8)] ^
-		oggCRCTable4[0][byte(crc)]
-	return oggCRCUpdate(crc, b[26:])
-}
 func opusSamples(p []byte) (uint64, error) {
 	if len(p) == 0 {
 		return 0, errors.New("empty Opus packet")

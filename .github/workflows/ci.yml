@@ -25,8 +25,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo 'Release tag must be vMAJOR.MINOR.PATCH.' >&2
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(beta|rc)[1-9][0-9]*)?$ ]]; then
+            echo 'Release tag must be vMAJOR.MINOR.PATCH with an optional -betaN or -rcN suffix.' >&2
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +39,12 @@ jobs:
       - run: go test -race ./... -count=1 -timeout=60s
       - run: go vet ./...
       - run: CGO_ENABLED=0 go build -trimpath -o /tmp/quasar-bridge ./cmd/quasar-bridge
-      - run: CGO_ENABLED=0 go build -trimpath -o /tmp/station-pcm-package github.com/skrashevich/station-airplay/cmd/station-pcm-package
+      - name: Keep receiver and codecs out of Bridge
+        run: |
+          deps=$(go list -deps ./cmd/quasar-bridge)
+          if grep -E '/(station-airplay|go-aac|saprobe-alac)(/|$)' <<< "$deps"; then
+            exit 1
+          fi
       - name: Check shell syntax
         run: |
           for script in install.sh packaging/speaker/*.sh packaging/speaker/S96quasar-bridge; do
@@ -48,8 +53,7 @@ jobs:
       - name: Test standalone installation with BusyBox
         run: |
           docker run --rm -v "$PWD:/src:ro" -v /tmp/quasar-bridge:/test-binary:ro \
-            -v /tmp/station-pcm-package:/pcm-package-tool:ro \
-            -e QUASAR_TEST_BINARY=/test-binary -e STATION_PCM_PACKAGE_TOOL=/pcm-package-tool \
+            -e QUASAR_TEST_BINARY=/test-binary \
             -w /src python:3.13-alpine \
             python3 scripts/test-speaker-package.py
       - name: Build source archive

@@ -67,6 +67,13 @@ func mcpAlias(server, name string) string {
 // Connections belong to one LLM answer, isolating speakers and guaranteeing
 // cleanup on cancellation. Discovery failures do not disable the built-in tools.
 func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
+	if scoped, ok := t.Plugins.(interface {
+		DefinitionsFor(context.Context) []llm.Tool
+	}); ok {
+		clone := *t
+		clone.Plugins = &scopedPluginTools{Toolset: t.Plugins, defs: scoped.DefinitionsFor(ctx)}
+		t = &clone
+	}
 	if len(t.Config.MCPServers) == 0 {
 		return t, func() {}
 	}
@@ -212,7 +219,7 @@ func (t *mcpRequestTools) AllowedAfterHistory(name string) bool {
 	if tool, ok := t.tools[name]; ok {
 		return tool.connection.config.AllowPrivateHistory
 	}
-	return name != "check_quasar_bridge_update" && name != "install_quasar_bridge_update" && name != "read_webpage" && name != "play_sound" && name != "play_music" && !strings.HasPrefix(name, "mcp__")
+	return name != "check_quasar_bridge_update" && name != "install_quasar_bridge_update" && name != "read_webpage" && name != "play_sound" && name != "play_music" && !strings.HasPrefix(name, "mcp__") && !strings.HasPrefix(name, "p_")
 }
 func (t *mcpRequestTools) ToolStatus() string {
 	var failures []string
@@ -325,3 +332,10 @@ func CheckMCP(ctx context.Context, configs []MCPServerConfig) ([]MCPStatus, erro
 	}
 	return statuses, nil
 }
+
+type scopedPluginTools struct {
+	Toolset
+	defs []llm.Tool
+}
+
+func (t *scopedPluginTools) Definitions() []llm.Tool { return t.defs }

@@ -6,75 +6,11 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
-	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
-
-type airPlayFunc func(context.Context, string) (string, error)
-
-func (f airPlayFunc) Control(ctx context.Context, action string) (string, error) {
-	return f(ctx, action)
-}
-
-func TestAirPlayCommandsBypassAllBackends(t *testing.T) {
-	for _, tc := range []struct{ text, action string }{
-		{"Алиса, включи эйрплей", "start"}, {"Включи AirPlay, пожалуйста!", "start"},
-		{"запусти эйр плей", "start"}, {"enable airplay", "start"}, {"turn on air play", "start"},
-		{"Алиса, выключи эйрплей", "stop"}, {"останови airplay", "stop"}, {"disable airplay", "stop"},
-		{"turn off airplay", "stop"}, {"статус эйрплей", "status"}, {"эйрплей работает?", "status"}, {"airplay status", "status"},
-	} {
-		t.Run(tc.text, func(t *testing.T) {
-			calls := 0
-			e := &Engine{AirPlay: airPlayFunc(func(ctx context.Context, action string) (string, error) {
-				calls++
-				if action != tc.action {
-					t.Fatalf("action=%q, want %q", action, tc.action)
-				}
-				return "готово", nil
-			})}
-			e.LLM = completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
-				t.Fatal("AirPlay called model")
-				return "", nil
-			})
-			e.Assistant = e.LLM
-			e.Home = homeFunc(func(context.Context, string) (string, error) { t.Fatal("AirPlay called home/tools"); return "", nil })
-			cfg := DefaultRoutingConfig()
-			cfg.DefaultRoute = "home"
-			if err := e.SetRouting(cfg); err != nil {
-				t.Fatal(err)
-			}
-			r, err := e.Resolve(t.Context(), tc.text)
-			if err != nil || r.Route != "airplay" || r.Answer != "готово" || calls != 1 {
-				t.Fatalf("result=%+v err=%v calls=%d", r, err, calls)
-			}
-		})
-	}
-}
-
-func TestAirPlayOnlyRecognizesExplicitWholeCommands(t *testing.T) {
-	e := &Engine{AirPlay: airPlayFunc(func(context.Context, string) (string, error) {
-		t.Fatal("executed ambiguous or negated command")
-		return "", nil
-	})}
-	cfg := DefaultRoutingConfig()
-	cfg.Rules = nil
-	cfg.DefaultRoute = "yandex"
-	if err := e.SetRouting(cfg); err != nil {
-		t.Fatal(err)
-	}
-	for _, text := range []string{"не включай эйрплей", "не включи airplay", "не надо включать airplay", "как включить airplay", "расскажи про airplay", "найди в истории включи airplay", "выключи свет и включи airplay", "включи airplay и выключи свет", "включи airplay в спальне", "don't enable airplay", "не выключай эйрплей", "stop music", "включи музыку"} {
-		d := e.Decide(t.Context(), text)
-		if d.Route != "yandex" {
-			t.Errorf("%q routed as %+v", text, d)
-		}
-	}
-	if d := (&Engine{}).Decide(t.Context(), "включи airplay"); d.Route == "airplay" {
-		t.Fatal("disabled controller claimed query", d)
-	}
-}
 
 func TestNativeAirPlayFailureDoesNotBlameModel(t *testing.T) {
 	n, _, down := soundSession(t, resolverFunc(func(context.Context, string) (Resolution, error) {
-		return Resolution{Route: "airplay"}, errors.New("bind failed")
+		return Resolution{Route: "service_media"}, errors.New("bind failed")
 	}))
 	defer n.Close()
 	if err := n.Client(t.Context(), websocket.MessageBinary, soundInput("airplay-failure")); err != nil {
@@ -83,7 +19,7 @@ func TestNativeAirPlayFailureDoesNotBlameModel(t *testing.T) {
 	for {
 		f := nextSoundFrame(t, down)
 		if r := f.Server.GetEvent().GetAliceResponse(); r != nil {
-			if got := r.GetVoiceResponse().GetOutputSpeech().GetText(); got != "Не удалось изменить состояние AirPlay. Проверьте журнал Quasar Bridge." {
+			if got := r.GetVoiceResponse().GetOutputSpeech().GetText(); got != "Не удалось управлять воспроизведением. Проверьте подключение устройства." {
 				t.Fatalf("speech=%q", got)
 			}
 			break
@@ -96,13 +32,8 @@ type airPlayMediaFake struct {
 	action string
 }
 
-func (f *airPlayMediaFake) Active(context.Context) bool { return f.active }
-func (f *airPlayMediaFake) Control(_ context.Context, action string) (string, error) {
-	return "", nil
-}
-func (f *airPlayMediaFake) ControlMedia(_ context.Context, action string) (string, error) {
-	f.action = action
-	return "", nil
+func (f *airPlayMediaFake) Media(_ context.Context, action string) (MediaAction, bool) {
+	return MediaAction{Run: func(context.Context) (string, error) { f.action = action; return "", nil }}, f.active
 }
 
 func TestAirPlayOwnsMediaCommandsOnlyWithSender(t *testing.T) {
@@ -114,7 +45,7 @@ func TestAirPlayOwnsMediaCommandsOnlyWithSender(t *testing.T) {
 		for _, active := range []bool{false, true} {
 			t.Run(tc.text+map[bool]string{false: "/inactive", true: "/active"}[active], func(t *testing.T) {
 				control := &airPlayMediaFake{active: active}
-				e := &Engine{AirPlay: control}
+				e := &Engine{Services: control}
 				cfg := DefaultRoutingConfig()
 				cfg.DefaultRoute = "yandex"
 				if err := e.SetRouting(cfg); err != nil {
@@ -127,7 +58,7 @@ func TestAirPlayOwnsMediaCommandsOnlyWithSender(t *testing.T) {
 					}
 					return
 				}
-				if d.Route != "airplay" || d.Source != "airplay_media" {
+				if d.Route != "service_media" || d.Source != "service_media" {
 					t.Fatalf("sender media lost: %+v", d)
 				}
 				if _, err := e.ResolveDecision(t.Context(), tc.text, d); err != nil {
@@ -142,7 +73,7 @@ func TestAirPlayOwnsMediaCommandsOnlyWithSender(t *testing.T) {
 }
 
 func TestAirPlayDoesNotClaimUnrelatedVolume(t *testing.T) {
-	e := &Engine{AirPlay: &airPlayMediaFake{active: true}}
+	e := &Engine{Services: &airPlayMediaFake{active: true}}
 	cfg := DefaultRoutingConfig()
 	cfg.Rules = nil
 	cfg.DefaultRoute = "yandex"
@@ -153,5 +84,34 @@ func TestAirPlayDoesNotClaimUnrelatedVolume(t *testing.T) {
 		if d := e.Decide(t.Context(), text); d.Route != "yandex" {
 			t.Fatalf("claimed %q: %+v", text, d)
 		}
+	}
+}
+
+func TestVolumeFallsBackToSpeakerBeforeClassification(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.DefaultRoute = "llm"
+	e := &Engine{}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Громкость 7", "Алиса, громкость семь", "установи громкость на 4", "громче", "сделай тише", "громкость 25 процентов"} {
+		if d := e.Decide(t.Context(), text); d.Route != "yandex" || d.Source != "speaker_volume" {
+			t.Errorf("%s: %+v", text, d)
+		}
+		if d := e.policy().Preview(text, ""); d.Route != "native" || d.Source != "speaker_volume" {
+			t.Errorf("preview %s: %+v", text, d)
+		}
+	}
+	for _, text := range []string{"громкость телевизора 7", "громкость 7 в спальне", "не ставь громкость 7", "громкость 11", "громкость 7 и выключи свет"} {
+		if d := e.Decide(t.Context(), text); d.Source == "speaker_volume" {
+			t.Errorf("%s: %+v", text, d)
+		}
+	}
+	cfg.Rules = append(cfg.Rules, RoutingRule{Name: "custom", Route: "llm", Match: RoutingMatch{Regex: "^громкость 7$"}})
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "громкость 7"); d.Rule != "custom" {
+		t.Fatal(d)
 	}
 }
