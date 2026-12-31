@@ -307,6 +307,37 @@ try {
   await click("Установить");
   await click("Готово");
   assert.deepEqual(confirmed, {challenge_id:"ticket", code:"123"});
+  // A catalog installation can already route named requests before its
+  // manifest gains a dedicated setting. Preserve both aliases on upgrade.
+  const old = inventory.installed[0];
+  old.source.manifest.media = true;
+  const greeting = old.bindings.find(b => b.action === "hello");
+  greeting.prefixes = [...old.source.manifest.actions.hello.prefixes, "включи {query} {music_source:Маяк,Канал}"];
+  await page.reload();
+  await click("Управление");
+  await click("Настройки");
+  const names = dialog.getByLabel(/Название сервиса в конце команды/);
+  assert.equal(await names.inputValue(), "Маяк,Канал");
+  await names.fill("Радио, Эфир");
+  await click("Проверить изменения");
+  await dialog.getByRole("button", {name:"Озвучить код"}).waitFor();
+  const modified = lastEdit.bindings.find(b => b.action === "hello");
+  assert.equal(modified.prefixes.at(-1), "включи {query} {music_source:Радио,Эфир}");
+  assert.ok(!Object.hasOwn(lastEdit.settings, "service_name"));
+  await click("Закрыть");
+  source.manifest.version = "1.2.0";
+  source.manifest.media = true;
+  source.manifest.settings.service_name = {type:"string", label:"Имя для музыки", default:"Новое"};
+  source.manifest.settings.service_aliases = {type:"string", label:"Варианты имени", default:""};
+  source.manifest.actions.hello.prefixes = ["включи {query} {music_source}"];
+  await click("Управление");
+  await click("Обновить");
+  assert.equal(await dialog.getByLabel("Имя для музыки").inputValue(), "Маяк");
+  assert.equal(await dialog.getByLabel("Варианты имени").inputValue(), "Канал");
+  await click("Проверить перед обновлением");
+  await dialog.getByRole("button", {name:"Озвучить код"}).waitFor();
+  assert.deepEqual(lastEdit.bindings.find(b => b.action === "hello").prefixes, source.manifest.actions.hello.prefixes);
+  await click("Закрыть");
   // A previously installed plugin need not know the new buffering label.
   const player = { ...manifest, id: "test-player", name: "Test player", service: "stdio",
     media: true, playback: true, panel: { title: "Test player", controls: [],

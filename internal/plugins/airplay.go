@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	bundled "github.com/skrashevich/quasar-bridge-plugins/plugins"
@@ -73,6 +74,17 @@ func legacyManifest(m *Manifest) error {
 	var defaults Manifest
 	if err := json.Unmarshal(bundled.ReceiverDefaults, &defaults); err != nil {
 		return err
+	}
+	// The old wire format has no editable voice settings. Freeze the
+	// bundled receiver's voice name and aliases for those installations.
+	if name, ok := defaults.Settings["service_name"].Default.(string); ok && name != "" {
+		aliases, _ := defaults.Settings["service_aliases"].Default.(string)
+		defaults.Aliases = map[string][]string{name: strings.Split(aliases, ", ")}
+		for _, action := range defaults.Actions {
+			for n, phrase := range action.Prefixes {
+				action.Prefixes[n] = strings.ReplaceAll(phrase, "{service_name}", name)
+			}
+		}
 	}
 	m.Actions, m.Panel, m.Aliases, m.Media = defaults.Actions, defaults.Panel, defaults.Aliases, defaults.Media
 	return nil

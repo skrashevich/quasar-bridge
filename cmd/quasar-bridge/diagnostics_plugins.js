@@ -696,8 +696,19 @@ const plugins = (() => {
     memory: "Память — получает вопросы и ответы, может сохранять их"
   };
 
+  // Catalog players predating service_name can store their source names in
+  // a binding. Only combine identical lists, never rewrite independent rules.
+  const inlineSource = /\{music_source:([^{}]+)\}$/;
+  function sourceNamesFor(bindings) {
+    const names = new Set((bindings || []).flatMap(b => b.prefixes || [])
+      .map(p => p.match(inlineSource)?.[1]).filter(Boolean));
+    return names.size === 1 ? [...names][0] : "";
+  }
+
   function configure(operation, source, sourceID, previous, back) {
     const m = source.manifest;
+    const inlineNames = m.media ? sourceNamesFor(previous?.bindings) : "";
+    const voiceNames = inlineNames && !m.settings?.service_name ? setting({type: "string"}, inlineNames) : null;
     const settings = new Map();
     const clearSecrets = new Map();
     const grants = {events: [], providers: []};
@@ -711,6 +722,12 @@ const plugins = (() => {
       }
       const selected = key => grants[key].filter(([, input]) => input.checked).map(([id]) => id);
       const bindings = Array.from(rules.children).flatMap(row => row.readBinding());
+      if (voiceNames && voiceNames.value !== inlineNames) {
+        const names = voiceNames.value.split(",").map(s => s.trim()).filter(Boolean).join(",");
+        for (const b of bindings) {
+          b.prefixes = b.prefixes.map(p => p.replace(inlineSource, () => "{music_source:" + names + "}"));
+        }
+      }
       const dialogue = Array.from(rules.children, row => row.readDialogue());
       review(operation, m.id, reopen, {source_id: sourceID, autostart: !!grants.autostart?.checked,
         ...(grants.platform?.checked ? {platform: {
@@ -777,7 +794,12 @@ const plugins = (() => {
     if (Object.keys(m.settings || {}).length) {
       editor.append(element("h3", "", "Настройки"), note("Секретные поля скрыты после сохранения. На устройстве настройки хранятся без шифрования и доступны коду расширений."));
       for (const [id, spec] of Object.entries(m.settings)) {
-        const value = Object.hasOwn(previous?.settings || {}, id) ? previous.settings[id] : spec.default;
+        let value = Object.hasOwn(previous?.settings || {}, id) ? previous.settings[id] : spec.default;
+        if (operation === "update" && inlineNames && !previous.source.manifest.settings?.service_name) {
+          const [name, ...aliases] = inlineNames.split(",").map(s => s.trim());
+          if (id === "service_name") value = name;
+          if (id === "service_aliases") value = aliases.join(", ");
+        }
         const input = setting(spec, value);
         settings.set(id, input);
         editor.append(field(spec.label, input));
@@ -789,6 +811,12 @@ const plugins = (() => {
         }
       }
     }
+    if (voiceNames) {
+      voiceNames.maxLength = 48;
+      voiceNames.required = true;
+      voiceNames.pattern = "[^{}]*[^{},\\s][^{}]*";
+      editor.append(field("Название сервиса в конце команды и его варианты через запятую", voiceNames));
+    }
     if (m.platform) {
       editor.append(actions(reviewLabel[operation], previous ? () => manage(previous) : back || close));
       reopen();
@@ -799,6 +827,17 @@ const plugins = (() => {
         ? "Классификатор включён." : "Выбор моделью будет работать только после включения классификатора в разделе «Маршрутизация».")));
     editor.append(note("Диалог после команды определяет, что запомнит модель. По умолчанию действует настройка автора. Сохранить тему — продолжить разговор без этой команды. Кнопки панели и инструменты модели работают независимо от этой настройки."));
     const saved = new Map((previous?.bindings || []).map(b => [b.action, b]));
+    // Offer the new templates in the update review for actions still
+    // using their original defaults. Keep edited or disabled actions intact.
+    if (operation === "update" && m.media && m.settings?.service_name && !previous.source.manifest.settings?.service_name) {
+      for (const [id, b] of saved) {
+        const old = previous.source.manifest.actions[id]?.prefixes;
+        const next = m.actions[id]?.prefixes;
+        if (!old?.length || !next?.length) continue;
+        const plain = (b.prefixes || []).filter(p => !inlineNames || !inlineSource.test(p));
+        if (JSON.stringify(plain) === JSON.stringify(old)) saved.set(id, {...b, prefixes: next});
+      }
+    }
     const ids = [...new Set([...saved.keys(), ...Object.keys(m.actions)])].filter(id => Object.hasOwn(m.actions, id));
     const reorder = () => {
       for (const row of rules.children) {
@@ -950,7 +989,9 @@ const plugins = (() => {
     phrase.required = true;
     phrase.maxLength = 8000;
     const first = item.bindings?.find(b => b.wake_words?.length) || item.bindings?.find(b => b.prefixes?.length);
-    phrase.value = first?.prefixes?.[0] || item.source.manifest.actions[first?.action]?.example || "";
+    const example = first?.prefixes?.[0] || item.source.manifest.actions[first?.action]?.example || "";
+    phrase.value = example.replaceAll("{service_name}", () => item.settings?.service_name || "")
+      .replace("{query}", "Джаз").replace(/\{music_source(?::([^{}]+))?\}/, (_, names) => "с " + (names?.split(",")[0] || item.settings?.service_name || ""));
     const word = element("input");
     word.value = first?.wake_words?.[0] || "";
     word.placeholder = "Без метки";

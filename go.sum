@@ -16,8 +16,8 @@ github.com/segmentio/encoding v0.5.4 h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfv
 github.com/segmentio/encoding v0.5.4/go.mod h1:HS1ZKa3kSN32ZHVZ7ZLPLXWvOVIiZtyJnO1gPH1sKt0=
 github.com/skrashevich/go-opus v0.1.1 h1:ZUY93HyX3jXEYNzimcQbGjg9ujy91ZaRhGikaV3DwGU=
 github.com/skrashevich/go-opus v0.1.1/go.mod h1:i+iY/zdmge97oxiFkw2dtk3CUnNheH5zhtPkpsvzJHw=
-github.com/skrashevich/quasar-bridge-plugins v0.0.0-20261231011403-0743c7c49ec2 h1:H35Kgv8j9No5khnC0YV4hc/qiQk3fbipapDQMebcZ6Q=
-github.com/skrashevich/quasar-bridge-plugins v0.0.0-20261231011403-0743c7c49ec2/go.mod h1:5Q4GI52/Ztezoq6q6GSvP7k2o5l0lqN3H/irlIz4akk=
+github.com/skrashevich/quasar-bridge-plugins v0.0.0-20261231013801-5db4ecdc863b h1:877Pb76Tv8rmxmvYdWqKBb0CzDYOHRj6TqhgAHytcwQ=
+github.com/skrashevich/quasar-bridge-plugins v0.0.0-20261231013801-5db4ecdc863b/go.mod h1:5Q4GI52/Ztezoq6q6GSvP7k2o5l0lqN3H/irlIz4akk=
 github.com/skrashevich/quasar-go-genproto v0.3.0 h1:8wwxoOO2vk9wPPT4er0ahzoPBRdWVMPoUftLfxwC5BU=
 github.com/skrashevich/quasar-go-genproto v0.3.0/go.mod h1:atbegTDQSo42CW6gi/pUSY7h5foPMfqeDFP/oPi/Rgk=
 github.com/skrashevich/quasarc v0.0.0-20261122232717-393ca4b41cea h1:aaMZqqJjZmr+ifsdamvv8oA2QjStlWOSr7OkGI9TNIo=

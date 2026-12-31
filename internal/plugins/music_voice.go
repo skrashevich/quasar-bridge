@@ -17,7 +17,7 @@ type musicVoice struct {
 
 func musicNames(s Snapshot) musicVoice {
 	m := s.Package.Manifest
-	if !m.Media || !m.Playback || m.Settings["service_name"].Type != "string" {
+	if !m.Media || m.Service != "stdio" {
 		return musicVoice{}
 	}
 	value := func(key string) string {
@@ -43,6 +43,43 @@ func musicNames(s Snapshot) musicVoice {
 	return musicVoice{enabled: true, names: list([]string{name}, "service_aliases"), suffixes: list(nil, "query_suffixes")}
 }
 
+// The title must precede the entire source, including the preposition.
+// Older catalog players can opt in with an explicit list in their binding
+// while keeping their original manifest, settings, and update source.
+func (v musicVoice) endings(end string) []string {
+	if end == "{query_suffixes}" {
+		return v.suffixes
+	}
+	names := v.names
+	if inline, ok := strings.CutPrefix(end, "{music_source:"); ok && strings.HasSuffix(inline, "}") {
+		names = strings.Split(strings.TrimSuffix(inline, "}"), ",")
+		end = "{music_source}"
+	}
+	if end == "{music_source}" {
+		out := slices.Clone(v.suffixes)
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			for _, prep := range []string{"из ", "с "} {
+				out = append(out, prep+name, prep+name+"а", prep+name+" музыки")
+			}
+			for _, prep := range []string{"на ", "в "} {
+				out = append(out, prep+name, prep+name+"е", prep+name+" музыке")
+			}
+		}
+		return out
+	}
+	var out []string
+	if strings.Contains(end, "{service_name}") {
+		for _, name := range names {
+			out = append(out, strings.Replace(end, "{service_name}", name, 1))
+		}
+	}
+	return out
+}
+
 func (v musicVoice) expand(b Binding) (literal, named []string, queryPattern *regexp.Regexp) {
 	if !v.enabled {
 		return b.Prefixes, nil, nil
@@ -56,14 +93,7 @@ func (v musicVoice) expand(b Binding) (literal, named []string, queryPattern *re
 				continue
 			}
 			// Only a complete, named request may claim a common verb.
-			var endings []string
-			if end == "{query_suffixes}" {
-				endings = v.suffixes
-			} else if strings.Contains(end, "{service_name}") {
-				for _, name := range v.names {
-					endings = append(endings, strings.Replace(end, "{service_name}", name, 1))
-				}
-			}
+			endings := v.endings(end)
 			if len(endings) == 0 || start == "" {
 				continue
 			}
@@ -71,7 +101,11 @@ func (v musicVoice) expand(b Binding) (literal, named []string, queryPattern *re
 			for i, ending := range endings {
 				alts[i] = quoteWords(ending)
 			}
-			patterns = append(patterns, quoteWords(start)+`\s+(\S.*?)\s+(?:`+strings.Join(alts, "|")+`)`)
+			verb := quoteWords(start)
+			if strings.HasPrefix(end, "{music_source") {
+				verb += `(?:\s+(?:песню|трек))?`
+			}
+			patterns = append(patterns, verb+`\s+(\S.*?)\s+(?:`+strings.Join(alts, "|")+`)`)
 		case strings.Contains(phrase, "{service_name}"):
 			for _, name := range v.names {
 				named = append(named, strings.Replace(phrase, "{service_name}", name, 1))
