@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/skrashevich/quasar-bridge/internal/llm"
+	"github.com/skrashevich/quasar-bridge/internal/reply"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
 )
 
@@ -44,6 +45,30 @@ func (f resolverFunc) Resolve(ctx context.Context, s string) (Resolution, error)
 func aa(m proto.Message) []byte {
 	data, _ := proto.Marshal(m)
 	return append([]byte("AAPI"), data...)
+}
+
+func TestNativeSilentHomeReplyDoesNotSynthesize(t *testing.T) {
+	ctx := t.Context()
+	up := func(context.Context, websocket.MessageType, []byte) error {
+		t.Fatal("silent home reply requested upstream audio")
+		return nil
+	}
+	count := 0
+	down := func(_ context.Context, kind websocket.MessageType, data []byte) error {
+		count++
+		frame := wire.Decode(data, wire.ServerToClient)
+		answer := frame.Server.GetEvent().GetAliceResponse().GetVoiceResponse()
+		if kind != websocket.MessageBinary || answer == nil || answer.GetHasVoiceResponse() || answer.GetShouldListen() {
+			t.Fatalf("expected a silent final response, got %v", answer)
+		}
+		return nil
+	}
+	n := NewNative(ctx, up, down, nil)
+	n.ShouldListen = true
+	p := &nativeRequest{ctx: reply.WithPolicy(ctx), id: "light-command", request: &request.TAliceRequestProto{}, gated: true}
+	if err := n.reply(p, Resolution{Route: "home"}); err != nil || count != 1 || reply.DeliveryContext(p.ctx).Err() == nil {
+		t.Fatalf("reply sent %d frames, error %v", count, err)
+	}
 }
 
 func TestNativeFinalASRLogsOnlyAggregateMetadata(t *testing.T) {
